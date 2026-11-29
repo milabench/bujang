@@ -12,11 +12,13 @@ from argklass.command import ParentCommand
 def discover_commands() -> dict:
     from .cleanup import COMMANDS as cleanup
     from .dev import COMMANDS as dev
+    from .init import COMMANDS as init
+    from .secret import COMMANDS as secret
     from .serve import COMMANDS as serve
     from .ssh import COMMANDS as ssh
 
     commands = {}
-    for group in (serve, dev, cleanup, ssh):
+    for group in (init, serve, dev, ssh, secret, cleanup):
         for cls in group if isinstance(group, list) else [group]:
             commands[cls.name] = cls()
     return commands

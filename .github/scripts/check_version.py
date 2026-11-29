@@ -1,7 +1,7 @@
 """Fail when the versions of the packages differ (or differ from the release tag).
 
 python .github/scripts/check_version.py            # every package has the same version
-python .github/scripts/check_version.py v0.1.1     # ... and it is the tag's
+python .github/scripts/check_version.py v0.1.2     # ... and it is the tag's
 """
 
 import json

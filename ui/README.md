@@ -1,4 +1,4 @@
-# @bujang/ui
+# @milabench/bujang
 
 React views for bujang's Slurm job management: jobs list, job submission, job details and
 logs, pipelines, scheduled jobs and agent activity. They talk to the bujang HTTP API
@@ -8,8 +8,8 @@ logs, pipelines, scheduled jobs and agent activity. They talk to the bujang HTTP
 
 ```jsonc
 // package.json of the host app
-"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.1/bujang-ui-0.1.1.tgz"  // release
-"@bujang/ui": "file:../bujang/ui"            // local checkout, for development
+"@milabench/bujang": "^0.1.1"  // release
+"@milabench/bujang": "file:../bujang/ui"            // local checkout, for development
 ```
 
 The release tarball is self contained (`dist/` is built, npm does not run `prepare` for a tarball).
@@ -50,8 +50,8 @@ The host provides `ChakraProvider`, `QueryClientProvider` and a router. Put
 `BujangProvider` inside the router and mount the routes:
 
 ```tsx
-import { BujangProvider, bujangRouteElements, bujangNavItems, createBujangPaths } from '@bujang/ui';
-import '@bujang/ui/theme.css'; // default colour tokens (optional, host tokens win)
+import { BujangProvider, bujangRouteElements, bujangNavItems, createBujangPaths } from '@milabench/bujang';
+import '@milabench/bujang/theme.css'; // default colour tokens (optional, host tokens win)
 
 <BrowserRouter>
   <BujangProvider basePath="/slurm">

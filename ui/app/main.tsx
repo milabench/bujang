@@ -1,4 +1,4 @@
-// Minimal standalone app around @bujang/ui, served by the default bujang server.
+// Minimal standalone app around @milabench/bujang, served by the default bujang server.
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { ChakraProvider, createSystem, defaultConfig, Box, Flex, HStack, Link, Text } from '@chakra-ui/react';

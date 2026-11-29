@@ -78,7 +78,7 @@ It ships as two installable packages from this one repository:
 | Package | Path | Install from another repo |
 |---|---|---|
 | Python `bujang` | `bujang/` (package dir), `pyproject.toml` at repo root | `uv add bujang` (PyPI) or `[tool.uv.sources] bujang = { path = "../bujang", editable = true }` |
-| npm `@bujang/ui` | `ui/` | `"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.1/bujang-ui-0.1.1.tgz"` (release tarball, `dist/` built) or `"file:../bujang/ui"` for development (`npm install` in `bujang/ui` first) |
+| npm `@milabench/bujang` | `ui/` | `"@milabench/bujang": "^0.1.1"` (release tarball, `dist/` built) or `"file:../bujang/ui"` for development (`npm install` in `bujang/ui` first) |
 
 Releases: a tag `v<version>` runs `.github/workflows/release.yml`, which attaches
 `bujang-ui-<version>.tgz` and the sdists and wheels of `bujang` and `bujang-mila` to the GitHub
@@ -164,7 +164,7 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   cluster's folder; `common` is reserved, not a cluster name), pipelines in `pipeline/*.json` next
   to them.
 
-## UI package (`ui/`, npm name `@bujang/ui`)
+## UI package (`ui/`, npm name `@milabench/bujang`)
 
 * Vite library mode: ESM `dist/index.js` + `.d.ts`, and `src/index.ts` under the `development`
   export condition (HMR in the host's dev server). Peer deps (broad ranges, React 18 +

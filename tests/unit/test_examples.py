@@ -363,7 +363,9 @@ def test_no_origin_mentions():
             ):
                 continue
             for i, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
-                line = line.replace("github.com/milabench/bujang", "")
+                # the repository and the npm package names are not origin mentions
+                line = line.replace("github.com/milabench/bujang", "").replace("@milabench/bujang", "")
+                line = line.replace("milabench-bujang-", "")
                 if pattern.search(line) and path.name != "test_examples.py":
                     offenders.append(f"{path.relative_to(ROOT)}:{i}: {line.strip()}")
     assert offenders == []

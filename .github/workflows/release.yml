@@ -2,8 +2,8 @@ name: release
 
 # Push a tag v<version> (the version of pyproject.toml, bujang/__init__.py, contrib/bujang-mila and
 # ui/package.json): builds every package, attaches them to a GitHub release of the tag, then
-# publishes bujang and bujang-mila to PyPI (trusted publishing: workflow release.yml,
-# environments pypi and pypi-mila, no token stored in the repository).
+# publishes bujang and bujang-mila to PyPI and @milabench/bujang to npm (trusted publishing:
+# workflow release.yml, environments pypi, pypi-mila and npm, no token stored in the repository).
 on:
   push:
     tags: ["v*"]
@@ -35,7 +35,16 @@ jobs:
           npm run typecheck
           npm run build
           npm pack
+          # npm names it milabench-bujang-<v>.tgz: keep the release asset name bujang-ui-<v>.tgz
+          for f in milabench-bujang-[0-9]*.tgz; do mv "$f" "bujang-ui-${f#milabench-bujang-}"; done
           ls -l bujang-ui-*.tgz
+
+      - name: Keep the npm package for the npm job (the same tarball as the release asset)
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: ui/bujang-ui-*.tgz
+          if-no-files-found: error
 
       - name: Standalone UI (bujang/cli/serve/static, shipped in the wheel and the sdist)
         working-directory: ui
@@ -120,3 +129,30 @@ jobs:
           path: dist/
       - name: Publish bujang-mila
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  # npm trusted publishing (OIDC): npm >= 11.5.1, publisher configured on npmjs.com for
+  # milabench/bujang, release.yml, environment npm. Provenance is attached automatically.
+  npm:
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@milabench/bujang
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+          path: .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: npm >= 11.5.1 (trusted publishing)
+        run: |
+          npm install -g npm@latest
+          npm --version
+      - name: Publish @milabench/bujang
+        run: npm publish ./bujang-ui-*.tgz --access public

@@ -52,5 +52,7 @@ jobs:
       - name: The npm tarball is self contained
         run: |
           npm pack
+          # npm names it milabench-bujang-<v>.tgz: keep the release asset name bujang-ui-<v>.tgz
+          for f in milabench-bujang-[0-9]*.tgz; do mv "$f" "bujang-ui-${f#milabench-bujang-}"; done
           tar tzf bujang-ui-*.tgz | grep -q package/dist/index.js
           tar tzf bujang-ui-*.tgz | grep -q package/dist/theme.css

@@ -9,7 +9,7 @@ cache (`~/.local/share/bujang`), so results stay with you after the scratch is p
 
 It provides job submission and monitoring, pipelines (Slurm and ssh steps with
 dependencies), cron-scheduled jobs, secrets in scripts, an agent activity log (MCP
-server), a React UI (`ui/`, npm `@bujang/ui`), and the same HTTP API (`/api/slurm/*`) as a
+server), a React UI (`ui/`, npm `@milabench/bujang`), and the same HTTP API (`/api/slurm/*`) as a
 FastAPI router or a Flask adapter. The only requirement: `ssh <cluster>` works without a
 prompt (keys, an agent, or a ControlMaster for MFA clusters).
 
@@ -30,10 +30,10 @@ bujang and its plugins are on PyPI. From git, or a source checkout, see
 The wheel and the sdist ship the built UI (`bujang/cli/serve/static`). Building from a git
 checkout runs `npm ci && npm run build:app` in `ui/` when it is missing (setup.py), and fails with
 a clear message without npm. Editable installs (`uv sync`) skip that step. The React views are the
-npm package `@bujang/ui`, see [ui/README.md](ui/README.md):
+npm package `@milabench/bujang`, see [ui/README.md](ui/README.md):
 
 ```jsonc
-"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.1/bujang-ui-0.1.1.tgz"
+"@milabench/bujang": "^0.1.1"
 ```
 
 or, next to a checkout, in the host's `pyproject.toml`:
@@ -48,6 +48,8 @@ Extras: `flask` (the Flask adapter), `mila` (`contrib/bujang-mila`), `mcp` (`req
 ## Run the default server
 
 ```bash
+bujang init                          # pick the job folder (asks; default: the current folder)
+bujang secret add HF_TOKEN           # hidden prompt; scripts use {{ secrets.HF_TOKEN }}
 bujang serve                         # http://127.0.0.1:8000: API + UI + MCP endpoint at /mcp
 bujang serve --config ~/clusters.yaml --port 8080
 bujang serve --no-mcp                # without the MCP endpoint
@@ -55,6 +57,21 @@ bujang cleanup --dry-run             # old job folders of the local cache withou
 bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2   # ~/.ssh/config entries
 bujang ssh test                      # can bujang reach every cluster?
 ```
+
+## Job folder and secrets (`bujang init`, `bujang secret`)
+
+`bujang init` picks the job folder, the folder of this machine where bujang mirrors every job
+(logs, outputs, metadata) and keeps its database and secrets. It writes `local_cache` to
+`~/.config/bujang/config.yaml`, the user file every command and server reads, and creates the
+folder. `--job-folder PATH` skips the question, `--workdir` sets the remote folder of the
+clusters that do not give their own `remote_folder`. `BUJANG_LOCAL_CACHE` still wins over the
+file. Jobs already in the old folder are not moved.
+
+`bujang secret add NAME` stores a secret in `<job folder>/.secrets` (mode 0600), where the
+server reads it; job scripts use it as `{{ secrets.NAME }}`. The value comes from a hidden
+prompt (asked twice), or from stdin with `--stdin` (`pass show hf | bujang secret add HF_TOKEN
+--stdin`), never from the command line. An existing secret is kept unless `--force`. An
+environment variable of the same name wins over the file: the command warns about it.
 
 ## SSH setup (`bujang ssh`)
 

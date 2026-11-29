@@ -1,5 +1,5 @@
 /*
- * Default colour tokens for @bujang/ui (import "@bujang/ui/theme.css").
+ * Default colour tokens for @milabench/bujang (import "@milabench/bujang/theme.css").
  *
  * Every rule uses :where() so it has zero specificity: a host that defines the
  * same --color-* variables (e.g. the theme.css of the host app) always wins.

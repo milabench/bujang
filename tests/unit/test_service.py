@@ -33,7 +33,7 @@ def test_submit_uploads_scripts(bujang, runner):
     assert "jobrunner epilogue" in script
     assert "bash ./cmd.sh" in uploads["prologue.sh"]
 
-    meta = os.path.join(bujang.local_cache, jr, "meta")
+    meta = os.path.join(bujang.jobs_folder, jr, "meta")
     assert open(os.path.join(meta, "cluster.txt")).read() == "beta"
     assert open(os.path.join(meta, "job_id.txt")).read() == "4242"
     assert bujang.job_cluster(jr).name == "beta"
@@ -77,17 +77,37 @@ def test_pipeline_submission(bujang, runner):
     run_id = result["run_id"]
     assert bujang._pipeline_submissions[run_id]["status"] == "submitted", bujang._pipeline_submissions[run_id]
 
-    run = json.load(open(os.path.join(bujang.local_cache, ".pipelines", run_id, "pipeline.json")))
+    run = json.load(open(os.path.join(bujang.run_folder(run_id), "pipeline.json")))
     steps = run["definition"]["jobs"]
     assert [s["slurm_jobid"] for s in steps] == ["4242", "4242"]
     assert steps[1]["after"] == ["0.run"]
     cmds = [t for p, t in runner.uploads if p.endswith("/cmd.sh")]
     assert "--dependency=afterok:4242" in cmds[1]
-    assert os.path.islink(os.path.join(bujang.local_cache, ".pipelines", run_id, "0.run"))
+    assert os.path.islink(os.path.join(bujang.run_folder(run_id), "0.run"))
+
+
+def test_pipeline_run_keeps_its_template(bujang, runner):
+    """The runs of a saved pipeline name it (`template`): the UI lists the runs of each pipeline"""
+    with open(bujang.templates.find_pipeline("simple")) as fp:
+        definition = json.load(fp)
+    run_id = bujang.run_pipeline_definition(definition, wait=True, template="simple")["run_id"]
+
+    run = json.load(open(os.path.join(bujang.run_folder(run_id), "pipeline.json")))
+    assert run["template"] == "simple"
+    bujang._pipeline_submissions.clear()  # as after a restart: read back from pipeline.json
+    assert [(r["run_id"], r["template"]) for r in bujang.pipeline_runs()] == [(run_id, "simple")]
+
+    # a definition sent as is has none
+    other = bujang.run_pipeline_definition(definition, wait=True)["run_id"]
+    assert {r["run_id"]: r["template"] for r in bujang.pipeline_runs()}[other] is None
+
+    started = bujang.pipeline_run_template("simple")
+    assert started["template"] == "simple"
+    assert bujang._pipeline_submissions[started["run_id"]]["template"] == "simple"
 
 
 def test_book_keeping_removes_finished_jobs(bujang, runner, tmp_path):
-    folder = tmp_path / "cache" / "done_job" / "meta"
+    folder = tmp_path / "cache" / "jobs" / "done_job" / "meta"
     folder.mkdir(parents=True)
     (folder / "cluster.txt").write_text("alpha")
     (folder / "job_id.txt").write_text("9")

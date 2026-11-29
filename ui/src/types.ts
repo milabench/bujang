@@ -330,6 +330,8 @@ export interface PipelineRunResponse {
     success: boolean;
     run_id: string;
     name: string;
+    /** the saved pipeline it was started from (null for a definition sent as is) */
+    template?: string | null;
 }
 
 /** submitting: the jobs are being submitted; failed: the submission failed (nothing runs) */
@@ -339,6 +341,8 @@ export type PipelineSubmissionStatus = 'submitting' | 'submitted' | 'failed';
 export interface PipelineRunSummary {
     run_id: string;
     name: string;
+    /** the saved pipeline it was started from; runs older than this field have none */
+    template?: string | null;
     started: number;
     status: PipelineSubmissionStatus;
     error?: string | null;
@@ -418,6 +422,7 @@ export interface PipelineTemplate {
 export interface PipelineTemplatePayload {
     name: string;
     type: 'pipeline';
+    description?: string;
     definition: PipelineNode;
     job_id: string | null;
 }
@@ -734,4 +739,61 @@ export interface SshTestResponse {
     timeout: number;
     file: string | null;
     results: SshCheckResult[];
+}
+
+/** GET /update: the running version against the latest release on PyPI (checked once a day). */
+export interface UpdateCheck {
+    /** BUJANG_UPDATE_CHECK=0 turns the check off */
+    enabled: boolean;
+    current: string;
+    latest: string | null;
+    update_available: boolean;
+    /** unix time of the last PyPI request */
+    checked_at: number | null;
+    error: string | null;
+    install: { kind: 'editable' | 'uv-tool' | 'pip' | 'uv-pip' | 'unknown'; command: string[] | null; hint: string | null };
+    /** POST /update works here (writable standalone server with a known installer) */
+    can_update: boolean;
+    reason: string | null;
+    running: boolean;
+}
+
+/** POST /update */
+export interface UpdateResult {
+    success: boolean;
+    command: string[];
+    output: string;
+    previous: string;
+    installed?: string | null;
+    /** the server stops and starts the new version */
+    restarting?: boolean;
+}
+
+/** GET /organizers: per organizer folder (clusters, experiments, ...), its values and the jobs under each */
+export interface OrganizerGroups {
+    name: string;
+    groups: { value: string; jobs: string[] }[];
+}
+
+/** GET /jobs/<jr>/artifacts: the files of the artifact folders of a job (results/, output/) */
+export interface JobArtifacts {
+    jr_job_id: string;
+    folders: string[];
+    files: { path: string; size: number; mtime: number; media_type: string; report: boolean }[];
+    truncated: boolean;
+    /** HTML reports run sandboxed: their scripts cannot reach the bujang API */
+    sandboxed: boolean;
+}
+
+/** GET /sync: when the job index was last synced with the clusters (POST /sync adds `synced`) */
+export interface SyncStatus {
+    /** unix time of the last background sync, null before the first one */
+    last: number | null;
+    scanned: number | null;
+    clusters: Record<string, number | null>;
+    /** seconds between two background syncs, null when the server does not run them */
+    interval: number | null;
+    jobs: number;
+    synced?: Record<string, boolean>;
+    skipped?: string;
 }

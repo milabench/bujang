@@ -1,5 +1,8 @@
 """`bujang cleanup`: remove old job folders of the local cache that never produced any data.
 
+The job folders are ``<local cache>/jobs/`` (``--data-dir``); pipeline runs are left alone, and the
+organizer links to the removed folders go with them.
+
 A job folder "has data" when one of the ``--marker`` globs (relative to the job folder, default
 ``output/*``) matches a non-empty file. A YAML marker also needs at least one top level key
 besides the ``--ignore-key`` ones (default: ``version``), so a stub written at start does not count.
@@ -92,7 +95,7 @@ class Cleanup(Command):
     def arguments(subparsers):
         parser = newparser(subparsers, Cleanup)
         parser.add_argument(
-            "--data-dir", type=str, default=None, help="Folder of the job folders (default: the local cache)"
+            "--data-dir", type=str, default=None, help="Folder of the job folders (default: <local cache>/jobs)"
         )
         parser.add_argument(
             "--min-age-days", type=float, default=7.0, help="Only remove folders at least this many days old (7)"
@@ -116,9 +119,10 @@ class Cleanup(Command):
     def execute(args):
         data_dir = args.data_dir
         if not data_dir:
-            from ..config import BujangConfig
+            from ..server.organize import JOBS
+            from ..server.settings import resolve_config
 
-            data_dir = BujangConfig.from_env().local_cache_path
+            data_dir = os.path.join(resolve_config().local_cache_path, JOBS)
 
         markers = tuple(args.marker or ["output/*"])
         ignore_keys = tuple(args.ignore_key or ["version"])
@@ -128,7 +132,9 @@ class Cleanup(Command):
             return 1
 
         names = sorted(
-            n for n in os.listdir(data_dir) if os.path.isdir(os.path.join(data_dir, n)) and not n.startswith(".")
+            n
+            for n in os.listdir(data_dir)
+            if os.path.isdir(os.path.join(data_dir, n)) and not n.startswith(".") and not _is_run(data_dir, n)
         )
 
         to_remove = []
@@ -178,7 +184,40 @@ class Cleanup(Command):
                 print(f"[cleanup] Failed to remove {info.path}: {exc}")
 
         print(f"[cleanup] Removed {removed}/{len(to_remove)} job folder(s).")
+        if removed and not args.data_dir:
+            _drop_links()
         return 0
+
+
+def _is_run(data_dir: str, name: str) -> bool:
+    """A pipeline run (jobs/<run id>/): not a job, it has no output of its own"""
+    path = os.path.join(data_dir, name)
+    try:
+        with open(os.path.join(path, "meta", "kind.txt")) as fp:
+            if fp.read().strip() == "pipeline":
+                return True
+    except OSError:
+        pass
+    return os.path.exists(os.path.join(path, "pipeline.json"))
+
+
+def _drop_links():
+    """The organizer links of the removed job folders"""
+    try:
+        from ..server.organize import Organize, load_organizers
+        from ..server.settings import resolve_config
+
+        config = resolve_config()
+        base = os.path.expanduser(config.user_config_dir) if config.user_config_dir else None
+        organizers = load_organizers(
+            config.organizers, base_dir=base, defaults={"experiments": {"argument": config.experiment_argument}}
+        )
+        report = Organize(config.local_cache_path, organizers).sync()
+        removed = sum(len(r["removed"]) for r in report.values())
+        if removed:
+            print(f"[cleanup] Removed {removed} organizer link(s) to them.")
+    except Exception as exc:
+        print(f"[cleanup] Could not update the organizer folders ({exc}): run `bujang organize`")
 
 
 COMMANDS = [Cleanup]

@@ -42,9 +42,14 @@ for MFA clusters.
     output/...                      # the job's results (whatever the script writes)
   ```
 
-  The local mirror is `<local_cache>/<local_folder>/<job id>/` (default local cache
-  `~/.local/share/bujang`, default workdir `~/scratch/bujang`), next to `.pipelines/<run id>/`,
-  `.agent/activity.jsonl` and the `.sys/` rate-limit files.
+  The local mirror is `<local_cache>/jobs/<job id>/` (default local cache
+  `~/.local/share/bujang`, default workdir `~/scratch/bujang`), next to `state.db` (SQLite: the
+  index of the job folders the pages read, rate limits and other small state, the agent
+  activity, the fake Slurm of local clusters). A pipeline run is a job folder too (`jobs/<run id>/`:
+  pipeline.json, a link per step); on the clusters it stays in `.pipelines/<run id>/`, out of the
+  book keeping, which would remove it while its steps still write its log.
+  Organizers keep views of `jobs/` made of relative symlinks (`clusters/<cluster>/<job id>`,
+  `experiments/<experiment>/<job id>`, pluggable): see the README.
 
   The filesystem is the source of truth: a job is fully described by its folder, so
   nothing depends on a central database. The optional SQLAlchemy tables only hold

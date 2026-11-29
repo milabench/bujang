@@ -72,6 +72,9 @@ ROUTES: list[Route] = [
     Route("GET", "/jobs/{jr_job_id}/stderr/tail", "stderr_tail"),
     Route("GET", "/jobs/{jr_job_id}/stderr", "stderr"),
     Route("GET", "/jobs/{jr_job_id}/stderr/{start:int}/{end:int}", "stderr"),
+    # Artifacts: the files of the artifact_dirs of a job folder (results/, output/): HTML reports, plots
+    Route("GET", "/jobs/{jr_job_id}/artifacts", "artifacts_list"),
+    Route("GET", "/jobs/{jr_job_id}/artifacts/{path:path}", "artifact_file"),
     # Templates and profiles
     Route("GET", "/templates", "templates_list"),
     Route("GET", "/templates/{template_name:path}", "template_content"),
@@ -94,6 +97,14 @@ ROUTES: list[Route] = [
     Route("POST", "/settings/ssh/install", "settings_ssh_install", body=True, request=True),
     Route("POST", "/settings/ssh/remove", "settings_ssh_remove", body=True, request=True),
     Route("POST", "/settings/ssh/test", "settings_ssh_test", body=True),
+    # The index of the jobs (state.db) and the background sync with the clusters
+    Route("GET", "/sync", "sync_status"),
+    Route("POST", "/sync", "sync_now", request=True),
+    # Organizers: the views of jobs/ (clusters/, experiments/, ...) and the jobs under each value
+    Route("GET", "/organizers", "organizers_list"),
+    # Update check (PyPI, once a day) and self-update (403 unless settings_writable)
+    Route("GET", "/update", "update_check", query=("force",)),
+    Route("POST", "/update", "update_install", request=True),
     # Pipelines
     Route("GET", "/pipeline/template/list", "pipeline_list"),
     Route("POST", "/pipeline/template/save", "pipeline_save", body=True),
@@ -164,20 +175,25 @@ class RequestInfo:
 
 @dataclass
 class Reply:
-    """Response of a route: JSON `data`, or the JSON file `file`"""
+    """Response of a route: JSON `data`, or the file `file` (JSON unless `media_type` says otherwise)"""
 
     status: int = 200
     data: Any = None
     file: str | None = None
+    media_type: str = "application/json"
+    # extra response headers (an artifact: its Content-Security-Policy)
+    headers: dict | None = None
 
     @property
     def is_json(self) -> bool:
-        return True
+        return self.media_type == "application/json"
 
     def json(self):
         """The data of the response (the content of `file` when it is a file)"""
         if self.file is None:
             return self.data
+        if not self.is_json:
+            return None
         try:
             with open(self.file) as fp:
                 return json.load(fp)

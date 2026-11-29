@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useBujangPaths } from '../context';
 import { usePageTitle } from '../hooks/usePageTitle';
+import { JobArtifactsCard } from './JobArtifacts';
 import {
     Box,
     Heading,
@@ -293,6 +294,8 @@ export const JobDetailsView: React.FC = () => {
                         </Grid>
                     </Card.Body>
                 </Card.Root>
+
+                {jrJobId && <JobArtifactsCard jrJobId={jrJobId} />}
 
                 {/* Job Details Tabs */}
                 <Card.Root bg="var(--color-bg-card)" border="1px solid" borderColor="var(--color-border)">

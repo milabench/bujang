@@ -1,12 +1,13 @@
 // Minimal standalone app around @milabench/bujang, served by the default bujang server.
 import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
-import { ChakraProvider, createSystem, defaultConfig, Box, Drawer, Flex, HStack, IconButton, Portal, Text, VStack } from '@chakra-ui/react';
-import { LuMenu, LuMoon, LuPanelLeftClose, LuPanelLeftOpen, LuSun } from 'react-icons/lu';
+import { ChakraProvider, createSystem, defaultConfig, Box, Button, Drawer, Flex, HStack, IconButton, Portal, Spinner, Text, VStack } from '@chakra-ui/react';
+import { LuCircleArrowUp, LuMenu, LuMoon, LuPanelLeftClose, LuPanelLeftOpen, LuSun } from 'react-icons/lu';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
-import { BujangProvider, Tooltip, bujangNavItems, bujangRouteElements, createBujangPaths, getSettings } from '../src';
-import type { SettingsInfo } from '../src';
+import { BujangProvider, Tooltip, bujangNavItems, bujangRouteElements, createBujangPaths, getSettings, getUpdateCheck, installUpdate } from '../src';
+import type { SettingsInfo, UpdateCheck } from '../src';
+import { toaster } from '../src/toast';
 import '../src/theme.css';
 
 const system = createSystem(defaultConfig);
@@ -73,6 +74,108 @@ function useVersion(): string | undefined {
     return data?.general.version;
 }
 
+const HOUR = 3_600_000;
+
+/** Wait for the restarted server to answer with `version`, then reload the page (false after ~2 min) */
+async function waitForVersion(version: string): Promise<boolean> {
+    for (let i = 0; i < 60; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        try {
+            const settings = await getSettings();
+            if (settings.general.version === version) return true;
+        } catch {
+            // the server is restarting
+        }
+    }
+    return false;
+}
+
+/**
+ * Shown when PyPI has a newer bujang (the server asks PyPI once a day). On a server that can update
+ * itself: upgrade, restart, reload the page. Otherwise: the version and how to upgrade, in a tooltip.
+ */
+function UpdateButton({ collapsed }: { collapsed: boolean }) {
+    const { data } = useQuery<UpdateCheck>({
+        queryKey: ['bujang-update'],
+        queryFn: () => getUpdateCheck(),
+        staleTime: HOUR,
+        refetchInterval: HOUR,
+        retry: false,
+    });
+    const [phase, setPhase] = useState<'idle' | 'updating' | 'restarting'>('idle');
+
+    if (!data?.update_available || !data.latest) return null;
+    const latest = data.latest;
+
+    const command = data.install.command?.join(' ');
+    const help = data.can_update
+        ? `Update bujang ${data.current} → ${latest} and restart the server`
+        : `bujang ${latest} is available. ${data.reason ?? ''}${command ? ` (${command})` : ''}`;
+
+    const update = async () => {
+        if (!data.can_update || phase !== 'idle') return;
+        const ok = window.confirm(
+            `Update bujang ${data.current} → ${latest}?\n\nRuns: ${command}\n\n`
+            + 'The server restarts afterwards (jobs on the clusters keep running).',
+        );
+        if (!ok) return;
+        setPhase('updating');
+        try {
+            const result = await installUpdate();
+            if (!result.success) {
+                toaster.create({ type: 'error', title: 'Update failed', description: result.output.slice(-500), duration: 15000, closable: true });
+                setPhase('idle');
+                return;
+            }
+            if (!result.restarting || !result.installed) {
+                toaster.create({
+                    type: 'info',
+                    title: result.installed === result.previous ? 'Already up to date on disk' : 'Updated',
+                    description: 'Restart bujang serve to use the new version.',
+                    closable: true,
+                });
+                setPhase('idle');
+                return;
+            }
+            setPhase('restarting');
+            if (await waitForVersion(result.installed)) {
+                window.location.reload();
+            } else {
+                toaster.create({ type: 'warning', title: 'The server did not come back', description: 'Start bujang serve again.', closable: true });
+                setPhase('idle');
+            }
+        } catch (error) {
+            toaster.create({ type: 'error', title: 'Update failed', description: (error as { message?: string }).message, closable: true });
+            setPhase('idle');
+        }
+    };
+
+    const busy = phase !== 'idle';
+    const label = phase === 'updating' ? 'Updating…' : phase === 'restarting' ? 'Restarting…' : `Update to v${latest}`;
+    return (
+        <Tooltip content={busy ? label : help} positioning={{ placement: 'right' }} showArrow>
+            {collapsed ? (
+                <IconButton aria-label={help} size="sm" variant="ghost" color="var(--color-primary)" onClick={update} disabled={busy}>
+                    {busy ? <Spinner size="sm" /> : <LuCircleArrowUp />}
+                </IconButton>
+            ) : (
+                <Button
+                    size="xs"
+                    variant="outline"
+                    color="var(--color-primary)"
+                    borderColor="var(--color-border)"
+                    onClick={update}
+                    disabled={busy}
+                    cursor={data.can_update ? 'pointer' : 'help'}
+                >
+                    {busy ? <Spinner size="xs" /> : <LuCircleArrowUp />}
+                    {data.can_update || busy ? label : `v${latest} available`}
+                </Button>
+            )}
+        </Tooltip>
+    );
+}
+
 function NavItems({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
     return (
         <VStack as="ul" align="stretch" gap={1} listStyleType="none" m={0} p={0}>
@@ -126,6 +229,9 @@ function Panel({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onTogg
                         {collapsed ? <LuPanelLeftOpen /> : <LuPanelLeftClose />}
                     </IconButton>
                 )}
+            </HStack>
+            <HStack justify={collapsed ? 'center' : 'flex-start'} px={collapsed ? 0 : 1} mt={-2} _empty={{ display: 'none' }}>
+                <UpdateButton collapsed={collapsed} />
             </HStack>
             <Box as="nav" flex={1} overflowY="auto">
                 <NavItems collapsed={collapsed} onNavigate={onNavigate} />

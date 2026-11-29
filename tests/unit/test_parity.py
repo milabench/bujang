@@ -98,7 +98,7 @@ def both(tmp_path, monkeypatch):
 
 
 def _job_folder(bujang, name, cluster="alpha", info=None, acc=None, job_id=None, files=None):
-    folder = Path(os.path.join(bujang.local_cache, name))
+    folder = Path(os.path.join(bujang.jobs_folder, name))
     meta = folder / "meta"
     meta.mkdir(parents=True, exist_ok=True)
     (meta / "cluster.txt").write_text(cluster)
@@ -132,8 +132,8 @@ def _seed(both):
         )
         _job_folder(b, "dm_bbbb2222", files={"meta/executor.txt": "ssh dm1", "meta/state": "COMPLETED"})
         # distinct mtimes: the job list is sorted by them
-        os.utime(os.path.join(b.local_cache, "train_aaaa1111"), (1_000_000, 1_000_000))
-        os.utime(os.path.join(b.local_cache, "dm_bbbb2222"), (2_000_000, 2_000_000))
+        os.utime(os.path.join(b.jobs_folder, "train_aaaa1111"), (1_000_000, 1_000_000))
+        os.utime(os.path.join(b.jobs_folder, "dm_bbbb2222"), (2_000_000, 2_000_000))
 
 
 READ_CALLS = [

@@ -26,7 +26,9 @@ step. A script with none still has the section, saying so. See
 | `hello_world.sh` | the job folder (`output/` comes back to your machine), `#SBATCH` defaults vs. the profile, `{{ secrets.NAME }}` |
 | `job_array.sh` | `--array`, one setting per task, `--open-mode=append` for the shared log |
 | `pipeline/two_step_pipeline.json` | two Slurm jobs, the second waits for the first (`afterok`) |
+| `pipeline/sweep_pipeline.json` | fan-out / fan-in: prepare, three parallel training branches (`LR` and `BATCH_SIZE` set by `env`, one followed by its evaluation), a report that waits on every branch; `LR=0` on a branch shows what a failure does |
 | `pipeline_prepare.sh`, `pipeline_use.sh` | its steps: a work folder shared through `$JR_PIPELINE_ID`, `env` of a step |
+| `sweep_prepare.sh`, `sweep_train.sh`, `sweep_eval.sh`, `sweep_report.sh` | the steps of `sweep_pipeline.json`: one script used by several steps, results collected into `output/` |
 
 The built-in profile `example-cpu` (`bujang/defaults/profiles.yaml`: 1 core, 1G, 10 min) runs
 the pipeline on the default cluster. Redefine it in a user file if your cluster needs an account

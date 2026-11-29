@@ -51,8 +51,8 @@ def test_submit_is_logged_and_tagged(setup):
 
 def test_logs_are_summarized_not_stored(setup, tmp_path):
     bujang, client = setup
-    (tmp_path / "cache" / "job_a").mkdir(parents=True)
-    (tmp_path / "cache" / "job_a" / "log.stdout").write_text("x" * 50)
+    (tmp_path / "cache" / "jobs" / "job_a").mkdir(parents=True)
+    (tmp_path / "cache" / "jobs" / "job_a" / "log.stdout").write_text("x" * 50)
     client.get("/api/slurm/jobs/job_a/stdout/0/50", headers={**AGENT, "X-Agent-Tool": "job_logs"})
     [event] = bujang.agent.read_events()
     assert not event["write"]

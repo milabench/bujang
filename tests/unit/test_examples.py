@@ -18,8 +18,17 @@ from bujang.server.sources import DEFAULTS_DIR
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE_SCRIPTS = Path(DEFAULTS_DIR) / "scripts"
-CORE_EXAMPLES = ["hello_world.sh", "job_array.sh", "pipeline_prepare.sh", "pipeline_use.sh"]
-CORE_PIPELINES = ["two_step_pipeline"]
+CORE_EXAMPLES = [
+    "hello_world.sh",
+    "job_array.sh",
+    "pipeline_prepare.sh",
+    "pipeline_use.sh",
+    "sweep_prepare.sh",
+    "sweep_train.sh",
+    "sweep_eval.sh",
+    "sweep_report.sh",
+]
+CORE_PIPELINES = ["two_step_pipeline", "sweep_pipeline"]
 
 
 def _bujang(tmp_path, **kwargs) -> Bujang:
@@ -316,6 +325,27 @@ def test_core_pipeline_graph(tmp_path):
     assert first.index("# <<< bujang PIPELINE <<<") < first.index("# ---- Arguments")
     assert "export JR_PIPELINE_ID=run_1" in scheduler.slurm[1]["script"]
     assert scheduler.ssh == []
+
+
+def test_sweep_pipeline_graph(tmp_path):
+    """Fan-out after prepare, a sequential branch inside the parallel group, fan-in on every branch end"""
+    bujang = _bujang(tmp_path, plugins=[], clusters={"anything": {}})
+    pipeline, scheduler = _schedule(bujang, "sweep_pipeline")
+
+    ids = [str(1001 + i) for i in range(6)]  # prepare, train 0.1, train 0.01, train 0.001, eval, report
+    deps = [sorted(i for _, i in s["dependency"]) for s in scheduler.slurm]
+    assert deps == [[], [ids[0]], [ids[0]], [ids[0]], [ids[3]], sorted([ids[1], ids[2], ids[4]])]
+    assert all(kind == "afterok" for s in scheduler.slurm for kind, _ in s["dependency"])
+    lrs = [re.search(r"\nexport LR='?([0-9.]+)", s["script"]) for s in scheduler.slurm[1:5]]
+    assert [m.group(1) for m in lrs] == ["0.1", "0.01", "0.001", "0.001"]
+    assert [job.step for _, job in pipeline.step_links()] == [
+        "0.sweep_prepare",
+        "1.sweep/0.sweep_train",
+        "1.sweep/1.sweep_train",
+        "1.sweep/2.train_then_eval/0.sweep_train",
+        "1.sweep/2.train_then_eval/1.sweep_eval",
+        "2.sweep_report",
+    ]
 
 
 MILA_PIPELINES = sorted(p.stem for p in (_mila_scripts() or Path("/nonexistent")).rglob("pipeline/*.json"))

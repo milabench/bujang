@@ -1,0 +1,70 @@
+{
+  "name": "sweep_pipeline",
+  "type": "pipeline",
+  "description": "Fan-out / fan-in: prepare the data, then three training branches run in parallel (one learning rate and batch size each, set by the env of the step), the third followed by its own evaluation, and a report that waits on every branch. A branch only waits on what comes before it: the evaluation starts as soon as its own training is done. Set LR to 0 in the env of a training step to see the dependencies at work: the training rejects it and fails, its branch stops there, the report never starts, the other branches still finish. Runs with the built-in example-cpu profile; set WORK_ROOT in the env of every step if ~/scratch does not exist on your cluster.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "sweep_prepare.sh",
+        "profile": "example-cpu"
+      },
+      {
+        "type": "parallel",
+        "name": "sweep",
+        "jobs": [
+          {
+            "type": "job",
+            "script": "sweep_train.sh",
+            "profile": "example-cpu",
+            "env": {
+              "LR": "0.1",
+              "BATCH_SIZE": "32"
+            }
+          },
+          {
+            "type": "job",
+            "script": "sweep_train.sh",
+            "profile": "example-cpu",
+            "env": {
+              "LR": "0.01",
+              "BATCH_SIZE": "64"
+            }
+          },
+          {
+            "type": "sequential",
+            "name": "train then eval",
+            "jobs": [
+              {
+                "type": "job",
+                "script": "sweep_train.sh",
+                "profile": "example-cpu",
+                "env": {
+                  "LR": "0.001",
+                  "BATCH_SIZE": "128"
+                }
+              },
+              {
+                "type": "job",
+                "script": "sweep_eval.sh",
+                "profile": "example-cpu",
+                "env": {
+                  "LR": "0.001",
+                  "BATCH_SIZE": "128"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "job",
+        "script": "sweep_report.sh",
+        "profile": "example-cpu"
+      }
+    ]
+  },
+  "job_id": null
+}

@@ -29,6 +29,11 @@ import type {
     AgentSession,
     SettingsInfo,
     SettingsUpdateResponse,
+    UpdateCheck,
+    OrganizerGroups,
+    SyncStatus,
+    JobArtifacts,
+    UpdateResult,
     SettingsSecrets,
     SshSettings,
     SshPlan,
@@ -465,6 +470,58 @@ export const updateSettings = async (
 ): Promise<SettingsUpdateResponse> => {
     try {
         const response = await api.put('/settings', values);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** The files of results/ and output/ of a job folder (reports first). */
+export const getJobArtifacts = async (jrJobId: string): Promise<JobArtifacts> => {
+    try {
+        const response = await api.get(`/jobs/${encodeURIComponent(jrJobId)}/artifacts`, { timeout: 30000 });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** URL of an artifact, to open in a tab: its relative links (images, scripts) resolve next to it. */
+export const jobArtifactUrl = (jrJobId: string, path: string): string =>
+    `${currentBase}/jobs/${encodeURIComponent(jrJobId)}/artifacts/${path.split('/').map(encodeURIComponent).join('/')}`;
+
+/** When the job index was last synced with the clusters. */
+export const getSyncStatus = async (): Promise<SyncStatus> => {
+    try {
+        const response = await api.get('/sync');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** rsync the clusters with active jobs now and index what changed (can take a few seconds). */
+export const syncNow = async (): Promise<SyncStatus> => {
+    try {
+        const response = await api.post('/sync', {}, { timeout: 120_000 });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** The organizer folders (clusters/, experiments/, ...): their values and the job ids under each. */
+export const getOrganizers = async (): Promise<OrganizerGroups[]> => {
+    try {
+        const response = await api.get('/organizers');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** The running version against PyPI; the server asks PyPI once a day, `force` asks now. */
+export const getUpdateCheck = async (force = false): Promise<UpdateCheck> => {
+    try {
+        const response = await api.get('/update', { params: { force: force ? 1 : undefined } });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Upgrade bujang on the server, which then restarts (403 when read-only, 409 for a source checkout). */
+export const installUpdate = async (): Promise<UpdateResult> => {
+    try {
+        const response = await api.post('/update', {}, { timeout: 660_000 });
         return response.data;
     } catch (error) { return handleError(error); }
 };

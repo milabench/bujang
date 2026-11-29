@@ -205,6 +205,8 @@ const ResultLinks: React.FC<{ result?: Record<string, unknown> | null }> = ({ re
     if (!result) return null;
     const jr = result.jr_job_id as string | undefined;
     const run = result.run_id as string | undefined;
+    // the saved pipeline it was started from, else its name (the page lists the runs of that name)
+    const pipeline = (result.template ?? result.name) as string | undefined;
     return (
         <>
             {jr && (
@@ -214,7 +216,7 @@ const ResultLinks: React.FC<{ result?: Record<string, unknown> | null }> = ({ re
             )}
             {run && (
                 <Link asChild color="var(--color-link, #3182ce)" fontFamily="mono" fontSize="sm">
-                    <RouterLink to={paths.pipelines()}>pipeline {run}</RouterLink>
+                    <RouterLink to={pipeline ? paths.pipelineDetails(pipeline, run) : paths.pipelines()}>pipeline {run}</RouterLink>
                 </Link>
             )}
         </>

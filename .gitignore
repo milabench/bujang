@@ -8,3 +8,4 @@ dist/
 .coverage
 bujang/cli/serve/static/
 *.tgz
+.vscode/

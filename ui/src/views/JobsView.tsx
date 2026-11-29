@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useBujangPaths } from '../context';
 import {
     Box,
@@ -14,6 +14,8 @@ import {
     Spinner,
     Alert,
     IconButton,
+    Checkbox,
+    NativeSelect,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
 import { Tooltip } from '../components/tooltip';
@@ -34,8 +36,11 @@ import {
     cancelSlurmJob,
     rerunSlurmJob,
     getSlurmClusterStatus,
+    getOrganizers,
+    getSyncStatus,
+    syncNow,
 } from '../api';
-import type { SlurmJob, PersitedJobInfo, ApiError } from '../types';
+import type { SlurmJob, PersitedJobInfo, ApiError, OrganizerGroups, SyncStatus } from '../types';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { AgentBadge } from './AgentActivityView';
 import { NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
@@ -83,6 +88,69 @@ const getStatusIcon = (status: string) => {
     }
 };
 
+const AUTO_REFRESH_KEY = 'bujang-jobs-auto-refresh';
+const AUTO_REFRESH_MS = 30_000;
+
+function readAutoRefresh(): boolean {
+    try {
+        return localStorage.getItem(AUTO_REFRESH_KEY) === '1';
+    } catch {
+        return false;
+    }
+}
+
+/** "12s ago", "3 min ago" */
+const ago = (ts: number | null | undefined, now: number): string => {
+    if (!ts) return 'never';
+    const s = Math.max(0, Math.round(now / 1000 - ts));
+    if (s < 60) return `${s}s ago`;
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    return `${Math.round(s / 3600)} h ago`;
+};
+
+/** "clusters" -> "cluster": the label of an organizer's filter */
+const filterLabel = (name: string) => (name.length > 3 && name.endsWith('s') ? name.slice(0, -1) : name);
+
+/** One dropdown per organizer folder (clusters, experiments, ...) with its values; the choice is in the URL */
+const OrganizerFilters: React.FC<{
+    organizers: OrganizerGroups[];
+    selected: Record<string, string>;
+    onChange: (name: string, value: string) => void;
+    onClear: () => void;
+}> = ({ organizers, selected, onChange, onClear }) => {
+    const shown = organizers.filter((o) => o.groups.length > 0 || selected[o.name]);
+    if (shown.length === 0) return null;
+    return (
+        <HStack gap={4} flexWrap="wrap">
+            {shown.map((o) => (
+                <HStack key={o.name} gap={2}>
+                    <Text fontSize="sm" color="var(--color-text-muted)">{filterLabel(o.name)}:</Text>
+                    <NativeSelect.Root size="sm" w="auto" minW="140px">
+                        <NativeSelect.Field
+                            value={selected[o.name] ?? ''}
+                            onChange={(e) => onChange(o.name, e.target.value)}
+                            aria-label={`Filter by ${filterLabel(o.name)}`}
+                            borderColor={selected[o.name] ? 'var(--color-primary)' : undefined}
+                        >
+                            <option value="">all</option>
+                            {o.groups.map((g) => (
+                                <option key={g.value} value={g.value}>{g.value} ({g.jobs.length})</option>
+                            ))}
+                            {selected[o.name] && !o.groups.some((g) => g.value === selected[o.name]) && (
+                                <option value={selected[o.name]}>{selected[o.name]} (0)</option>
+                            )}
+                        </NativeSelect.Field>
+                        <NativeSelect.Indicator />
+                    </NativeSelect.Root>
+                </HStack>
+            ))}
+            {Object.keys(selected).length > 0 && (
+                <Button size="xs" variant="ghost" onClick={onClear} color="var(--color-text-muted)">Clear filters</Button>
+            )}
+        </HStack>
+    );
+};
+
 export const JobsView: React.FC<JobsViewProps> = () => {
     usePageTitle('Jobs');
 
@@ -102,12 +170,24 @@ export const JobsView: React.FC<JobsViewProps> = () => {
     };
 
 
+    const [autoRefresh, setAutoRefresh] = React.useState(readAutoRefresh);
+    const toggleAutoRefresh = (on: boolean) => {
+        try {
+            localStorage.setItem(AUTO_REFRESH_KEY, on ? '1' : '0');
+        } catch {
+            // private mode: for this page only
+        }
+        setAutoRefresh(on);
+    };
+    const refetchInterval = autoRefresh ? AUTO_REFRESH_MS : false;
+
     // Queries
     const { data: activeJobsData, isLoading: activeJobsLoading, error: activeJobsError } = useQuery({
         queryKey: ['slurm-jobs'],
         queryFn: getSlurmJobs,
         refetchOnWindowFocus: false,
         staleTime: 30000, // Consider data fresh for 30 seconds
+        refetchInterval,
     });
 
     const { data: persistedJobsData, isLoading: persistedJobsLoading, error: persistedJobsError } = useQuery<PersitedJobInfo[]>({
@@ -115,6 +195,44 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         queryFn: getSlurmPersistedJobs,
         refetchOnWindowFocus: false,
         staleTime: 30000, // Consider data fresh for 30 seconds
+        refetchInterval,
+    });
+
+    const { data: sync } = useQuery<SyncStatus>({
+        queryKey: ['bujang-sync'],
+        queryFn: getSyncStatus,
+        refetchOnWindowFocus: false,
+        refetchInterval: 10_000,
+        retry: false,
+    });
+    // re-render the "synced 12s ago" every few seconds
+    const [now, setNow] = React.useState(() => Date.now());
+    React.useEffect(() => {
+        const timer = window.setInterval(() => setNow(Date.now()), 5000);
+        return () => window.clearInterval(timer);
+    }, []);
+
+    const refresh = useMutation({
+        mutationFn: syncNow,
+        onSettled: () => {
+            queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
+            queryClient.invalidateQueries({ queryKey: ['slurm-persisted-jobs'] });
+            queryClient.invalidateQueries({ queryKey: ['slurm-cluster-status'] });
+            queryClient.invalidateQueries({ queryKey: ['bujang-organizers'] });
+            queryClient.invalidateQueries({ queryKey: ['bujang-sync'] });
+        },
+        onError: (error: ApiError) => {
+            toaster.create({ title: 'Sync failed', description: error.message, type: 'error', duration: 6000 });
+        },
+    });
+
+    const { data: organizers = [] } = useQuery<OrganizerGroups[]>({
+        queryKey: ['bujang-organizers'],
+        queryFn: getOrganizers,
+        refetchOnWindowFocus: false,
+        staleTime: 30000,
+        refetchInterval,
+        retry: false,
     });
 
     const { data: clusterStatus, isLoading: clusterStatusLoading } = useQuery({
@@ -126,9 +244,45 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         retry: false, // Don't retry on error to avoid excessive requests when cluster is down
     });
 
+    // ?clusters=mila&experiments=lr-sweep: the jobs under every chosen value
+    const [params, setParams] = useSearchParams();
+    const organizerNames = React.useMemo(() => organizers.map((o) => o.name), [organizers]);
+    const selected = React.useMemo(() => {
+        const out: Record<string, string> = {};
+        for (const name of organizerNames) {
+            const value = params.get(name);
+            if (value) out[name] = value;
+        }
+        return out;
+    }, [params, organizerNames]);
+    const allowed = React.useMemo(() => {
+        const sets = Object.entries(selected).map(([name, value]) => {
+            const group = organizers.find((o) => o.name === name)?.groups.find((g) => g.value === value);
+            return new Set<string>(group?.jobs ?? []);
+        });
+        if (sets.length === 0) return null;
+        const [first, ...rest] = sets;
+        return new Set<string>([...first].filter((id) => rest.every((set) => set.has(id))));
+    }, [selected, organizers]);
+    const setFilter = (name: string, value: string) => {
+        const next = new URLSearchParams(params);
+        if (value) next.set(name, value);
+        else next.delete(name);
+        setParams(next, { replace: true });
+    };
+    const clearFilters = () => {
+        const next = new URLSearchParams(params);
+        organizerNames.forEach((name) => next.delete(name));
+        setParams(next, { replace: true });
+    };
+
     // Separate active jobs and persisted jobs
-    const activeJobs = activeJobsData || [];
-    const persistedJobs = persistedJobsData || [];
+    const allActiveJobs = activeJobsData || [];
+    const allPersistedJobs = persistedJobsData || [];
+    const activeJobs = allowed ? allActiveJobs.filter((job: SlurmJob) => !!job.jr_job_id && allowed.has(job.jr_job_id)) : allActiveJobs;
+    const persistedJobs = allowed ? allPersistedJobs.filter((job) => allowed.has(job.name)) : allPersistedJobs;
+    const countLabel = (shown: number, total: number) =>
+        `${allowed ? `${shown} of ${total}` : shown} ${total === 1 ? 'job' : 'jobs'}`;
 
 
 
@@ -255,7 +409,17 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                             )}
                         </HStack>
 
-                        <HStack gap={2}>
+                        <HStack gap={3}>
+                            <Checkbox.Root
+                                size="sm"
+                                checked={autoRefresh}
+                                onCheckedChange={(e) => toggleAutoRefresh(!!e.checked)}
+                                title="Refresh the jobs every 30 seconds"
+                            >
+                                <Checkbox.HiddenInput />
+                                <Checkbox.Control />
+                                <Checkbox.Label color="var(--color-text)" fontSize="sm" whiteSpace="nowrap">Auto refresh (30s)</Checkbox.Label>
+                            </Checkbox.Root>
                             <Button
                                 onClick={() => navigate(paths.submitJob())}
                                 size="sm"
@@ -268,14 +432,21 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                 Submit New Job
                             </Button>
 
+                            {sync && (
+                                <Text
+                                    fontSize="xs"
+                                    color="var(--color-text-muted)"
+                                    whiteSpace="nowrap"
+                                    title={sync.interval ? `The server syncs the clusters with active jobs every ${sync.interval}s` : undefined}
+                                >
+                                    synced {ago(sync.last ?? sync.scanned, now)}
+                                </Text>
+                            )}
                             <Button
                                 variant="outline"
-                                onClick={() => {
-                                    queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
-                                    queryClient.invalidateQueries({ queryKey: ['slurm-persisted-jobs'] });
-                                    queryClient.invalidateQueries({ queryKey: ['slurm-cluster-status'] });
-                                }}
-                                loading={activeJobsLoading || persistedJobsLoading || clusterStatusLoading}
+                                onClick={() => refresh.mutate()}
+                                title="rsync the clusters with active jobs now"
+                                loading={refresh.isPending || activeJobsLoading || persistedJobsLoading || clusterStatusLoading}
                                 size="sm"
                                 fontWeight="medium"
                             >
@@ -285,6 +456,8 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                         </HStack>
                     </HStack>
                 </Box>
+
+                <OrganizerFilters organizers={organizers} selected={selected} onChange={setFilter} onClear={clearFilters} />
 
                 {/* Active Jobs Table */}
                 <Card.Root
@@ -314,7 +487,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                 px={2}
                                 py={1}
                             >
-                                {activeJobs.length} {activeJobs.length === 1 ? 'job' : 'jobs'}
+                                {countLabel(activeJobs.length, allActiveJobs.length)}
                             </Badge>
                         </HStack>
                     </Card.Header>
@@ -506,7 +679,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                 px={2}
                                 py={1}
                             >
-                                {persistedJobs.length} {persistedJobs.length === 1 ? 'job' : 'jobs'}
+                                {countLabel(persistedJobs.length, allPersistedJobs.length)}
                             </Badge>
                         </HStack>
                     </Card.Header>

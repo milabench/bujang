@@ -424,6 +424,7 @@ def submit_job(
     sbatch_args: list[str] | None = None,
     job_name: str | None = None,
     env: dict[str, str] | None = None,
+    experiment: str | None = None,
 ) -> dict:
     """Submit one sbatch job.
 
@@ -431,6 +432,8 @@ def submit_job(
     the sbatch arguments of `profile` (see list_profiles), plus `sbatch_args` (["--time=2:00:00"]),
     which win over the profile's. `env` sets environment variables at the top of the script.
     `reason`: why this job, shown in the UI next to it.
+    `experiment`: a name grouping related jobs and pipeline runs (the same for every job of one
+    investigation); they are listed together in the local cache, experiments/<experiment>/.
     """
     _require_write(reason)
     _require_cluster(cluster)
@@ -468,6 +471,8 @@ def submit_job(
     body = {"cluster": cluster, "script": script, "sbatch_args": args}
     if job_name:
         body["job_name"] = job_name
+    if experiment:
+        body["experiment"] = experiment
 
     result = _post("/submit", "submit_job", reason, body)
     result["cluster"] = cluster
@@ -509,10 +514,13 @@ def cancel_job(job_id: str, reason: str, cluster: str | None = None) -> dict:
 
 
 @tool
-def run_pipeline(reason: str, name: str | None = None, definition: dict | None = None) -> dict:
+def run_pipeline(
+    reason: str, name: str | None = None, definition: dict | None = None, experiment: str | None = None
+) -> dict:
     """Start a pipeline: a saved one (`name`, see list_pipelines) or a `definition`.
 
     Returns a run id right away, the jobs are submitted in the background: follow with pipeline_status.
+    `experiment`: a name grouping related jobs and runs (see submit_job), given to every job of the run.
     """
     _require_write(reason)
     if (name is None) == (definition is None):
@@ -524,7 +532,10 @@ def run_pipeline(reason: str, name: str | None = None, definition: dict | None =
     for c in clusters:
         _require_cluster(c)
 
-    return _post("/pipeline/run", "run_pipeline", reason, {"definition": definition, "context": {}})
+    body = {"definition": definition, "context": {}}
+    if experiment:
+        body["experiment"] = experiment
+    return _post("/pipeline/run", "run_pipeline", reason, body)
 
 
 def _pipeline_steps(node):

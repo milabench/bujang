@@ -166,11 +166,13 @@ class Pipeline:
 
     """
 
-    def __init__(self, name, job_definition, job_id=None, description=None):
+    def __init__(self, name, job_definition, job_id=None, description=None, experiment=None):
         self.definition: JobNode = job_definition
         self.name = name
         # free text shown with the pipeline (what it does, what to change)
         self.description = description
+        # experiment the run and its jobs belong to (experiments/<experiment>/), given when it is run
+        self.experiment = experiment
 
         # A pipeline run is something only known to the job runner and as such does not have Slurm Job ID
         # But it has a jobs id
@@ -207,6 +209,7 @@ class Pipeline:
                         "release": [f"{job_id}:{','.join(others)}" for job_id, others in step.release],
                         "pipeline_step": step.step,
                         "pipeline_log": step.log,
+                        "experiment": self.experiment,
                     }
                 )
                 if not result.get("success"):
@@ -257,6 +260,8 @@ class Pipeline:
         data = {"type": "pipeline", "definition": self.definition.__json__(), "job_id": self.job_id, "name": self.name}
         if self.description:
             data["description"] = self.description
+        if self.experiment:
+            data["experiment"] = self.experiment
         return data
 
 
@@ -335,6 +340,7 @@ class Job(JobNode):
             "dependency": [(AFTER_OK, job_id) for job_id in slurm_deps],
             "hold": bool(ssh_deps),
             "pipeline_step": self.step,
+            "experiment": pipeline.experiment,
             "pipeline_log": log,
         }
         if self.proxy is not None:

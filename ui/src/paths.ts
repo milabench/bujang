@@ -8,6 +8,7 @@ export type BujangView =
     | 'jobDetails'
     | 'jobLogs'
     | 'pipelines'
+    | 'pipelineDetails'
     | 'scheduled'
     | 'agent'
     | 'settings';
@@ -19,6 +20,8 @@ export interface BujangPaths {
     jobDetails: (slurmJobId: string | number, jrJobId: string) => string;
     jobLogs: (slurmJobId: string | number, jrJobId: string) => string;
     pipelines: () => string;
+    /** One saved pipeline: its graph and its runs, `runId` shows that run. */
+    pipelineDetails: (name: string, runId?: string) => string;
     scheduled: () => string;
     /** Agent activity, optionally filtered on one session. */
     agent: (session?: string) => string;
@@ -33,6 +36,7 @@ export const defaultRoutePatterns: Record<BujangView, string> = {
     jobDetails: '/jobrunner/:slurmJobId/:jrJobId',
     jobLogs: '/joblogs/:slurmJobId/:jrJobId',
     pipelines: '/pipelines',
+    pipelineDetails: '/pipelines/:pipelineName',
     scheduled: '/scheduled',
     agent: '/agent',
     settings: '/settings',
@@ -55,6 +59,7 @@ export function createBujangPaths(basePath: string = ''): BujangPaths {
         jobDetails: (slurmJobId, jrJobId) => `${b}/jobrunner/${seg(slurmJobId)}/${seg(jrJobId)}`,
         jobLogs: (slurmJobId, jrJobId) => `${b}/joblogs/${seg(slurmJobId)}/${seg(jrJobId)}`,
         pipelines: () => `${b}/pipelines`,
+        pipelineDetails: (name, runId) => `${b}/pipelines/${seg(name)}${runId ? `?run=${encodeURIComponent(runId)}` : ''}`,
         scheduled: () => `${b}/scheduled`,
         agent: (session) => (session ? `${b}/agent?session=${encodeURIComponent(session)}` : `${b}/agent`),
         settings: () => `${b}/settings`,

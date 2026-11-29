@@ -68,5 +68,8 @@
     "type": "git",
     "url": "git+https://github.com/milabench/bujang.git",
     "directory": "ui"
+  },
+  "dependencies": {
+    "mermaid": "^11.17.2"
   }
 }

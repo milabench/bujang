@@ -12,9 +12,11 @@ import contextvars
 import dataclasses
 import json
 import logging
+import mimetypes
 import os
 import re
 import shlex
+import shutil
 import tempfile
 import threading
 import time
@@ -26,7 +28,6 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import yaml
-from filelock import FileLock, Timeout
 
 from ..config import BujangConfig
 from ..errors import BujangError
@@ -34,6 +35,7 @@ from . import slurm as S
 from .agent import AgentLog, read_tag
 from .cache import SimpleCache
 from .commands import CommandRunner
+from .organize import JOBS, PIPELINE_KIND, Organize, load_organizers, migrate, write_run_meta
 from .paths import safe_path
 from .pipeline import JobNode, Pipeline, Scheduler
 from .routes import ROUTES, Reply, RequestInfo, Route
@@ -42,17 +44,24 @@ from .secrets import SECRET_NAME, SecretStore, create_default_store, mask_value,
 from .settings import SettingsService
 from .slurm import ClusterContext
 from .sources import ConfigSource, MergedConfig, collect_sources, resolve_clusters
+from .state import FILENAME as STATE_FILE
+from .state import StateDB
 from .templates import Templates
+from .update import UpdateService
 
 log = logging.getLogger("bujang")
 
-# Pipeline runs live next to the job folders, the leading dot keeps them out of the job list.
-# Same layout locally and in the remote_folder of the clusters, with relative links:
+# A pipeline run is a job folder of the local cache (meta/kind.txt: pipeline), placed by the
+# organizers like any job, with a relative link to each step:
 #
-#   .pipelines/<run id>/pipeline.json
-#   .pipelines/<run id>/0.install      -> ../../<job id>
-#   .pipelines/<run id>/1.runs/0.runA  -> ../../../<job id>
+#   jobs/<run id>/pipeline.json
+#   jobs/<run id>/pipeline.log         copy of the remote one, refreshed with the run status
+#   jobs/<run id>/0.install           -> ../<job id>
+#   jobs/<run id>/1.runs/0.runA       -> ../../<job id>
 #
+# On the clusters it stays in .pipelines/<run id>/ (pipeline.json, pipeline.log, the same links):
+# the leading dot keeps it out of the book keeping, which removes finished job folders while the
+# steps of a run still write its log.
 PIPELINE_RUNS = ".pipelines"
 
 # sacct state -> step state; held jobs are PENDING with reason JobHeldUser
@@ -70,6 +79,23 @@ _FINAL_STATES = {
 }
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
+
+
+@dataclass
+class StaticFile:
+    """A file sent as is with its media type (an artifact of a job)"""
+
+    path: str
+    media_type: str = "application/octet-stream"
+    headers: dict | None = None
+
+
+# the scripts of a delivered report run in an origin of their own: no access to the bujang API
+ARTIFACT_CSP = (
+    "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"
+)
+# an artifact folder holds reports, not whole datasets: the listing stops there
+MAX_ARTIFACTS = 2000
 
 
 @dataclass
@@ -96,12 +122,31 @@ class Bujang:
 
         self.local_cache = config.local_cache_path
         os.makedirs(self.local_cache, exist_ok=True)
+        # state.db: the job index, small state, agent activity (bujang.server.state)
+        self.state = StateDB(os.path.join(self.local_cache, STATE_FILE))
 
         self.config_sources = MergedConfig.merge(sources + self._explicit_sources(), plugins)
         self.clusters: dict[str, ClusterContext] = S.clusters_from_dict(
             self.config_sources.clusters, None, config.workdir
         )
         self.default_cluster_name: str | None = config.default_cluster or next(iter(self.clusters), None)
+
+        # jobs/<job id>/ is the only copy of a job; organizers keep views of it (clusters/, ...)
+        self.organizers = load_organizers(
+            config.organizers,
+            base_dir=os.path.expanduser(config.user_config_dir) if config.user_config_dir else None,
+            defaults={"experiments": {"argument": config.experiment_argument}},
+        )
+        local_folders = {c.local_folder for c in self.clusters.values()} | {"."}
+        try:
+            migrate(self.local_cache, local_folders, keep=[o.name for o in self.organizers], state=self.state)
+        except Exception:
+            log.exception("bujang: could not move the job folders into %s", os.path.join(self.local_cache, JOBS))
+        os.makedirs(os.path.join(self.local_cache, JOBS), exist_ok=True)
+        self.organize = Organize(self.local_cache, self.organizers, lambda: sorted(self.local_roots()), self.state)
+        # the background sync (start()) keeps the index fresh, without it the requests scan jobs/
+        self._syncing = False
+        self._acc_updates: set[str] = set()
 
         self.secret_store: SecretStore = config.secret_store or create_default_store(
             config.secrets_root,
@@ -111,6 +156,7 @@ class Bujang:
         )
         self.cache = config.cache if config.cache is not None else SimpleCache()
         self.runner: CommandRunner = config.runner or CommandRunner()
+        self._setup_local_clusters()
         self.scripts_dir = config.scripts_dir
         self.templates = Templates(
             self.config_sources.script_roots,
@@ -118,7 +164,7 @@ class Bujang:
             lambda: list(self.clusters),
             lambda: self.default_cluster_name or "default",
         )
-        self.agent = AgentLog(self.local_cache)
+        self.agent = AgentLog(self.local_cache, self.state)
         self.scheduled = ScheduledJobs(self)
         self.scheduler = config.scheduler
 
@@ -144,6 +190,8 @@ class Bujang:
         self.settings_writable: bool = bool(config.settings_writable)
         self.server_info: dict = {}
         self.settings = SettingsService(self)
+        # GET / POST /update; `bujang serve` sets self.updates.restart_handler
+        self.updates = UpdateService(self)
         # runs the ssh commands of /settings/ssh/test (sshcheck.Runner)
         self.ssh_check_runner = None
 
@@ -216,12 +264,27 @@ class Bujang:
                 **kwargs,
             )
 
+        if self.config.sync_interval:
+            self.scheduler.add_job(
+                self.sync_jobs,
+                "interval",
+                seconds=self.config.sync_interval,
+                id="bujang_sync",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                next_run_time=datetime.now(),
+            )
+            self._syncing = True
+
         if self.config.scheduled_jobs and self.has_database:
             log.info("Scheduled jobs checker starting.")
             self.scheduled.check_scheduled_jobs()
         return self
 
     def stop(self):
+        # closed connections: SQLite folds state.db-wal back into state.db and removes it
+        self.state.close_all()
         if self._owns_scheduler and self.scheduler is not None:
             try:
                 self.scheduler.shutdown(wait=False)
@@ -315,14 +378,217 @@ class Bujang:
     def remote_folder(self):
         return self.current_cluster().remote_folder
 
-    def local_folder(self):
-        cluster = self._cluster.get() or self.default_cluster
+    def _setup_local_clusters(self):
+        """`ssh: local` clusters run on the fake slurm: its jobs in state.db, and by default
+        their "remote" job folders in <local_cache>/.cluster (rsynced to jobs/ like any cluster)"""
+        local = [c for c in self.clusters.values() if c.is_local]
+        if not local:
+            return
+        for cluster in local:
+            if not (self.config_sources.clusters.get(cluster.name) or {}).get("remote_folder"):
+                cluster.remote_folder = os.path.join(self.local_cache, ".cluster")
+        if hasattr(self.runner, "configure_local"):
+            self.runner.configure_local(self.state.path)
+
+    #
+    # The index of jobs/ (state.db `jobs`): what the listings read instead of the folders
+    #
+    @staticmethod
+    def _signature(folder):
+        """What changes when a job folder changes in a way the index shows"""
+        parts = []
+        for name in ("", "meta", "meta/info.json", "meta/acc.json", "meta/state", "meta/agent.json"):
+            try:
+                parts.append(str(os.stat(os.path.join(folder, name)).st_mtime_ns))
+            except OSError:
+                parts.append("-")
+        return ":".join(parts)
+
+    def _job_record(self, jr_job_id, folder):
+        """The index row of a job folder, read from its files"""
+        meta = os.path.join(folder, "meta")
+
+        def text(name):
+            try:
+                with open(os.path.join(meta, name)) as fp:
+                    return fp.read().strip() or None
+            except OSError:
+                return None
+
+        def data(name):
+            try:
+                with open(os.path.join(meta, name)) as fp:
+                    return json.load(fp)
+            except (OSError, ValueError):
+                return None
+
+        stat = os.stat(folder)
+        kind = PIPELINE_KIND if _is_run_folder(folder) else "job"
+        # ssh steps have no info.json: their state is in meta/state
+        info = S.ssh_step_info(folder) if kind == "job" else None
+        if info is None:
+            info = data("info.json") or {}
+        acc = data("acc.json")
+        if acc is not None and not self.belongs_to_job(jr_job_id, acc):
+            # accounting of another job (copied by a rerun)
+            acc = None
+        # the legacy .sys folders of the old layout: the state is in state.db now
+        legacy = os.path.join(folder, ".sys")
+        if os.path.isdir(legacy):
+            shutil.rmtree(legacy, ignore_errors=True)
+        return {
+            "jr_job_id": jr_job_id,
+            "folder": folder,
+            "kind": kind,
+            "cluster": text("cluster.txt") or (None if kind != "job" else self.default_cluster_name),
+            "slurm_id": text("job_id.txt") or (str(info.get("job_id")) if info.get("job_id") else None),
+            "experiment": text("experiment.txt"),
+            "settled": kind != "job" or self._is_job_settled(folder, jr_job_id),
+            "created": stat.st_ctime,
+            "modified": stat.st_mtime,
+            "signature": self._signature(folder),
+            "info": info,
+            "acc": acc,
+            "agent": read_tag(folder),
+        }
+
+    def _job_folders(self) -> dict[str, str]:
+        """jr_job_id -> folder, of every job folder of jobs/"""
+        out = {}
+        for root in sorted(self.local_roots()):
+            try:
+                names = os.listdir(root)
+            except OSError:
+                continue
+            for name in names:
+                path = os.path.join(root, name)
+                if name[0] != "." and name not in out and os.path.isdir(path) and not os.path.islink(path):
+                    out[name] = path
+        return out
+
+    def index_jobs(self, ids=None, deep=False) -> set[str]:
+        """Bring the index up to date; returns the jobs that changed.
+
+        ids: these jobs only (after an rsync or a write). None: compare jobs/ with the index, new and
+        removed folders (`deep`: also the folders that changed, by the mtimes of their files).
+        """
+        if ids is not None:
+            ids = {i for i in ids if i and _SAFE_ID.fullmatch(i)}
+            if not ids:
+                return set()
+            folders = {}
+            for jr in ids:
+                try:
+                    folder = self.job_dir(jr)
+                except Exception:
+                    continue
+                if os.path.isdir(folder):
+                    folders[jr] = folder
+            removed = ids - set(folders)
+            changed = folders
+        else:
+            folders = self._job_folders()
+            known = self.state.signatures()
+            removed = set(known) - set(folders)
+            if deep:
+                changed = {jr: f for jr, f in folders.items() if known.get(jr) != self._signature(f)}
+            else:
+                changed = {jr: f for jr, f in folders.items() if jr not in known}
+
+        rows = []
+        for jr, folder in changed.items():
+            try:
+                rows.append(self._job_record(jr, folder))
+            except OSError:
+                removed.add(jr)
+        self.state.upsert_jobs(rows)
+        self.state.remove_jobs(removed)
+        if ids is None:
+            self.state.set("index:scanned", time.time())
+
+        new = {r["jr_job_id"] for r in rows}
+        if new:
+            self._organize_changed(new)
+        return new | removed
+
+    def index_job(self, jr_job_id):
+        """A job folder changed (a write, an rsync): its index row follows"""
+        try:
+            self.index_jobs([jr_job_id])
+        except Exception:
+            log.exception("bujang: indexing %s failed", jr_job_id)
+
+    def ensure_index(self):
+        """Without the background sync, the requests notice the new and removed job folders"""
+        if self.state.get("index:scanned") is None:
+            # first use (or a rebuilt index): every folder
+            self.index_jobs(deep=True)
+        elif not self._syncing:
+            self.index_jobs()
+
+    def _organize_changed(self, ids):
+        try:
+            if len(ids) > 20:
+                self.organize.sync()
+            else:
+                for jr in ids:
+                    self.organize.add(jr)
+        except Exception:
+            log.exception("bujang: organizing the changed jobs failed")
+
+    #
+    # Background sync: rsync the clusters with active jobs, index what changed
+    #
+    def sync_jobs(self, force=True):
+        """rsync every cluster with jobs that are not over and index what changed (every
+        `sync_interval` seconds in the background, POST /sync from the UI)"""
+        with self.state.lease("sync", ttl=600) as got:
+            if not got:
+                return {"skipped": "another sync is running"}
+            self.ensure_index()
+            synced = {}
+            for cluster in self.clusters_in_use():
+                with self.use_cluster(cluster):
+                    ok = self.rsync_jobrunner_folder(force=force) == 0
+                synced[cluster.name] = ok
+                if ok:
+                    self.state.set(f"sync:{cluster.name}", time.time())
+            changed = self.index_jobs()
+            self.state.set("sync:last", time.time())
+            return {"synced": synced, "changed": len(changed)}
+
+    def sync_status(self):
+        """When the index was last synced with the clusters (GET /sync)"""
+        self.ensure_index()
+        last = self.state.get("sync:last")
+        return {
+            "last": last,
+            "scanned": self.state.get("index:scanned"),
+            "clusters": {name: self.state.get(f"sync:{name}") for name in self.clusters},
+            "interval": self.config.sync_interval if self._syncing else None,
+            "jobs": self.state.count_jobs(),
+        }
+
+    def sync_now(self, request: RequestInfo | None = None):
+        """POST /sync: rsync the clusters with active jobs now (the Refresh button)"""
+        return {**self.sync_jobs(force=True), **self.sync_status()}
+
+    @property
+    def jobs_folder(self):
+        """<local_cache>/jobs: the job folders (and pipeline runs) of every cluster"""
+        return os.path.join(self.local_cache, JOBS)
+
+    def _cluster_jobs_folder(self, cluster):
         if cluster is None:
-            return self.local_cache
-        return os.path.join(self.local_cache, cluster.local_folder)
+            return self.jobs_folder
+        return os.path.normpath(os.path.join(self.jobs_folder, cluster.local_folder))
+
+    def local_folder(self):
+        """Folder of the job folders of the current cluster (the rsync target)"""
+        return self._cluster_jobs_folder(self._cluster.get() or self.default_cluster)
 
     def local_roots(self):
-        return {os.path.join(self.local_cache, c.local_folder) for c in self.clusters.values()}
+        return {self._cluster_jobs_folder(c) for c in self.clusters.values()} | {self.jobs_folder}
 
     def safe_job_path(self, *frags):
         """Path inside the local folder of the current cluster"""
@@ -353,8 +619,7 @@ class Bujang:
     def job_dir(self, jr_job_id):
         """Local folder of a job"""
         cluster = self.job_cluster(jr_job_id) or self._cluster.get() or self.default_cluster
-        root = os.path.join(self.local_cache, cluster.local_folder) if cluster else self.local_cache
-        return safe_path(root, jr_job_id)
+        return safe_path(self._cluster_jobs_folder(cluster), jr_job_id)
 
     def job_slurm_id(self, jr_job_id):
         try:
@@ -401,55 +666,17 @@ class Bujang:
 
         Jobs saved before multi cluster support have no cluster file and belong to the default cluster.
         """
+        self.ensure_index()
         default = self.default_cluster_name
-        names = set()
-
-        for root in self.local_roots():
-            try:
-                items = [i for i in os.listdir(root) if i[0] != "." and os.path.isdir(os.path.join(root, i))]
-            except OSError:
-                continue
-
-            for item in items:
-                job_dir = os.path.join(root, item)
-                try:
-                    with open(os.path.join(job_dir, "meta", "cluster.txt")) as fp:
-                        name = fp.read().strip()
-                except OSError:
-                    name = default
-
-                if name in names:
-                    continue
-
-                if active_only and self._is_job_settled(job_dir, item):
-                    continue
-
-                names.add(name)
-
+        names = {name or default for name in self.state.clusters(active_only)}
         if not names and default is not None:
             names.add(default)
-
         return [self.clusters[n] for n in sorted(n for n in names if n is not None) if n in self.clusters]
 
     def find_cluster_of_slurm_job(self, job_id):
         """Cluster of a slurm job id (the jobs list only gives the slurm id), None if unknown or ambiguous"""
-        found = set()
-        for root in self.local_roots():
-            try:
-                items = os.listdir(root)
-            except OSError:
-                continue
-
-            for item in items:
-                try:
-                    with open(os.path.join(root, item, "meta", "job_id.txt")) as fp:
-                        if fp.read().strip() != str(job_id):
-                            continue
-                    with open(os.path.join(root, item, "meta", "cluster.txt")) as fp:
-                        found.add(fp.read().strip())
-                except OSError:
-                    continue
-
+        self.ensure_index()
+        found = {name for name in self.state.find_slurm_job(str(job_id)) if name}
         if len(found) == 1 and (name := next(iter(found))) in self.clusters:
             return self.clusters[name]
         return None
@@ -529,46 +756,14 @@ class Bujang:
     #
     @contextmanager
     def system_file(self, jr_job_id, filename, defaults):
-        cache_dir = self.local_folder()
-
-        if jr_job_id is not None:
-            cache_dir = self.safe_job_path(jr_job_id)
-
-        sys_folder = os.path.join(cache_dir, ".sys")
-        cache_file = os.path.join(sys_folder, filename)
-        lock_file = cache_file + ".lock"
-
-        os.makedirs(sys_folder, exist_ok=True)
-        try:
-            with FileLock(lock_file):
-                limiter = defaults
-
-                if os.path.exists(cache_file):
-                    try:
-                        with open(cache_file) as fp:
-                            limiter = json.load(fp)
-                    except Exception:
-                        pass
-
-                yield limiter
-
-                with open(cache_file, "w") as fp:
-                    json.dump(limiter, fp)
-
-        except Timeout:
-            yield False
+        """Small state kept in state.db (`kv`), per job or for the whole cache: read, changed, written"""
+        with self.state.edit(f"sys:{jr_job_id or ''}:{filename}", defaults) as value:
+            yield value
 
     @contextmanager
     def cache_invalidator(self, jr_job_id, filename, limit=30):
-        with self.system_file(jr_job_id, filename, {"last": 0}) as system:
-            now = time.time()
-            last = system.get("last", 0)
-
-            if (now - last) > limit:
-                system["last"] = now
-                yield True
-            else:
-                yield False
+        """True at most once every `limit` seconds (across threads and processes)"""
+        yield self.state.claim(f"limit:{jr_job_id or ''}:{filename}", limit)
 
     @contextmanager
     def job_rsync_limiter(self, jr_job_id, limit=30):
@@ -598,6 +793,7 @@ class Bujang:
         """
         rsync_cmd = ["rsync", "-az", f"{self.ssh_host()}:{self.remote_folder()}/{jr_job_id}", f"{self.local_folder()}"]
         result = self.local_command(*rsync_cmd, timeout=timeout)
+        self.index_job(jr_job_id)
         if result.get("timed_out"):
             log.info("%s timed out after %s s, keeping the remote folder", " ".join(rsync_cmd), timeout)
             return False
@@ -617,12 +813,23 @@ class Bujang:
                 log.debug("RSYNC [full] skipped")
                 return 0
 
-            rsync_cmd = ["rsync", "-az", f"{self.ssh_host()}:{self.remote_folder()}/", f"{self.local_folder()}"]
+            rsync_cmd = [
+                "rsync",
+                "-az",
+                # one line per changed file: the job folders to index again
+                "--itemize-changes",
+                f"--exclude=/{PIPELINE_RUNS}/",
+                f"{self.ssh_host()}:{self.remote_folder()}/",
+                f"{self.local_folder()}",
+            ]
+            os.makedirs(self.local_folder(), exist_ok=True)
 
             try:
                 start = time.perf_counter()
                 result = self.local_command(*rsync_cmd, timeout=timeout)
                 elapsed = time.perf_counter() - start
+                # what came before a timeout is there too
+                self.index_jobs(_rsync_changed(result.get("stdout", "")))
 
                 if result.get("timed_out"):
                     log.info("%s timed out after %s s", " ".join(rsync_cmd), timeout)
@@ -656,6 +863,7 @@ class Bujang:
             try:
                 start = time.perf_counter()
                 result = self.local_command(*rsync_cmd, timeout=timeout)
+                self.index_job(jr_job_id)
                 if result.get("timed_out"):
                     log.info("%s timed out after %s s", " ".join(rsync_cmd), timeout)
                     return 1
@@ -692,6 +900,50 @@ class Bujang:
                         continue
 
                     state["remaining"] = self._book_keeping()
+
+        # every folder against the index (changes made by hand too), then the views
+        try:
+            self.index_jobs(deep=True)
+        except Exception:
+            log.exception("bujang: indexing the job folders failed")
+        self.organize_jobs()
+
+    def organize_jobs(self, dry_run=False):
+        """Keep the organizer folders in line with jobs/ (`bujang organize`)"""
+        try:
+            return self.organize.sync(dry_run=dry_run)
+        except Exception:
+            log.exception("bujang: organizing the job folders failed")
+            return {}
+
+    @staticmethod
+    def _save_submitted_script(meta_dir, script):
+        """meta/script.sh: the script as given (secrets unresolved), what the organizers read until the
+        rsync brings script.sbatch"""
+        if not script:
+            return
+        try:
+            with open(os.path.join(meta_dir, "script.sh"), "w") as fp:
+                fp.write(script)
+        except OSError:
+            log.warning("bujang: cannot save %s/script.sh", meta_dir)
+
+    @staticmethod
+    def _save_experiment(meta_dir, experiment):
+        """meta/experiment.txt: the experiment given at submission (experiments/<experiment>/)"""
+        if not experiment:
+            return
+        try:
+            with open(os.path.join(meta_dir, "experiment.txt"), "w") as fp:
+                fp.write(str(experiment).strip())
+        except OSError:
+            log.warning("bujang: cannot save %s/experiment.txt", meta_dir)
+
+    def _organize_job(self, jr_job_id):
+        """A new job folder: indexed and linked by the organizers (best effort, the book keeping
+        redoes them all)"""
+        if jr_job_id:
+            self.index_job(jr_job_id)
 
     def _book_keeping(self):
         """Keep as few jobs as possible on the remote
@@ -787,6 +1039,7 @@ class Bujang:
             os.makedirs(cache_dir, exist_ok=True)
             with open(cache_file, "w") as fp:
                 fp.write(dumps(result))
+            self.index_job(jr_job_id)
 
         return result
 
@@ -977,6 +1230,9 @@ class Bujang:
                         mf.write(job_id)
                 with open(os.path.join(meta_dir, "cluster.txt"), "w") as mf:
                     mf.write(cluster_name)
+                self._save_submitted_script(meta_dir, script_content)
+                self._save_experiment(meta_dir, data.get("experiment"))
+                self._organize_job(jr_job_id)
 
                 return {
                     "success": True,
@@ -1093,6 +1349,9 @@ class Bujang:
                 mf.write(cluster_name)
             with open(os.path.join(meta_dir, "executor.txt"), "w") as mf:
                 mf.write(f"ssh {host}")
+            self._save_submitted_script(meta_dir, data.get("script", ""))
+            self._save_experiment(meta_dir, data.get("experiment"))
+            self._organize_job(jr_job_id)
 
             return {
                 "success": True,
@@ -1204,7 +1463,11 @@ class Bujang:
                 result = ({"error": str(err)}, 500)
 
             reply = to_reply(result)
-            self.agent.log_call(request, reply.status, reply.json(), reply.is_json, self.job_dir)
+            data = reply.json()
+            self.agent.log_call(request, reply.status, data, reply.is_json, self.job_dir)
+            # meta/agent.json of what it submitted
+            if isinstance(data, dict) and (tagged := data.get("jr_job_id") or data.get("run_id")):
+                self.index_job(tagged)
         return reply
 
     #
@@ -1251,151 +1514,53 @@ class Bujang:
         return {"status": "offline", "reason": result["stderr"]}
 
     def persisted_limited(self, limit=None):
-        """Get a list of job output still available"""
-        cache = self.cache
+        """The jobs of the local cache, most recently modified first (from the index: no folder is
+        read, the background sync keeps it fresh)"""
         try:
-            for cluster in self.clusters_in_use():
-                with self.use_cluster(cluster):
-                    if self.rsync_jobrunner_folder() != 0:
-                        log.info("Stale %s", cluster.name)
-
-            def load_info(dir_path, modification_time):
-                # ssh steps: no info.json (written by slurm jobs), their state changes inside meta/
-                # without touching the folder mtime, so it is not cached
-                if (ssh_info := S.ssh_step_info(dir_path)) is not None:
-                    return ssh_info
-
-                key = f"{dir_path}:{modification_time}"
-
-                if value := cache.get(key):
-                    return value
-
-                info_path = os.path.join(dir_path, "meta", "info.json")
-
-                if os.path.exists(info_path):
-                    with open(info_path) as fp:
-                        try:
-                            info = json.load(fp)
-                            cache.set(key, info, timeout=3600)
-                            return info
-                        except Exception:
-                            return {}
-                return {}
-
-            def load_acc(dir_path, jr_job_id, job_id):
-                # Fallback: read job_id from job_id.txt if not in info.json
-                if job_id is None:
-                    job_id_file = os.path.join(dir_path, "meta", "job_id.txt")
-                    if os.path.exists(job_id_file):
-                        try:
-                            with open(job_id_file) as f:
-                                job_id = f.read().strip()
-                        except Exception:
-                            pass
-
-                key = dir_path
-
-                def queue_update():
-                    if job_id is not None:
-
-                        def update():
-                            acc = self.fetch_latest_job_acc_cached(jr_job_id, job_id)
-                            cache.set(key, acc, timeout=3600)
-
-                        # a new thread does not inherit the cluster of the request
-                        threading.Thread(target=contextvars.copy_context().run, args=(update,)).start()
-
-                if (value := cache.get(key)) and self.belongs_to_job(jr_job_id, value):
-                    if not S.is_acc_terminal(value):
-                        log.debug("Job acc not terminal, updating")
-                        queue_update()
-                    return value
-
-                acc_path = os.path.join(dir_path, "meta", "acc.json")
-
-                # Note that the job acc info might be out dated
-                # We could check the job status make sure it is a terminal state
-                if os.path.exists(acc_path):
-                    with open(acc_path) as fp:
-                        try:
-                            info = json.load(fp)
-
-                            if not self.belongs_to_job(jr_job_id, info):
-                                log.debug("Job acc of %s belongs to another job, updating", jr_job_id)
-                                queue_update()
-                                return {}
-
-                            if not S.is_acc_terminal(info):
-                                log.debug("Job acc not terminal, updating")
-                                queue_update()
-                            else:
-                                cache.set(key, info, timeout=3600)
-                            return info
-                        except Exception:
-                            traceback.print_exc()
-                            queue_update()
-                            return {}
-
-                if job_id is not None:
-                    log.debug("Job acc missing, loading")
-                    queue_update()
-
-                return {}
-
-            def load_job_acc(dir_path, jr_job_id, job_id, cluster_name):
-                with self.use_cluster(self.clusters.get(cluster_name) or self.default_cluster):
-                    return load_acc(dir_path, jr_job_id, job_id)
-
-            default = self.default_cluster_name
-            job_dirs = []
-            for item in os.listdir(self.local_folder()):
-                item_path = self.safe_job_path(item)
-                if os.path.isdir(item_path) and item[0] != ".":
-                    stat = os.stat(item_path)
-                    info = load_info(item_path, stat.st_mtime)
-
-                    cluster = default
-                    cluster_file = os.path.join(item_path, "meta", "cluster.txt")
-                    if os.path.exists(cluster_file):
-                        try:
-                            with open(cluster_file) as f:
-                                cluster = f.read().strip()
-                        except Exception:
-                            pass
-
-                    job_dirs.append(
-                        {
-                            "name": item,
-                            "cluster": cluster,
-                            "creation_time": stat.st_ctime,
-                            "last_modified": stat.st_mtime,
-                            "last_accessed": stat.st_atime,
-                            "freshness": time.time() - stat.st_mtime,
-                            "info": info,
-                            # submitted by an agent (MCP server): session, name, reason
-                            "agent": read_tag(item_path),
-                            # info.json of another job (copied by a rerun): its job id is not ours,
-                            # load_acc falls back to job_id.txt
-                            "acc": load_job_acc(
-                                item_path,
-                                item,
-                                info.get("job_id") if self.belongs_to_job(item, info) else None,
-                                cluster,
-                            ),
-                        }
-                    )
-
-            # Most recently modified first
-            jobs = sorted(job_dirs, key=lambda x: x["freshness"], reverse=False)
-
-            if limit is None:
-                return jobs
-
-            return jobs[:limit]
-
+            self.ensure_index()
+            now = time.time()
+            jobs = []
+            for row in self.state.jobs(kind="job", limit=limit):
+                info = row["info"] or {}
+                acc = row["acc"] or {}
+                if row["slurm_id"] and not S.is_acc_terminal(acc):
+                    self._queue_acc_update(row["jr_job_id"], row["slurm_id"], row["cluster"])
+                jobs.append(
+                    {
+                        "name": row["jr_job_id"],
+                        "cluster": row["cluster"],
+                        "creation_time": row["created"],
+                        "last_modified": row["modified"],
+                        "last_accessed": row["modified"],
+                        "freshness": now - (row["modified"] or now),
+                        "info": info,
+                        # submitted by an agent (MCP server): session, name, reason
+                        "agent": row["agent"],
+                        "acc": acc,
+                    }
+                )
+            return jobs
         except Exception as e:
             traceback.print_exc()
             return {"error": str(e)}, 500
+
+    def _queue_acc_update(self, jr_job_id, slurm_id, cluster_name):
+        """sacct of a job that is not over, in a thread (it writes meta/acc.json, which is indexed)"""
+        if jr_job_id in self._acc_updates:
+            return
+        self._acc_updates.add(jr_job_id)
+        cluster = self.clusters.get(cluster_name) or self.default_cluster
+
+        def update():
+            try:
+                with self.use_cluster(cluster):
+                    self.fetch_latest_job_acc_cached(jr_job_id, slurm_id)
+            except Exception:
+                log.debug("acc of %s: update failed", jr_job_id, exc_info=True)
+            finally:
+                self._acc_updates.discard(jr_job_id)
+
+        threading.Thread(target=update, daemon=True).start()
 
     def all_jobs(self):
         """Get list of all slurm jobs"""
@@ -1623,6 +1788,7 @@ class Bujang:
             if job_id:
                 with open(os.path.join(meta_dir, "job_id.txt"), "w") as mf:
                     mf.write(job_id)
+            self._organize_job(new_jr_job_id)
 
             return {"success": True, "job_id": job_id, "jr_job_id": new_jr_job_id, "message": result["stdout"]}
         else:
@@ -1708,7 +1874,8 @@ class Bujang:
 
             try:
                 S.check_placeholders(body.get("script", ""))
-            except S.PlaceholderError as e:
+                _check_experiment(body.get("experiment"))
+            except (S.PlaceholderError, ValueError) as e:
                 return {"error": str(e)}, 400
 
             result = self.submit_slurm(body)
@@ -2053,6 +2220,118 @@ class Bujang:
         return self.settings.ssh_test(body, self.ssh_check_runner)
 
     #
+    # Routes: artifacts (results/, output/ of a job folder: HTML reports, plots, ...)
+    #
+    def _artifact_roots(self, jr_job_id):
+        job_dir = self.job_dir(jr_job_id)
+        roots = []
+        for name in self.config.artifact_dirs or []:
+            try:
+                roots.append((name, safe_path(job_dir, name)))
+            except Exception:
+                log.warning("bujang: artifact_dirs: %r is not a folder of the job folder", name)
+        return job_dir, roots
+
+    def artifacts_list(self, jr_job_id):
+        """The files of the artifact folders of a job (results/, output/), reports (HTML) first"""
+        if not _SAFE_ID.fullmatch(jr_job_id or ""):
+            return {"error": "Invalid job id"}, 400
+        # a job still on its cluster: bring its latest files (rate limited)
+        cluster = self.job_cluster(jr_job_id)
+        if cluster is not None and not _is_run_folder(self.job_dir(jr_job_id)):
+            try:
+                with self.use_cluster(cluster):
+                    self.rsync_jobrunner_job(jr_job_id)
+            except Exception:
+                log.debug("artifacts of %s: rsync failed", jr_job_id, exc_info=True)
+
+        job_dir, roots = self._artifact_roots(jr_job_id)
+        files = []
+        for _, root in roots:
+            if not os.path.isdir(root):
+                continue
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+                dirnames.sort()
+                for name in sorted(filenames):
+                    path = os.path.join(dirpath, name)
+                    if os.path.islink(path) or name.startswith("."):
+                        continue
+                    stat = os.stat(path)
+                    media_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+                    files.append(
+                        {
+                            "path": os.path.relpath(path, job_dir).replace(os.sep, "/"),
+                            "size": stat.st_size,
+                            "mtime": stat.st_mtime,
+                            "media_type": media_type,
+                            "report": media_type == "text/html",
+                        }
+                    )
+                    if len(files) >= MAX_ARTIFACTS:
+                        break
+                if len(files) >= MAX_ARTIFACTS:
+                    break
+        files.sort(key=lambda f: (not f["report"], f["path"]))
+        return {
+            "jr_job_id": jr_job_id,
+            "folders": [name for name, _ in roots],
+            "files": files,
+            "truncated": len(files) >= MAX_ARTIFACTS,
+            "sandboxed": bool(self.config.artifact_sandbox),
+        }
+
+    def artifact_file(self, jr_job_id, path):
+        """A file of an artifact folder of a job, with its media type; HTML runs sandboxed (see ARTIFACT_CSP)"""
+        if not _SAFE_ID.fullmatch(jr_job_id or ""):
+            return {"error": "Invalid job id"}, 400
+        _, roots = self._artifact_roots(jr_job_id)
+        first, _, rest = (path or "").partition("/")
+        for name, root in roots:
+            if name.strip("/") != first or not rest:
+                continue
+            try:
+                target = safe_path(root, *rest.split("/"))
+            except Exception:
+                return {"error": "Invalid path"}, 400
+            # no link out of the folder (a report linking the job's script.sbatch)
+            if not os.path.realpath(target).startswith(os.path.realpath(root) + os.sep):
+                return {"error": "Invalid path"}, 400
+            if not os.path.isfile(target):
+                break
+            media_type = mimetypes.guess_type(target)[0] or "application/octet-stream"
+            if media_type.startswith("text/") or media_type in ("image/svg+xml", "application/javascript"):
+                media_type += "; charset=utf-8"
+            headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"}
+            if self.config.artifact_sandbox:
+                headers["Content-Security-Policy"] = ARTIFACT_CSP
+            return StaticFile(target, media_type, headers)
+        return {"error": f"No artifact {path} for {jr_job_id}"}, 404
+
+    #
+    # Routes: organizers
+    #
+    def organizers_list(self):
+        """Per organizer, its values (cluster, experiment, ...) and the job ids under each: to filter jobs"""
+        try:
+            # a new index links its jobs first
+            self.ensure_index()
+            return self.organize.groups()
+        except Exception as e:
+            log.exception("bujang: reading the organizer folders failed")
+            return {"error": f"Failed to read the organizer folders: {e}"}, 500
+
+    #
+    # Routes: update (bujang.server.update)
+    #
+    def update_check(self, force=None):
+        """Running and latest version on PyPI (cached a day), and whether this server can update itself"""
+        return self.updates.check(force)
+
+    def update_install(self, request: RequestInfo | None = None):
+        """Upgrade bujang with the installer that installed it, then restart `bujang serve` (403 when read-only)"""
+        return self.updates.upgrade(request)
+
+    #
     # Routes: pipelines
     #
     def pipeline_list(self):
@@ -2090,20 +2369,24 @@ class Bujang:
     def _persist_pipeline_run(self, pipeline):
         """Write the run file and link every step of the pipeline to its job folder (best effort)"""
         run = pipeline.__json__()
+        # the saved pipeline it was started from (/pipeline/run/<name>), to list the runs of a pipeline
+        if getattr(pipeline, "template", None):
+            run["template"] = pipeline.template
         run_dir = f"{PIPELINE_RUNS}/{pipeline.job_id}"
         steps = pipeline.step_links()
 
-        # Locally: every cluster has its own local folder under the cache
-        local_run = safe_path(self.local_cache, run_dir)
+        # Locally: the run is a job folder, its steps link to theirs
+        local_run = self.run_folder(pipeline.job_id)
         os.makedirs(local_run, exist_ok=True)
         with open(os.path.join(local_run, "pipeline.json"), "w") as fp:
             json.dump(run, fp, indent=2)
+        write_run_meta(local_run, steps[0][1].cluster if steps else None)
 
         for path, job in steps:
             try:
                 ctx = self.clusters[job.cluster]
                 link = os.path.join(local_run, *path)
-                target = os.path.join(self.local_cache, ctx.local_folder, job.job_id)
+                target = os.path.join(self._cluster_jobs_folder(ctx), job.job_id)
                 os.makedirs(os.path.dirname(link), exist_ok=True)
                 if os.path.lexists(link):
                     os.unlink(link)
@@ -2136,7 +2419,12 @@ class Bujang:
             if not result["success"]:
                 log.warning("Failed to upload pipeline %s on %s: %s", pipeline.job_id, cluster, result["stderr"])
 
+        self._organize_job(pipeline.job_id)
         return run
+
+    def run_folder(self, run_id):
+        """jobs/<run id>: the local folder of a pipeline run"""
+        return safe_path(self.jobs_folder, run_id)
 
     def _submit_pipeline(self, pipeline):
         entry = self._pipeline_submissions[pipeline.job_id]
@@ -2154,9 +2442,19 @@ class Bujang:
             traceback.print_exc()
             entry["status"] = "failed"
             entry["error"] = str(e)
+            # nothing runs: no run folder (the failure stays in the list until a restart)
+            shutil.rmtree(self.run_folder(pipeline.job_id), ignore_errors=True)
 
-    def run_pipeline_definition(self, definition, context=None, wait=False):
-        """Start a pipeline run in a thread; returns the response of /pipeline/run"""
+    def run_pipeline_definition(self, definition, context=None, wait=False, template=None, experiment=None):
+        """Start a pipeline run in a thread; returns the response of /pipeline/run
+
+        `template`: the name of the saved pipeline it comes from (kept with the run)
+        `experiment`: the experiment of the run and of its jobs (experiments/<experiment>/)
+        """
+        try:
+            _check_experiment(experiment)
+        except ValueError as e:
+            return {"error": str(e)}, 400
         # context: reserved for values shared by the jobs of the run
         try:
             pipeline = JobNode.from_json(definition)
@@ -2164,6 +2462,8 @@ class Bujang:
                 pipeline = Pipeline(definition.get("name", "pipeline"), pipeline)
 
             pipeline.job_id = S.generate_unique_job_name({"job_name": pipeline.name})
+            pipeline.template = template
+            pipeline.experiment = experiment or None
         except Exception as e:
             traceback.print_exc()
             return {"error": f"Invalid pipeline: {str(e)}"}, 400
@@ -2180,10 +2480,14 @@ class Bujang:
             except S.PlaceholderError as e:
                 return {"error": f"{step.get('script')}: {e}"}, 400
 
+        # the run folder exists from the start (an agent tags it while it is being submitted)
+        write_run_meta(self.run_folder(pipeline.job_id))
+        self._save_experiment(os.path.join(self.run_folder(pipeline.job_id), "meta"), pipeline.experiment)
         self._pipeline_submissions[pipeline.job_id] = {
             "status": "submitting",
             "error": None,
             "name": pipeline.name,
+            "template": template,
             "started": time.time(),
         }
         thread = threading.Thread(target=self._submit_pipeline, args=(pipeline,), daemon=True)
@@ -2192,7 +2496,13 @@ class Bujang:
             thread.join()
 
         # Returns right away, the progress is at /pipeline/runs/<run_id>
-        return {"success": True, "run_id": pipeline.job_id, "name": pipeline.name}
+        return {
+            "success": True,
+            "run_id": pipeline.job_id,
+            "name": pipeline.name,
+            "template": template,
+            "experiment": pipeline.experiment,
+        }
 
     def _fetch_run_status(self, run_id, run):
         """State of every step and the pipeline log, one ssh call per cluster"""
@@ -2248,7 +2558,7 @@ class Bujang:
                 if job.get("executor") == "ssh":
                     state = by_job.get(job["job_id"], "UNKNOWN")
                     if state == "MISSING":
-                        local_state = os.path.join(self.local_cache, ctx.local_folder, job["job_id"], "meta", "state")
+                        local_state = os.path.join(self._cluster_jobs_folder(ctx), job["job_id"], "meta", "state")
                         try:
                             with open(local_state) as fp:
                                 state = fp.read().strip() or "UNKNOWN"
@@ -2272,7 +2582,7 @@ class Bujang:
     def pipeline_runs(self):
         """Pipeline runs, most recent first"""
         runs = {}
-        root = safe_path(self.local_cache, PIPELINE_RUNS)
+        root = self.jobs_folder
         if os.path.isdir(root):
             for run_id in os.listdir(root):
                 path = os.path.join(root, run_id, "pipeline.json")
@@ -2280,12 +2590,15 @@ class Bujang:
                     continue
                 try:
                     with open(path) as fp:
-                        name = json.load(fp).get("name", run_id)
+                        data = json.load(fp)
+                    name, template, experiment = data.get("name", run_id), data.get("template"), data.get("experiment")
                 except Exception:
-                    name = run_id
+                    name, template, experiment = run_id, None, None
                 runs[run_id] = {
                     "run_id": run_id,
                     "name": name,
+                    "template": template,
+                    "experiment": experiment,
                     "started": os.path.getmtime(path),
                     "status": "submitted",
                 }
@@ -2295,6 +2608,7 @@ class Bujang:
                 **runs.get(run_id, {}),
                 "run_id": run_id,
                 "name": entry["name"],
+                "template": entry.get("template"),
                 "started": entry["started"],
                 "status": entry["status"],
                 "error": entry["error"],
@@ -2311,7 +2625,7 @@ class Bujang:
         status = entry.get("status", "submitted")
         response = {"run_id": run_id, "status": status, "error": entry.get("error"), "name": entry.get("name")}
 
-        path = safe_path(self.local_cache, PIPELINE_RUNS, run_id, "pipeline.json")
+        path = os.path.join(self.run_folder(run_id), "pipeline.json")
         if status != "submitted" or not os.path.exists(path):
             if not entry and not os.path.exists(path):
                 return {"error": f"Unknown run {run_id}"}, 404
@@ -2332,6 +2646,13 @@ class Bujang:
                 traceback.print_exc()
                 progress = {"state": "unknown", "steps": _run_steps(run["definition"]), "log": f"error: {e}"}
             self._pipeline_status_cache[run_id] = (time.time(), progress)
+            # the run folder keeps a copy of the log of the clusters
+            if progress.get("log") and not progress["log"].startswith("error: "):
+                try:
+                    with open(os.path.join(self.run_folder(run_id), "pipeline.log"), "w") as fp:
+                        fp.write(progress["log"])
+                except OSError:
+                    pass
 
         response.update(progress)
         return response
@@ -2345,13 +2666,14 @@ class Bujang:
         with open(path) as fp:
             definition = json.load(fp)
 
-        return self.run_pipeline_definition(definition, context)
+        experiment = (body or {}).get("experiment")
+        return self.run_pipeline_definition(definition, context, template=name, experiment=experiment)
 
     def pipeline_run(self, body=None):
         context = body.get("context", {})
         definition = body["definition"]
 
-        return self.run_pipeline_definition(definition, context)
+        return self.run_pipeline_definition(definition, context, experiment=body.get("experiment"))
 
     #
     # Routes: agents
@@ -2411,6 +2733,40 @@ def _to_number(value, kind, default=None):
         return default
 
 
+def _rsync_changed(itemized: str) -> set[str]:
+    """Job folders with changes in the output of `rsync --itemize-changes` ("<f+++++++ job/meta/x")"""
+    changed = set()
+    for line in (itemized or "").splitlines():
+        flags, _, path = line.partition(" ")
+        if len(flags) < 9 or not path or flags.startswith("*"):
+            continue
+        top = path.strip().split("/", 1)[0]
+        if top and top not in (".", "..") and not top.startswith("."):
+            changed.add(top)
+    return changed
+
+
+def _check_experiment(experiment):
+    """An experiment name: optional, one line of text (it becomes a folder name, unsafe characters as _)"""
+    if experiment is None or experiment == "":
+        return
+    if not isinstance(experiment, str) or not experiment.strip():
+        raise ValueError("experiment: expected a non empty string")
+    if len(experiment) > 200 or re.search(r"[\x00-\x1f]", experiment):
+        raise ValueError("experiment: one line, 200 characters at most")
+
+
+def _is_run_folder(path):
+    """A pipeline run (jobs/<run id>/), not a job of a cluster"""
+    try:
+        with open(os.path.join(path, "meta", "kind.txt")) as fp:
+            if fp.read().strip() == PIPELINE_KIND:
+                return True
+    except OSError:
+        pass
+    return os.path.exists(os.path.join(path, "pipeline.json"))
+
+
 def _run_steps(node):
     """The jobs of a run (pipeline.json definition), in order"""
     if node.get("type") == "job":
@@ -2425,6 +2781,8 @@ def to_reply(result) -> Reply:
         result, status = result
     if isinstance(result, JSONFile):
         return Reply(status=status, file=result.path)
+    if isinstance(result, StaticFile):
+        return Reply(status=status, file=result.path, media_type=result.media_type, headers=result.headers)
     return Reply(status=status, data=result)
 
 

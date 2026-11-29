@@ -11,9 +11,9 @@ it submits are tagged so the UI can show who submitted them and why.
 
 Files, next to the job folders (the leading dot keeps them out of the job list):
 
-    .agent/activity.jsonl                one event per line: tool calls and notes
+    state.db, table activity             one event per row: tool calls and notes
     <job>/meta/agent.json                job submitted by an agent: session, name, reason
-    .pipelines/<run id>/agent.json       pipeline run started by an agent
+    jobs/<run id>/meta/agent.json        pipeline run started by an agent (a run is a job folder)
 """
 
 from __future__ import annotations
@@ -25,8 +25,6 @@ import threading
 import time
 from collections.abc import Callable
 from urllib.parse import unquote
-
-from filelock import FileLock
 
 log = logging.getLogger("bujang")
 
@@ -95,10 +93,14 @@ def response_summary(data, is_json=True):
 
 
 class AgentLog:
-    """Activity log of the agents, stored under `root` (the local cache)"""
+    """Activity log of the agents: the `activity` table of the local cache's state.db"""
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, state=None):
+        from .state import FILENAME, StateDB
+
         self.root = root
+        self.state = state or StateDB(os.path.join(root, FILENAME))
+        self._import_jsonl()
 
     @property
     def agent_dir(self):
@@ -106,42 +108,47 @@ class AgentLog:
 
     @property
     def activity_file(self):
+        """The log of older versions (.agent/activity.jsonl), moved into state.db on start"""
         return os.path.join(self.agent_dir, "activity.jsonl")
 
-    @property
-    def pipeline_runs(self):
-        return os.path.join(self.root, ".pipelines")
-
-    def append_event(self, event: dict) -> dict:
-        os.makedirs(self.agent_dir, exist_ok=True)
-        event = {"id": _event_id(), "ts": time.time(), **event}
-        line = json.dumps(event, default=str) + "\n"
-        # several workers can share the folder
-        with _lock, FileLock(self.activity_file + ".lock", timeout=10):
-            with open(self.activity_file, "a") as fp:
-                fp.write(line)
-        return event
-
-    def read_events(self, session=None, since=None, limit=500, kinds=None):
-        """Most recent `limit` events (oldest first), optionally after the timestamp `since`"""
+    def _import_jsonl(self):
         if not os.path.exists(self.activity_file):
-            return []
-
-        events = []
+            return
+        imported = 0
         with open(self.activity_file) as fp:
             for line in fp:
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if session and event.get("session") != session:
-                    continue
-                if since is not None and event.get("ts", 0) <= since:
-                    continue
-                if kinds and event.get("kind") not in kinds:
-                    continue
-                events.append(event)
-        return events[-limit:] if limit else events
+                if isinstance(event, dict) and event.get("id") and event.get("ts") is not None:
+                    self.state.add_activity(event)
+                    imported += 1
+        for name in ("activity.jsonl", "activity.jsonl.lock"):
+            try:
+                os.remove(os.path.join(self.agent_dir, name))
+            except OSError:
+                pass
+        try:
+            os.rmdir(self.agent_dir)
+        except OSError:
+            pass
+        log.info("bujang: %d agent events moved from %s into state.db", imported, self.activity_file)
+
+    @property
+    def pipeline_runs(self):
+        return os.path.join(self.root, "jobs")
+
+    def append_event(self, event: dict) -> dict:
+        event = {"id": _event_id(), "ts": time.time(), **event}
+        # what the JSON of the log would have been
+        event = json.loads(json.dumps(event, default=str))
+        self.state.add_activity(event)
+        return event
+
+    def read_events(self, session=None, since=None, limit=500, kinds=None, writes=False):
+        """Most recent `limit` events (oldest first), optionally after the timestamp `since`"""
+        return self.state.activity(session=session, since=since, limit=limit or None, kinds=kinds, writes=writes)
 
     #
     # Request logging, called by the adapters around every route
@@ -198,7 +205,7 @@ class AgentLog:
                     tag["job_id"] = result.get("job_id")
                     write_json(os.path.join(job_dir_of(jr_job_id), "meta", "agent.json"), tag)
                 if run_id := result.get("run_id"):
-                    write_json(os.path.join(self.pipeline_runs, run_id, "agent.json"), tag)
+                    write_json(os.path.join(self.pipeline_runs, run_id, "meta", "agent.json"), tag)
         except Exception as exc:
             # observability must not break the request
             log.warning("[agent] failed to log %s: %s", request.path, exc)
@@ -228,10 +235,7 @@ class AgentLog:
 
     def activity(self, session=None, since=None, limit=500, writes=None):
         """?session=&since=<ts>&limit=&writes=1 (only the notes and the requests that changed something)"""
-        events = self.read_events(session, since=since, limit=None)
-        if writes:
-            events = [e for e in events if e.get("kind") == "note" or e.get("write")]
-        return events[-limit:]
+        return self.read_events(session, since=since, limit=limit, writes=bool(writes))
 
     def sessions(self):
         """One entry per agent session, most recently active first"""

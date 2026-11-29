@@ -72,6 +72,16 @@ bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2   # 
 bujang ssh test                      # can bujang reach every cluster?
 ```
 
+### Updates
+
+The UI checks PyPI for a newer bujang once a day (the server caches the answer in
+`<job folder>/state.db`; `GET /api/slurm/update?force=1` asks now). When one is out,
+an **Update** button shows under the version in the side panel: it runs the installer that
+installed bujang (`uv tool upgrade bujang`, or pip / `uv pip` in a virtual environment), restarts
+`bujang serve` and reloads the page. Jobs on the clusters keep running. A source checkout is not
+updated (`git pull`), nor is bujang inside another app (read-only settings). `BUJANG_UPDATE_CHECK=0`
+turns the check off: nothing is sent to PyPI.
+
 ## Job folder and secrets (`bujang init`, `bujang secret`)
 
 `bujang init` picks the job folder, the folder of this machine where bujang mirrors every job
@@ -86,6 +96,113 @@ server reads it; job scripts use it as `{{ secrets.NAME }}`. The value comes fro
 prompt (asked twice), or from stdin with `--stdin` (`pass show hf | bujang secret add HF_TOKEN
 --stdin`), never from the command line. An existing secret is kept unless `--force`. An
 environment variable of the same name wins over the file: the command warns about it.
+
+## Local layout and organizers (`bujang organize`)
+
+```
+<job folder>/
+  jobs/<job id>/                        every job of every cluster: the rsync target, the only copy
+  jobs/<run id>/                        a pipeline run: pipeline.json, pipeline.log, a link per step
+  clusters/<cluster>/<job id>        -> ../../jobs/<job id>
+  experiments/<experiment>/<job id>  -> ../../jobs/<job id>
+  state.db                              the index of jobs/, small state, agent activity (SQLite)
+  scripts/  profiles.yaml  bujang.db
+```
+
+The pages read `state.db`, not the job folders: the jobs list, the filters and the cluster lookups
+are SQL queries. A background task (every `sync_interval` seconds, 30 by default) rsyncs the
+clusters with jobs that are not over and indexes the job folders that changed (from rsync's
+`--itemize-changes`); submissions and bujang's own writes update their job right away, and the
+hourly book keeping compares every folder with the index (changes made by hand). The Refresh
+button of the jobs page syncs now (`POST /api/slurm/sync`; `GET` says when it last ran). The job
+folders stay the source of truth: delete `state.db` and the index is rebuilt from `jobs/` (the
+agent activity and the local Slurm jobs, which are not derived from the folders, go with it).
+
+`jobs/` is the source of truth. The other folders are views of it kept by **organizers**: each
+one maps a job to paths inside its folder, and bujang keeps those paths relative symlinks to the
+job (made at submission, refreshed after each book keeping, `bujang organize` rebuilds them all,
+`--dry-run` to preview). A pipeline run is a job folder too, placed like any job. bujang only
+touches the symlinks that point into `jobs/`: anything else you put in an organizer folder stays.
+
+Built-in organizers:
+
+* `clusters`: `clusters/<cluster>/<job id>`; a run under every cluster it ran on.
+* `experiments`: `experiments/<experiment>/<job id>`. The experiment is the optional `experiment`
+  of the submission (`POST /submit`, `/pipeline/run`, the MCP `submit_job` / `run_pipeline`
+  tools, kept in `meta/experiment.txt`; a run gives it to all its steps), else the `EXPERIMENT`
+  argument of the script (the `experiment_argument` setting names another one).
+
+Your own: subclass `Organizer`, give it a folder `name` and a `paths(job)` method.
+
+```python
+# ~/.config/bujang/months.py
+import time
+from bujang.organizer import Organizer
+
+class ByMonth(Organizer):
+    name = "months"
+
+    def paths(self, job):          # job: JobInfo (id, path, kind, cluster, meta(), argument(), steps)
+        return [f"{time.strftime('%Y-%m', time.localtime(job.created))}/{job.id}"]
+```
+
+```yaml
+# ~/.config/bujang/config.yaml
+organizers:                        # unset: the built-in ones and the installed ones
+  - clusters
+  - experiments
+  - months.py:ByMonth              # a file (relative to ~/.config/bujang) or module:Class
+  - {use: experiments, argument: RUN_GROUP}   # options go to the class
+```
+
+An installed package registers its organizers with the entry point group `bujang.organizers`.
+A host embedding bujang can pass `Organizer` objects: `BujangConfig(organizers=[ByMonth()])`.
+Folders of the old layout (job folders at the root, `.pipelines/`) move into `jobs/` the first time
+bujang starts.
+
+## Reports and artifacts
+
+The server delivers the files a job writes in `results/` and `output/` of its job folder (the
+`artifact_dirs` setting): HTML reports, plots, metrics. The job page lists them, reports first; a
+report opens in a new tab at `/api/slurm/jobs/<job id>/artifacts/results/report.html`, so its
+relative links (`img/loss.png`, `plot.js`) load next to it. Nothing else of the job folder is
+delivered (its `script.sbatch` holds the resolved secrets), nor links out of these folders.
+
+Reports run sandboxed (`Content-Security-Policy: sandbox allow-scripts ...`): their scripts run in
+an origin of their own and cannot call the bujang API, so a report cannot submit or cancel jobs.
+They also cannot `fetch()` files next to them: embed the data (most plotting libraries do), or
+set `artifact_sandbox: false` for reports you trust.
+
+## Local cluster and fake Slurm (`bujang slurm`)
+
+A cluster with `ssh: local` is this machine: bujang runs its commands in a local shell instead of
+over ssh, and its jobs on a fake Slurm that runs them here. Everything else works as on a real
+cluster (job folders, prologue / epilogue, pipelines and their dependencies, book keeping, the UI):
+handy to try bujang, to run small jobs, and in tests.
+
+```yaml
+# ~/.config/bujang/config.yaml
+clusters:
+  here: {ssh: local}               # job folders in <job folder>/.cluster/, unless remote_folder is set
+profiles:
+  local-cpu: {cluster: here, args: ["--time=1:00:00"]}
+```
+
+The fake Slurm (`bujang/fakeslurm.py`, standard library only) has `sbatch`, `squeue`, `sacct`,
+`scontrol` (show job, hold, release), `scancel` and `sinfo`, with the options bujang and most
+scripts use: `#SBATCH` lines, `--dependency` (afterok, afterany, afternotok, after), `--hold`,
+`--time` (TIMEOUT), `--wrap`, `--parsable`, `--wait`, output patterns, and the `--json`, `-o` and
+`-P` outputs. Resources are recorded, not enforced: a job starts as soon as its dependencies allow.
+No job arrays, no srun / salloc. Each `sbatch` starts a detached process that waits for the job's
+turn, runs it with `bash` and records how it ended; there is no daemon. Its state is a folder
+(the `slurm_jobs` table of `<job folder>/state.db` for a local cluster, `$BUJANG_FAKE_SLURM_DB`
+by hand).
+
+```bash
+bujang slurm sbatch --wrap 'echo hi'      # the same commands by hand ($BUJANG_FAKE_SLURM_DB)
+bujang slurm squeue
+bujang slurm shims ~/bin/fakeslurm        # sbatch, squeue, ... scripts: put the folder first in PATH
+```
 
 ## SSH setup (`bujang ssh`)
 
@@ -342,6 +459,18 @@ Both adapters answer with the same status codes and the same JSON bytes.
 bujang logs to the `bujang` logger and adds no handler to it: the host decides where it goes,
 e.g. `logging.getLogger("bujang").addHandler(...)` or `logging.basicConfig(level=logging.INFO)`.
 `bujang serve` uses uvicorn's logging.
+
+`bujang.logs` sets up JSON lines with the standard library: one JSON object per record (ts, level,
+logger, message, module, func, line, the `extra=` fields, the traceback in `exc`).
+
+```python
+from bujang.logs import setup_jsonl, read_jsonl
+
+setup_jsonl("~/logs/bujang.jsonl")                  # the `bujang` logger, INFO and above
+setup_jsonl(logger="", level="DEBUG")                # any logger (here the root one), to stderr
+logging.getLogger("bujang").info("submitted", extra={"job_id": 4242})
+records = read_jsonl("~/logs/bujang.jsonl")          # list of dicts
+```
 
 ## MCP server
 

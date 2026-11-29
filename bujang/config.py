@@ -30,7 +30,9 @@ class BujangConfig:
     See :mod:`bujang.server.sources`.
     """
 
-    # Local mirror of the job folders of every cluster (rsync target), plus .agent/ .pipelines/ .sys/
+    # Local data folder: jobs/<job id>/ (the rsync target of every cluster, a pipeline run is a job too),
+    # the organizer folders (clusters/, experiments/, ...: symlinks into jobs/), state.db (the job index,
+    # small state, agent activity, the fake slurm of local clusters), scripts/
     local_cache: str = field(default_factory=default_local_cache)
     # Remote workdir of the clusters that do not set `remote_folder` (job folders: <workdir>/<job id>)
     workdir: str = "~/scratch/bujang"
@@ -55,6 +57,13 @@ class BujangConfig:
     # script folder (<dir>/<cluster>/*.sh, <dir>/<cluster>/pipeline/*.json), searched first and
     # written by /save-template and /pipeline/template/save. None: <local_cache>/scripts
     cluster_scripts: str | None = None
+    # Organizers keeping <local_cache>/<name>/ views of jobs/ (bujang.organizer, bujang.server.organize). None: the
+    # built-in ones (clusters, experiments) and the installed ones (entry points `bujang.organizers`);
+    # else a list of names, "module:Class", "file.py[:Class]" (relative to user_config_dir) or
+    # {use: <one of those>, <option>: <value>}; [] none
+    organizers: list | None = None
+    # Script argument naming the experiment of a job (experiments/<value>/<job id>)
+    experiment_argument: str = "EXPERIMENT"
     # Cluster used when a request does not say (job folders without meta/cluster.txt belong to it).
     # None: the first cluster
     default_cluster: str | None = None
@@ -90,6 +99,9 @@ class BujangConfig:
     book_keeping_interval: float = 3600
     # Run one book keeping pass when started (in the scheduler thread)
     book_keeping_on_start: bool = True
+    # Seconds between two background syncs (rsync of the clusters with active jobs, index of what changed:
+    # the jobs page reads the index), 0: none, the requests look at the folders themselves
+    sync_interval: float = 30
     # Run the scheduled-job checker (needs a database)
     scheduled_jobs: bool = True
 
@@ -101,6 +113,13 @@ class BujangConfig:
     early_sync_source: str | None = None
     # Sub folder of the job folder receiving the early sync
     early_sync_target: str = "runs"
+
+    # Folders of a job folder whose files the server delivers (GET /jobs/<jr>/artifacts/<path>): HTML
+    # reports, plots, ... The rest of the job folder (its script holds the resolved secrets) is not served
+    artifact_dirs: list[str] = field(default_factory=lambda: ["results", "output"])
+    # Deliver the artifacts with a sandbox Content-Security-Policy: the scripts of an HTML report run, in
+    # an origin of their own, with no access to the bujang API. False: reports are trusted
+    artifact_sandbox: bool = True
 
     # /job/save/<jr>/<message>: `git push <save_push>` after committing the job folder
     save_push: str = "origin main"
@@ -176,9 +195,13 @@ class BujangConfig:
 
         if (plugins := os.environ.get(f"{prefix}PLUGINS")) is not None:
             config.plugins = [p.strip() for p in plugins.split(",") if p.strip()]
+        if (organizers := os.environ.get(f"{prefix}ORGANIZERS")) is not None:
+            config.organizers = [o.strip() for o in organizers.split(",") if o.strip()]
+        if (dirs := os.environ.get(f"{prefix}ARTIFACT_DIRS")) is not None:
+            config.artifact_dirs = [d.strip() for d in dirs.split(",") if d.strip()]
 
         for f in dataclasses.fields(cls):
-            if f.name in ("config_paths", "plugins"):
+            if f.name in ("config_paths", "plugins", "organizers", "artifact_dirs"):
                 continue
             value = os.environ.get(f"{prefix}{f.name.upper()}")
             if value is None:

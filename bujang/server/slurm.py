@@ -27,9 +27,15 @@ from dataclasses import dataclass
 
 import yaml
 
+# `ssh` of a cluster that is this machine (no ssh, the fake slurm)
+LOCAL = "local"
+
 
 @dataclass
 class ClusterContext:
+    """A cluster bujang drives. `ssh: local` is this machine: commands run in a local shell and the
+    jobs on the fake slurm (bujang.fakeslurm)"""
+
     name: str
     ssh: str
     remote_folder: str
@@ -42,6 +48,10 @@ class ClusterContext:
     proxy: bool = False
     # Public hostname of the login node, informational
     login: str = None
+
+    @property
+    def is_local(self) -> bool:
+        return self.ssh == LOCAL
 
 
 def clusters_from_dict(
@@ -61,6 +71,7 @@ def clusters_from_dict(
             with open(path) as fp:
                 nodes = yaml.safe_load(fp) or {}
 
+        local = spec.get("ssh", name) == LOCAL
         clusters[name] = ClusterContext(
             name=name,
             ssh=spec.get("ssh", name),
@@ -68,8 +79,9 @@ def clusters_from_dict(
             local_folder=spec.get("local_folder", "."),
             config=nodes,
             login=spec.get("login"),
-            login_host=spec.get("login_host"),
-            proxy=bool(spec.get("proxy", False)),
+            # a local job runs its epilogue here, it has the internet of this machine
+            login_host=LOCAL if local else spec.get("login_host"),
+            proxy=False if local else bool(spec.get("proxy", False)),
         )
     return clusters
 
@@ -466,6 +478,8 @@ def job_hooks(remote_dir, login_host=None, proxy=False, scripts_dir=None):
     """hook_proxy.sh (if `proxy`) and hook_epilogue.sh: the compute node runs epilogue.sh on the login
     node when the job exits (EXIT trap). The epilogue is best effort: it never changes the exit code."""
     values = dict(LOGIN_HOST=login_host or "${SLURM_SUBMIT_HOST}", JOB_DIR=remote_dir)
+    if login_host == LOCAL:
+        return render_script("hook_epilogue_local.sh", scripts_dir, **values)
     hook = ""
     if proxy:
         hook += render_script("hook_proxy.sh", scripts_dir, **values)

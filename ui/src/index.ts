@@ -3,13 +3,16 @@ export { JobsView } from './views/JobsView';
 export { JobSubmitView } from './views/JobSubmitView';
 export { JobDetailsView } from './views/JobDetails';
 export { JobLogsView } from './views/JobLogs';
-export { PipelinesView } from './views/PipelinesView';
+export { PipelinesView, PipelineDetailsView } from './views/PipelinesView';
+export { PipelineGraph, pipelineMermaid, pipelineSteps } from './views/PipelineGraph';
+export type { GraphStep } from './views/PipelineGraph';
 export { ScheduledJobsView } from './views/ScheduledJobsView';
 export { AgentActivityView, AgentBadge, McpHelp } from './views/AgentActivityView';
 export { SettingsView } from './views/SettingsView';
 export { JobSubmissionForm } from './views/JobSubmit';
 export type { JobSubmissionInitialData } from './views/JobSubmit';
 export { LogDisplay } from './views/LogDisplay';
+export { JobArtifactsCard } from './views/JobArtifacts';
 
 // Provider, paths, routes
 export { BujangProvider, useBujang, useBujangPaths } from './context';

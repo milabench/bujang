@@ -1,0 +1,462 @@
+"""Keeping the organizer folders of the local cache: loading the organizers, syncing their symlinks
+with jobs/, and moving the old layout into jobs/.
+
+The organizers themselves (the base class, the job model, the built-in ones) are in
+:mod:`bujang.organizer`.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import logging
+import os
+import re
+import shutil
+import threading
+from collections.abc import Iterable
+from contextlib import contextmanager
+from importlib.metadata import entry_points
+
+from ..organizer import BUILTIN, PIPELINE_KIND, JobInfo, Organizer, safe_segment  # noqa: F401
+from ..organizer.base import _SEGMENT
+
+log = logging.getLogger("bujang")
+
+_thread_lock = threading.Lock()
+
+
+@contextmanager
+def _held():
+    with _thread_lock:
+        yield True
+
+
+JOBS = "jobs"
+ENTRY_POINT_GROUP = "bujang.organizers"
+
+# folders of the local cache that are not organizers
+RESERVED = {JOBS, "scripts"}
+
+
+#
+# Loading
+#
+def _instantiate(obj, options: dict, label: str) -> list[Organizer]:
+    if isinstance(obj, Organizer):
+        return [obj]
+    if isinstance(obj, type) and issubclass(obj, Organizer):
+        return [obj(**options)]
+    raise TypeError(f"{label} is not an Organizer subclass or instance")
+
+
+def _load_file(path: str) -> object:
+    module_name = "bujang_organizer_" + re.sub(r"\W", "_", os.path.splitext(os.path.basename(path))[0])
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _resolve(spec: str, options: dict, base_dir: str | None, defaults: dict) -> list[Organizer]:
+    if spec in BUILTIN:
+        return [BUILTIN[spec](**{**defaults.get(spec, {}), **options})]
+
+    for ep in entry_points(group=ENTRY_POINT_GROUP):
+        if ep.name == spec:
+            return _instantiate(ep.load(), options, f"entry point {spec}")
+
+    target, _, attr = spec.partition(":") if not re.match(r"^[A-Za-z]:\\", spec) else (spec, "", "")
+    if target.endswith(".py"):
+        path = os.path.expanduser(target)
+        if not os.path.isabs(path) and base_dir:
+            path = os.path.join(base_dir, path)
+        module = _load_file(path)
+        if not attr:
+            found = [
+                obj
+                for obj in vars(module).values()
+                if isinstance(obj, type)
+                and issubclass(obj, Organizer)
+                and obj is not Organizer
+                and obj.__module__ == module.__name__
+            ]
+            if not found:
+                raise ValueError(f"{path} defines no Organizer subclass")
+            return [o for obj in found for o in _instantiate(obj, options, spec)]
+    else:
+        module = importlib.import_module(target)
+        if not attr:
+            raise ValueError(f"{spec}: use module:Class")
+    return _instantiate(getattr(module, attr), options, spec)
+
+
+def load_organizers(
+    specs: list | None, *, base_dir: str | None = None, defaults: dict | None = None
+) -> list[Organizer]:
+    """The organizers of the `organizers` setting.
+
+    specs: None, the built-in ones and every installed one (entry points); else a list of names
+    (built-in, entry point), ``module:Class``, ``file.py[:Class]`` (relative to `base_dir`), or
+    ``{use: <one of those>, <option>: <value>}`` (options given to the class). [] turns them off.
+    defaults: options of the built-in organizers, by name.
+    """
+    defaults = defaults or {}
+    if specs is None:
+        specs = list(BUILTIN) + sorted(
+            ep.name for ep in entry_points(group=ENTRY_POINT_GROUP) if ep.name not in BUILTIN
+        )
+
+    organizers, names = [], set()
+    for entry in specs:
+        if isinstance(entry, Organizer) or (isinstance(entry, type) and issubclass(entry, Organizer)):
+            # a host passing its own organizers in BujangConfig(organizers=[...])
+            loaded = _instantiate(entry, {}, repr(entry))
+            options, spec = {}, None
+        elif isinstance(entry, dict):
+            options = {k: v for k, v in entry.items() if k != "use"}
+            spec = entry.get("use")
+        else:
+            options, spec = {}, entry
+        if spec is not None or not isinstance(entry, (Organizer, type)):
+            try:
+                if not isinstance(spec, str) or not spec:
+                    raise ValueError(f"not an organizer: {entry!r}")
+                loaded = _resolve(spec, options, base_dir, defaults)
+            except Exception as exc:
+                log.warning("bujang organizer %s failed to load: %s", spec, exc)
+                continue
+        for organizer in loaded:
+            name = organizer.name
+            if not name or not _SEGMENT.match(name) or name in RESERVED:
+                log.warning("bujang organizer %r: invalid folder name %r", organizer, name)
+                continue
+            if name in names:
+                log.warning("bujang organizer %r: the folder %s is already used", organizer, name)
+                continue
+            names.add(name)
+            organizers.append(organizer)
+    return organizers
+
+
+#
+# Keeping the folders
+#
+def _inside(root: str, rel: str) -> str | None:
+    """root/rel when it stays inside root and has no empty / dot segment"""
+    parts = rel.strip("/").split("/")
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        return None
+    path = os.path.normpath(os.path.join(root, *parts))
+    return path if path.startswith(root + os.sep) else None
+
+
+class Organize:
+    """Keeps the organizer folders of a local cache in line with its job folders"""
+
+    def __init__(self, local_cache: str, organizers: list[Organizer], job_roots=None, state=None):
+        self.local_cache = os.path.abspath(local_cache)
+        self.jobs_root = os.path.join(self.local_cache, JOBS)
+        self.organizers = organizers
+        # folders that hold job folders (jobs/ and the local_folder of the clusters under it)
+        self._job_roots = job_roots or (lambda: [self.jobs_root])
+        # state.db: the links (for the filters, no walk of the folders) and the lease of a sync
+        self.state = state
+
+    def folder(self, organizer: Organizer) -> str:
+        return os.path.join(self.local_cache, organizer.name)
+
+    def jobs(self) -> dict[str, JobInfo]:
+        index: dict[str, JobInfo] = {}
+        for root in self._job_roots():
+            try:
+                names = os.listdir(root)
+            except OSError:
+                continue
+            for name in names:
+                path = os.path.join(root, name)
+                if name.startswith(".") or name in index or os.path.islink(path) or not os.path.isdir(path):
+                    continue
+                index[name] = JobInfo(name, path, index)
+        return index
+
+    def _wanted(self, organizer: Organizer, jobs: Iterable[JobInfo]) -> dict[str, str]:
+        """link path -> job folder"""
+        root = self.folder(organizer)
+        wanted = {}
+        for job in jobs:
+            try:
+                paths = list(organizer.paths(job) or [])
+            except Exception as exc:
+                log.warning("organizer %s failed on %s: %s", organizer.name, job.id, exc)
+                continue
+            for rel in paths:
+                link = _inside(root, str(rel))
+                if link is None:
+                    log.warning("organizer %s: %r is not a path inside %s", organizer.name, rel, root)
+                    continue
+                wanted[link] = job.path
+        return wanted
+
+    def _ours(self, link: str) -> bool:
+        """A symlink bujang manages: it points into jobs/ (or nowhere: a removed job)"""
+        target = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
+        return target.startswith(self.jobs_root + os.sep) or not os.path.exists(link)
+
+    @staticmethod
+    def _link(link: str, target: str) -> bool:
+        relative = os.path.relpath(target, os.path.dirname(link))
+        if os.path.islink(link):
+            if os.readlink(link) == relative:
+                return False
+            os.unlink(link)
+        elif os.path.exists(link):
+            log.warning("organizer: %s exists and is not a link, left alone", link)
+            return False
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        os.symlink(relative, link)
+        return True
+
+    def _record(self, organizer, wanted: dict[str, str], job_ids=None):
+        """The links of `organizer` in state.db (all of them, or the ones of `job_ids`)"""
+        if self.state is None:
+            return
+        root = self.folder(organizer)
+        links = []
+        for link, target in wanted.items():
+            rel = os.path.relpath(link, root).split(os.sep)
+            links.append((rel[0] if len(rel) > 1 else "", os.path.basename(target), "/".join(rel)))
+        self.state.set_links(organizer.name, links, job_ids)
+
+    def groups(self) -> list[dict]:
+        """What the organizer folders hold: per organizer, its values (the first folder of a link
+        path: the cluster, the experiment) and the job ids linked under each (from state.db when
+        there is one, else from the links on disk)"""
+        if self.state is not None:
+            return [{"name": o.name, "groups": self.state.groups(o.name)} for o in self.organizers]
+        out = []
+        for organizer in self.organizers:
+            root = self.folder(organizer)
+            values: dict[str, set[str]] = {}
+            if os.path.isdir(root):
+                for dirpath, dirnames, filenames in os.walk(root):
+                    for name in dirnames + filenames:
+                        link = os.path.join(dirpath, name)
+                        if not os.path.islink(link) or not self._ours(link) or not os.path.exists(link):
+                            continue
+                        rel = os.path.relpath(link, root).split(os.sep)
+                        value = rel[0] if len(rel) > 1 else ""
+                        target = os.path.normpath(os.path.join(dirpath, os.readlink(link)))
+                        values.setdefault(value, set()).add(os.path.basename(target))
+                    dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+            out.append(
+                {
+                    "name": organizer.name,
+                    "groups": [{"value": v, "jobs": sorted(ids)} for v, ids in sorted(values.items()) if v],
+                }
+            )
+        return out
+
+    def add(self, job_id: str) -> int:
+        """Links of one job (a new submission), nothing removed; returns the links made"""
+        jobs = self.jobs()
+        job = jobs.get(job_id)
+        if job is None:
+            return 0
+        made = 0
+        for organizer in self.organizers:
+            wanted = self._wanted(organizer, [job])
+            for link, target in wanted.items():
+                try:
+                    made += self._link(link, target)
+                except OSError as exc:
+                    log.warning("organizer %s: cannot link %s: %s", organizer.name, link, exc)
+            self._record(organizer, wanted, [job_id])
+        return made
+
+    def sync(self, dry_run: bool = False) -> dict[str, dict[str, list[str]]]:
+        """Every organizer folder in line with the jobs: missing links made, stale ones removed.
+
+        Returns {organizer: {"added": [...], "removed": [...]}} (paths relative to the local cache).
+        """
+        report: dict[str, dict[str, list[str]]] = {}
+        with self._lease() as got:
+            if not got:
+                log.info("organize: another sync is running, skipped")
+                return report
+            jobs = list(self.jobs().values())
+            for organizer in self.organizers:
+                report[organizer.name] = self._sync_one(organizer, jobs, dry_run)
+        return report
+
+    @contextmanager
+    def _lease(self):
+        if self.state is None:
+            with _thread_lock:
+                yield True
+        else:
+            with self.state.lease("organize", ttl=600, wait=30) as got:
+                yield got
+
+    def _sync_one(self, organizer, jobs, dry_run):
+        root = self.folder(organizer)
+        wanted = self._wanted(organizer, jobs)
+        added, removed = [], []
+
+        existing = set()
+        if os.path.isdir(root):
+            for dirpath, dirnames, filenames in os.walk(root):
+                for name in dirnames + filenames:
+                    path = os.path.join(dirpath, name)
+                    if os.path.islink(path):
+                        existing.add(path)
+                # do not walk into the linked job folders
+                dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+
+        for link in sorted(existing):
+            target = wanted.get(link)
+            if target is not None and os.readlink(link) == os.path.relpath(target, os.path.dirname(link)):
+                continue
+            if target is None and not self._ours(link):
+                continue
+            if target is None:
+                removed.append(os.path.relpath(link, self.local_cache))
+                if not dry_run:
+                    os.unlink(link)
+
+        for link, target in sorted(wanted.items()):
+            if os.path.islink(link) and os.readlink(link) == os.path.relpath(target, os.path.dirname(link)):
+                continue
+            added.append(os.path.relpath(link, self.local_cache))
+            if not dry_run:
+                try:
+                    self._link(link, target)
+                except OSError as exc:
+                    log.warning("organizer %s: cannot link %s: %s", organizer.name, link, exc)
+
+        if not dry_run:
+            self._record(organizer, wanted)
+        if not dry_run and os.path.isdir(root):
+            # folders left empty by the removed links
+            for dirpath, _, _ in sorted(os.walk(root), key=lambda w: -len(w[0])):
+                if dirpath != root and not os.path.islink(dirpath):
+                    try:
+                        os.rmdir(dirpath)
+                    except OSError:
+                        pass
+        return {"added": added, "removed": removed}
+
+
+#
+# Layout migration: job folders at the root of the local cache -> jobs/
+#
+_JOB_MARKERS = ("meta", "log.stdout", "log.stderr", "script.sbatch", "cmd.sh")
+
+
+def _is_job_folder(path: str) -> bool:
+    return (
+        os.path.isdir(path)
+        and not os.path.islink(path)
+        and any(os.path.exists(os.path.join(path, m)) for m in _JOB_MARKERS)
+    )
+
+
+def migrate(local_cache: str, local_folders: Iterable[str] = (".",), keep: Iterable[str] = (), state=None) -> list[str]:
+    """Move the job folders of the old layout into jobs/; returns what moved (relative paths).
+
+    Old layout: <local_cache>/<local_folder>/<job id>/ and <local_cache>/.pipelines/<run id>/.
+    New layout: <local_cache>/jobs/<local_folder>/<job id>/, a run is jobs/<run id>/.
+    `keep`: names at the root that are never job folders (organizer folders).
+    """
+    local_cache = os.path.abspath(local_cache)
+    jobs_root = os.path.join(local_cache, JOBS)
+    skip = RESERVED | set(keep)
+    moved = []
+
+    lease = state.lease("migrate", ttl=600, wait=120) if state is not None else _held()
+    with lease:
+        # the state files and locks of older versions: state.db holds them now
+        legacy = os.path.join(local_cache, ".sys")
+        if state is not None and os.path.isdir(legacy):
+            shutil.rmtree(legacy, ignore_errors=True)
+            moved.append(".sys")
+        for folder in sorted(set(local_folders or ["."])):
+            old_root = os.path.normpath(os.path.join(local_cache, folder))
+            new_root = os.path.normpath(os.path.join(jobs_root, folder))
+            if not old_root.startswith(local_cache) or not os.path.isdir(old_root):
+                continue
+            for name in sorted(os.listdir(old_root)):
+                if name.startswith(".") or (old_root == local_cache and name in skip):
+                    continue
+                src = os.path.join(old_root, name)
+                dst = os.path.join(new_root, name)
+                if not _is_job_folder(src) or os.path.exists(dst):
+                    continue
+                os.makedirs(new_root, exist_ok=True)
+                shutil.move(src, dst)
+                moved.append(os.path.relpath(src, local_cache))
+
+        runs = os.path.join(local_cache, ".pipelines")
+        if os.path.isdir(runs):
+            index = Organize(local_cache, []).jobs()
+            for run_id in sorted(os.listdir(runs)):
+                src = os.path.join(runs, run_id)
+                dst = os.path.join(jobs_root, run_id)
+                if not os.path.isdir(src) or os.path.exists(dst):
+                    continue
+                os.makedirs(jobs_root, exist_ok=True)
+                shutil.move(src, dst)
+                _adopt_run(dst, index)
+                moved.append(os.path.relpath(src, local_cache))
+            try:
+                os.rmdir(runs)
+            except OSError:
+                pass
+
+    if moved:
+        log.info("bujang: moved %d job folders into %s", len(moved), jobs_root)
+    return moved
+
+
+def _adopt_run(run_dir: str, index: dict[str, JobInfo]):
+    """A run moved from .pipelines/: its step links point at jobs/, meta/ says what it is"""
+    for dirpath, dirnames, filenames in os.walk(run_dir):
+        for name in dirnames + filenames:
+            link = os.path.join(dirpath, name)
+            if not os.path.islink(link):
+                continue
+            job = index.get(os.path.basename(os.readlink(link).rstrip("/")))
+            if job is not None:
+                os.unlink(link)
+                os.symlink(os.path.relpath(job.path, dirpath), link)
+        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+
+    write_run_meta(run_dir)
+    tag = os.path.join(run_dir, "agent.json")
+    if os.path.exists(tag):
+        shutil.move(tag, os.path.join(run_dir, "meta", "agent.json"))
+
+
+def write_run_meta(run_dir: str, cluster: str | None = None):
+    """meta/kind.txt (pipeline) and meta/cluster.txt (its first step's cluster) of a run folder"""
+    meta = os.path.join(run_dir, "meta")
+    os.makedirs(meta, exist_ok=True)
+    with open(os.path.join(meta, "kind.txt"), "w") as fp:
+        fp.write(PIPELINE_KIND)
+    if cluster is None:
+        run = JobInfo(os.path.basename(run_dir), run_dir).pipeline or {}
+
+        def first(node):
+            if node.get("type") == "job":
+                return node.get("cluster")
+            for child in node.get("jobs", []) or []:
+                if found := first(child):
+                    return found
+            return None
+
+        cluster = first(run.get("definition") or {})
+    if cluster:
+        with open(os.path.join(meta, "cluster.txt"), "w") as fp:
+            fp.write(cluster)

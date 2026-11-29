@@ -1,6 +1,0 @@
-{
-  "remote.portsAttributes": {
-    "5173": { "label": "bujang UI (dev)", "onAutoForward": "openBrowserOnce" },
-    "8000": { "label": "bujang API", "onAutoForward": "silent" }
-  }
-}

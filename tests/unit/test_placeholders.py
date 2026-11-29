@@ -180,7 +180,7 @@ def _submitted_job(bujang, runner, cluster="alpha", script=BOTH.replace("{{ secr
     """A submitted job whose folder came back to the local mirror"""
     result = bujang.submit_slurm({"cluster": cluster, "script": script, "job_name": "train"})
     jr = result["jr_job_id"]
-    local = Path(bujang.local_cache) / jr
+    local = Path(bujang.jobs_folder) / jr
     for name, text in _uploaded(runner).items():
         (local / name).write_text(text)
     runner.uploads.clear()
@@ -193,7 +193,7 @@ def test_rerun_does_not_double_insert(bujang, runner, cluster):
     with bujang.use_cluster(jr_job_id=jr):
         result = bujang.rerun(jr)
     assert result["success"], result
-    new = (Path(bujang.local_cache) / result["jr_job_id"] / "script.sbatch").read_text()
+    new = (Path(bujang.jobs_folder) / result["jr_job_id"] / "script.sbatch").read_text()
     old = (local / "script.sbatch").read_text()
     assert new.count("trap __jr_epilogue EXIT") == 1 and new.count("# >>> bujang END") == 1
     assert f"export JR_JOB_ID={result['jr_job_id']}" in new and jr not in new
@@ -209,7 +209,7 @@ def test_rerun_legacy_script(bujang, runner):
     (local / "script.sbatch").write_text(legacy)
     with bujang.use_cluster(jr_job_id=jr):
         result = bujang.rerun(jr)
-    new = (Path(bujang.local_cache) / result["jr_job_id"] / "script.sbatch").read_text()
+    new = (Path(bujang.jobs_folder) / result["jr_job_id"] / "script.sbatch").read_text()
     assert new.count("trap __jr_epilogue EXIT") == 1 and result["jr_job_id"] in new and jr not in new
 
 

@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import sys
+import threading
+
 from argklass.command import Command, newparser
 
 
@@ -42,7 +47,20 @@ class Serve(Command):
         print(f"[bujang] UI and API on {url}")
         if app.state.mcp:
             print(f"[bujang] MCP endpoint on {url}/mcp  (claude mcp add --transport http bujang {url}/mcp)")
+
+        # POST /update: stop the server the way Ctrl-C does, then start the new version in its place
+        restart = threading.Event()
+
+        def request_restart():
+            restart.set()
+            os.kill(os.getpid(), signal.SIGINT)
+
+        app.state.bujang.updates.restart_handler = request_restart
         uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
+        if restart.is_set():
+            argv = [sys.executable, *sys.orig_argv[1:]]
+            print(f"[bujang] restarting after the update: {' '.join(argv)}", flush=True)
+            os.execv(sys.executable, argv)
         return 0
 
 

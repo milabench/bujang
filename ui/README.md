@@ -77,11 +77,12 @@ some views). Default layout under `basePath`:
 | `jobDetails` | `/jobrunner/:slurmJobId/:jrJobId` |
 | `jobLogs` | `/joblogs/:slurmJobId/:jrJobId` |
 | `pipelines` | `/pipelines` |
+| `pipelineDetails` | `/pipelines/:pipelineName` (`?run=<run id>` shows that run) |
 | `scheduled` | `/scheduled` |
 | `agent` | `/agent` |
 
 The views are also exported (`JobsView`, `JobSubmitView`, `JobDetailsView`, `JobLogsView`,
-`PipelinesView`, `ScheduledJobsView`, `AgentActivityView`) if you prefer to declare the routes
+`PipelinesView`, `PipelineDetailsView`, `ScheduledJobsView`, `AgentActivityView`) if you prefer to declare the routes
 yourself. If you change the URLs, pass matching `paths`.
 
 ## `BujangProvider` props
@@ -91,7 +92,7 @@ yourself. If you change the URLs, pass matching `paths`.
 | `apiBase` | `"/api/slurm"` | Prefix of the bujang HTTP routes. Joined to the axios instance's `baseURL`, e.g. `axios={api}` with `baseURL: '/api'` takes `apiBase="/slurm"`. |
 | `axios` | internal instance (10 s timeout) | Axios instance for every request (auth headers, interceptors). Typed structurally (`BujangHttpClient`: `get` / `post` / `put` / `delete`), so the host's instance fits whatever its axios version. |
 | `basePath` | `""` | Where the views are mounted. Same value as `bujangRoutes({ basePath })`. |
-| `paths` | built from `basePath` | Partial override of the URL builders the views use to link to each other: `jobs()`, `submitJob()`, `jobDetails(slurmJobId, jrJobId)`, `jobLogs(slurmJobId, jrJobId)`, `pipelines()`, `scheduled()`, `agent(session?)`. |
+| `paths` | built from `basePath` | Partial override of the URL builders the views use to link to each other: `jobs()`, `submitJob()`, `jobDetails(slurmJobId, jrJobId)`, `jobLogs(slurmJobId, jrJobId)`, `pipelines()`, `pipelineDetails(name, runId?)`, `scheduled()`, `agent(session?)`. |
 | `toast` | built-in Chakra toaster | `(options: { title, description, type, duration }) => void`. Without it, bujang renders its own `<BujangToaster/>`. |
 | `usePageTitle` | sets `document.title` | Hook called by each view with its title. |
 | `titleSuffix` | `"bujang"` | Suffix of the default title: `"<title> - <suffix>"`. |

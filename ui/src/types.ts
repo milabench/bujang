@@ -540,3 +540,198 @@ export interface AgentSession {
     pipelines: string[];
     last_note: string | null;
 }
+
+// ─── Settings (/settings routes) ───────────────────────────────────
+
+/** Where a value comes from: env var, a config source (plugin / user file), the default or the host's code. */
+export interface SettingsOrigin {
+    kind: 'env' | 'default' | 'code' | 'workdir' | 'plugin' | 'user' | 'explicit' | 'defaults' | string;
+    name: string;
+    path: string | null;
+}
+
+/** One editable field of the user file (local_cache, workdir, database_url). */
+export interface SettingsField {
+    /** Value the running server uses (database_url: password masked). */
+    value: string | null;
+    /** Value in the user file, null when absent. */
+    file: string | null;
+    origin: SettingsOrigin;
+    /** Name of the BUJANG_* variable when it is set (it wins over the file). */
+    env: string | null;
+    /** Something above the user file sets it (env, code, another source): the file has no effect. */
+    overridden: boolean;
+    /** Only read at startup. */
+    restart: boolean;
+    /** The file differs from the running value and will apply after a restart. */
+    pending: boolean;
+    editable: boolean;
+    reason: string | null;
+}
+
+export type SettingsFieldName = 'local_cache' | 'workdir' | 'database_url';
+
+export interface SettingsCluster {
+    name: string;
+    ssh: string;
+    remote_folder: string;
+    origin: SettingsOrigin;
+}
+
+export interface SettingsDatabaseTable {
+    name: string;
+    exists: boolean;
+    rows: number | null;
+}
+
+export interface SettingsDatabase {
+    host_provided: boolean;
+    kind: 'engine' | 'sessionmaker' | 'callable' | 'url' | null;
+    /** Password masked. */
+    url: string | null;
+    backend: string | null;
+    sqlite_path: string | null;
+    host: string | null;
+    name: string | null;
+    editable: boolean;
+    enabled: boolean;
+    tables: SettingsDatabaseTable[];
+    error: string | null;
+}
+
+export interface SettingsMcp {
+    /** Served by this app itself (bujang serve), at `path`. */
+    mounted: boolean;
+    path: string | null;
+    /** Absolute URL the server knows (BUJANG_URL, BujangConfig.mcp_url, serve_in_background). */
+    url: string | null;
+    /** Turned off (--no-mcp). */
+    disabled: boolean;
+}
+
+export interface SettingsGeneral {
+    version: string;
+    plugins: { name: string; version: string | null; ssh_config: boolean }[];
+    default_cluster: string | null;
+    clusters: string[];
+    server: { standalone: boolean; host: string | null; url: string | null };
+    mcp: SettingsMcp;
+}
+
+export interface ConfigSourceInfo {
+    kind: string;
+    name: string;
+    path: string | null;
+}
+
+export interface SettingsInfo {
+    writable: boolean;
+    read_only_reason: string | null;
+    user_file: { path: string | null; exists: boolean; user_config_dir: string | null; error: string | null };
+    fields: Record<SettingsFieldName, SettingsField>;
+    secrets_file: string;
+    clusters: SettingsCluster[];
+    sources: {
+        sources: ConfigSourceInfo[];
+        plugins: { name: string; config_dir: string; version: string | null; ssh_config: string | null }[];
+        clusters: Record<string, { source: ConfigSourceInfo; sources: ConfigSourceInfo[] }>;
+        profiles: Record<string, { source: ConfigSourceInfo }>;
+        scripts: string[];
+    };
+    database: SettingsDatabase;
+    general: SettingsGeneral;
+}
+
+export interface SettingsUpdateResponse {
+    written: { path: string; keys: string[] } | null;
+    applied: string[];
+    restart: string[];
+    settings: SettingsInfo;
+}
+
+export interface SettingsSecret {
+    name: string;
+    source: 'file' | 'toml';
+    /** An environment variable of the same name wins over the file. */
+    env_shadowed: boolean;
+}
+
+export interface SettingsSecrets {
+    secrets: SettingsSecret[];
+    /** The .secrets file the set / delete routes write (null: secrets.toml is used). */
+    file: string | null;
+    editable: boolean;
+    providers: { kind: string; name: string; available: boolean }[];
+}
+
+export interface SshPluginStatus {
+    name: string;
+    version: string | null;
+    ssh_config: string;
+    placeholders: string[];
+    aliases: string[];
+    installed: boolean;
+    installed_version: string | null;
+    up_to_date: boolean | null;
+    /** Placeholder values remembered in the block. */
+    values: Record<string, string>;
+    line: number | null;
+    duplicates: number;
+    /** Host entries outside the block with the same alias (ssh uses the first one). */
+    conflicts: { alias: string; line: number; text: string }[];
+}
+
+export interface SshSettings {
+    file: string;
+    default_file: string;
+    exists: boolean;
+    plugins: SshPluginStatus[];
+    other_blocks: { name: string; version: string | null }[];
+    error: string | null;
+    writable: boolean;
+}
+
+export interface SshPlanRequest {
+    file?: string;
+    plugins?: string[];
+    values?: Record<string, string>;
+    dedupe?: boolean;
+    /** Install / remove: the `base` of the preview; the server refuses when the file changed since. */
+    base?: string;
+}
+
+export interface SshPlan {
+    file: string;
+    action: 'install' | 'remove';
+    changed: boolean;
+    diff: string;
+    messages: string[];
+    warnings: string[];
+    aliases: string[];
+    base: string;
+    // install / remove only
+    backup?: string | null;
+    written?: boolean;
+    alias_failures?: string[];
+}
+
+export interface SshCheckResult {
+    host: string;
+    cluster: string;
+    ok: boolean;
+    ssh: 'ok' | 'auth' | 'hostkey' | 'dns' | 'timeout' | 'refused' | 'unreachable' | 'jump' | 'error' | '?';
+    master: string;
+    slurm: string;
+    workdir: string;
+    latency: number | null;
+    remote_hostname: string | null;
+    message: string;
+    hints: string[];
+}
+
+export interface SshTestResponse {
+    ok: boolean;
+    timeout: number;
+    file: string | null;
+    results: SshCheckResult[];
+}

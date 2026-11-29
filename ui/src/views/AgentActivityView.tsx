@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link as RouterLink, useSearchParams } from 'react-router-dom';
-import { useBujangPaths } from '../context';
+import { useBujang, useBujangPaths } from '../context';
 import type { BujangPaths } from '../paths';
 import {
     Box,
@@ -13,12 +13,13 @@ import {
     Code,
     Link,
     Button,
+    IconButton,
 } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
-import { LuBot, LuChevronDown, LuChevronRight } from 'react-icons/lu';
+import { LuBot, LuCheck, LuChevronDown, LuChevronRight, LuCopy } from 'react-icons/lu';
 import { Tooltip } from '../components/tooltip';
-import { getAgentActivity, getAgentSessions } from '../api';
-import type { AgentEvent, AgentSession, AgentTag } from '../types';
+import { getAgentActivity, getAgentSessions, getSettings } from '../api';
+import type { AgentEvent, AgentSession, AgentTag, SettingsInfo } from '../types';
 import { usePageTitle } from '../hooks/usePageTitle';
 
 const POLL_MS = 5_000;
@@ -60,6 +61,112 @@ export const AgentBadge: React.FC<{ tag?: AgentTag | null }> = ({ tag }) => {
                 </Badge>
             </RouterLink>
         </Tooltip>
+    );
+};
+
+/**
+ * Where agents connect: `mcpUrl` of BujangProvider, else the URL the server reports, else
+ * `<origin>/mcp` when this server mounts the endpoint itself. null: nothing to show (the host does
+ * not serve it, or does not say where); 'off': `bujang serve --no-mcp`.
+ */
+function useMcpUrl(): string | 'off' | null | undefined {
+    const { mcpUrl } = useBujang();
+    const { data, isError } = useQuery<SettingsInfo>({
+        queryKey: ['bujang-settings'],
+        queryFn: getSettings,
+        enabled: !mcpUrl,
+        retry: false,
+        staleTime: 60_000,
+    });
+    if (mcpUrl) return mcpUrl;
+    if (isError) return null;
+    if (!data) return undefined;
+    const mcp = data.general.mcp;
+    // mounted on this app: where the browser reached it works behind any host, port or tunnel
+    if (mcp.mounted) return `${window.location.origin}${mcp.path || '/mcp'}`;
+    if (mcp.url) return mcp.url;
+    if (mcp.disabled) return 'off';
+    return null;
+}
+
+async function copyText(text: string): Promise<boolean> {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch {
+        // http on a non-localhost origin: no clipboard API
+        const area = document.createElement('textarea');
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        area.remove();
+        return ok;
+    }
+}
+
+/** How to connect an agent to the MCP endpoint (hidden when the server does not say where it is). */
+export const McpHelp: React.FC = () => {
+    const url = useMcpUrl();
+    const [copied, setCopied] = useState(false);
+    if (url === undefined || url === null) return null;
+
+    const box = {
+        mb: 6,
+        px: 4,
+        py: 3,
+        borderWidth: '1px',
+        borderRadius: 'md',
+        borderColor: 'var(--color-border)',
+        bg: 'var(--color-bg-card)',
+    } as const;
+
+    if (url === 'off') {
+        return (
+            <Box {...box}>
+                <Text fontSize="sm" color="var(--color-text-muted)">
+                    MCP endpoint is off (<Code fontSize="xs">--no-mcp</Code>): agents cannot connect to this server.
+                </Text>
+            </Box>
+        );
+    }
+
+    const command = `claude mcp add --transport http bujang ${url} --header "X-Agent-Name: my-agent"`;
+    const copy = async () => {
+        if (await copyText(command)) {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+        }
+    };
+    return (
+        <Box {...box}>
+            <Text fontSize="sm" fontWeight="semibold" color="var(--color-text)" mb={2}>
+                Connect an agent: MCP endpoint <Code fontSize="xs">{url}</Code>
+            </Text>
+            <HStack gap={2} align="center">
+                <Code
+                    flex={1}
+                    minW={0}
+                    display="block"
+                    whiteSpace="pre-wrap"
+                    wordBreak="break-all"
+                    p={2}
+                    fontSize="xs"
+                    bg="var(--color-bg-stripe)"
+                    color="var(--color-text)"
+                >
+                    {command}
+                </Code>
+                <Tooltip content={copied ? 'Copied' : 'Copy the command'} showArrow>
+                    <IconButton aria-label="Copy the command" size="sm" variant="outline" onClick={copy}>
+                        {copied ? <LuCheck /> : <LuCopy />}
+                    </IconButton>
+                </Tooltip>
+            </HStack>
+            <Text fontSize="xs" mt={2} color="var(--color-text-muted)">
+                The <Code fontSize="xs">X-Agent-Name</Code> header names the agent in this activity log.
+            </Text>
+        </Box>
     );
 };
 
@@ -227,6 +334,7 @@ export const AgentActivityView: React.FC = () => {
                 What the agents connected through the bujang MCP server are doing: their notes, the jobs
                 they submitted and why, and every call they made to the API. Refreshes every 5 seconds.
             </Text>
+            <McpHelp />
 
             <HStack align="start" gap={6}>
                 <VStack w="340px" flexShrink={0} align="stretch" gap={2}>

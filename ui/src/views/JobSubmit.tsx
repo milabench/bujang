@@ -575,10 +575,10 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
             return;
         }
 
-        // No initialData: apply the selection of the URL, else the form defaults, once
-        // profiles/templates are available.
-        const defaultProfile = urlSelection.profile ?? (urlSelection.cluster ? '' : '1x8xA100l');
-        const defaultTemplate = urlSelection.template ?? 'shared_run.sh';
+        // No initialData: apply the profile / template the URL selects, once they are loaded.
+        // No URL selection: nothing is preselected.
+        const defaultProfile = urlSelection.profile ?? '';
+        const defaultTemplate = urlSelection.template ?? '';
 
         if (!defaultProfileApplied.current && clusterProfiles.some(p => p.name === defaultProfile) && !selectedProfile) {
             handleProfileSelect(defaultProfile);

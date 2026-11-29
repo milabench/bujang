@@ -96,6 +96,8 @@ bujang/
     service.py       # class Bujang: one method per HTTP route
     slurm.py, pipeline.py, templates.py, secrets.py, agent.py, scheduled.py, paths.py ...
     sources.py       # YAML discovery and merge: plugins, user files, explicit config
+    settings.py      # the user file (`bujang init`) and the /settings routes (SettingsService)
+    sshsetup.py      # plugin ssh blocks, install plans and test targets, shared by `bujang ssh`
     routes.py        # the route table shared by both adapters
   models.py          # SQLAlchemy models on bujang's own `Base`
                      # (tables: scheduled_jobs, scheduled_job_runs, ...)
@@ -158,6 +160,11 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   installed plugins (sorted by name; `BujangConfig.plugins=[...]` / `BUJANG_PLUGINS` can
   restrict the set, and an empty list disables all of them) < user config dirs/files <
   explicit config passed in code.
+* Settings routes (`/api/slurm/settings*`): `GET /settings`, `PUT /settings` (user file fields),
+  `GET /settings/secrets`, `GET /settings/ssh?file=`, `POST /settings/ssh/plan` (diff only),
+  `POST /settings/ssh/install`, `POST /settings/ssh/remove`, `POST /settings/ssh/test`. The writes
+  answer 403 unless `BujangConfig(settings_writable=True)` (`bujang serve` turns it on); no route
+  returns a secret value or a database password.
 * `GET /api/slurm/clusters` lists the merged clusters;
   `GET /api/slurm/config/sources` lists which plugin/file each cluster came from.
 * Scripts: `<root>/<cluster>/*.sh` and `<root>/common/*.sh` (every cluster, searched after the
@@ -173,12 +180,12 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   `react-router-dom >=6.22`, `react-icons ^5`, `@monaco-editor/react ^4`, `axios >=1.6`.
   Only use router APIs common to v6 and v7.
 * Exports: views (`JobsView`, `JobSubmitView`, `JobDetailsView`, `JobLogsView`,
-  `PipelinesView`, `ScheduledJobsView`, `AgentActivityView`), the API client and types,
+  `PipelinesView`, `ScheduledJobsView`, `AgentActivityView`, `SettingsView`), the API client and types,
   `BujangProvider` (props: `apiBase` default `"/api/slurm"`, optional axios instance,
   `paths` = URL builders the views use to link to each other, optional `toast` handler),
   and `bujangRoutes(options)` returning `<Route>`s/route objects with the default URL layout
   (`/jobs`, `/jobs/submit`, `/jobrunner/:slurmJobId/:jrJobId`, `/joblogs/:slurmJobId/:jrJobId`,
-  `/pipelines`, `/scheduled`, `/agent`) so a host can mount them under any prefix.
+  `/pipelines`, `/scheduled`, `/agent`, `/settings`) so a host can mount them under any prefix.
 * Shared bits the views need (Tooltip, MonacoEditor, LogDisplay, toaster, constants)
   live inside the package. The host provides ChakraProvider + QueryClientProvider + Router.
 * `ui/app/` is a minimal standalone app using the package; `npm run build:app` outputs to

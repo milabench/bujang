@@ -14,6 +14,7 @@ from argklass.arguments import argument
 from argklass.command import Command
 
 from ... import sshconfig as sc
+from ...server import sshsetup
 from . import common
 
 
@@ -43,18 +44,13 @@ class Install(Command):
             interactive = sys.stdin.isatty()
 
         given = common.values(args.set)
-        text = old = sc.read_config(path)
-        aliases, messages, warnings = [], [], []
-        for plugin in plugins:
-            content = common.read_text(plugin.ssh_config)
-            merged = common.ask(plugin.name, plugin.name, content, given, text, interactive)
-            plan = sc.plan_install(text, plugin.name, plugin.version, content, merged, dedupe=args.dedupe)
-            messages += plan.messages
-            warnings += plan.warnings
-            aliases += plan.aliases
-            text = plan.new
+        old = sc.read_config(path)
 
-        final = sc.Plan(old=old, new=text, messages=messages, warnings=warnings, aliases=aliases)
+        def values_for(plugin, content, text):
+            return common.ask(plugin.name, plugin.name, content, given, text, interactive)
+
+        final = sshsetup.plan_install_plugins(old, plugins, values_for, dedupe=args.dedupe)
+        aliases = final.aliases
         rc = common.write(path, final, args.no_backup, args.dry_run, out)
         if rc == 0 and final.changed and not args.dry_run:
             failures = sc.check_aliases(path, aliases)

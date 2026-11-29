@@ -62,6 +62,8 @@ def child_env(config_paths, plugins, host, port, ui_port=None, mcp=True):
     env["BUJANG_URL"] = f"http://{host}:{port}"
     if ui_port is not None:
         env["BUJANG_UI_URL"] = f"http://{host}:{ui_port}"
+        # the API redirects the UI paths to the Vite dev server (not the bundled build)
+        env["BUJANG_DEV_UI_URL"] = f"http://{host}:{ui_port}"
     env["PYTHONUNBUFFERED"] = "1"
     return env
 
@@ -127,7 +129,9 @@ def run_dev(
                 thread.start()
                 threads.append(thread)
 
-        print(f"bujang dev: API on http://{host}:{port}, open the UI at http://{host}:{ui_port}", file=out)
+        # the UI first: editors (VS Code) offer to open the first URL they see
+        print(f"bujang dev: open the UI at http://{host}:{ui_port}", file=out)
+        print(f"bujang dev: API on http://{host}:{port} (its UI paths redirect to the UI above)", file=out)
         if mcp:
             print(f"bujang dev: MCP endpoint on http://{host}:{port}/mcp", file=out)
         out.flush()

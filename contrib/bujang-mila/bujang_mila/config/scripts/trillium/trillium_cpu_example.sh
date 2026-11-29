@@ -1,115 +1,110 @@
 #!/bin/bash
 ##SBATCH --account=def-<pi>          # per user: remove one '#' and set it if you have several accounts
-#SBATCH --nodes=2
+#SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=192
 #SBATCH --time=0:30:00
 #
-# Trillium CPU (Alliance / SciNet) - a PyTorch CPU job: DistributedDataParallel (gloo) on several nodes.
+# Trillium CPU (Alliance / SciNet) - MNIST on the CPU, offline (mnist/main.py of pytorch/examples).
 #
 # Shows:
 #   - the #SBATCH defaults for this cluster. The profile picked in the UI is passed to sbatch on
 #     the command line and wins over these lines.
-#   - no GPU on this sub-cluster (GPU jobs: trillium-gpu): the same DDP code on CPU (gloo),
-#     one process per node using its 192 cores. Shows a multi-node job.
+#   - no GPU on this sub-cluster (GPU jobs: trillium-gpu): mnist/main.py --no-accel, on the CPU.
 #   - whole nodes only (192 cores, --mem is ignored); 15 min to 24h; debug partition:
 #     --partition=debug, 1-2 nodes, 1h.
-#   - compute nodes have NO internet and can only write to scratch (not $HOME); $SLURM_TMPDIR
-#     is a RAM disk. The environment comes from the Alliance wheelhouse (CVMFS, offline).
-#   - results: ./ is the bujang job folder, output/ comes back to your machine with it.
+#   - compute nodes have NO internet: the code (pytorch/examples at REPO_REF, in CODE_DIR) and
+#     MNIST (in DATA_DIR) are downloaded beforehand on scratch, on the data mover tri-dm1, by
+#     trillium_download_example.sh: step 1 of the trillium_cpu_example pipeline. The job
+#     stops with an error if they are missing: submit the pipeline, or run its download step
+#     once, then this script.
+#   - compute nodes can only write to scratch (not $HOME); $SLURM_TMPDIR is a RAM disk. The
+#     environment comes from the Alliance wheelhouse (CVMFS, offline).
+#   - results: ./ is the bujang job folder, output/ (mnist_cnn.pt, train.log, metrics.txt) comes
+#     back to your machine with it.
 #
-# Change: --account (per user), --nodes, the arguments (packages, training settings), train.py.
+# Change: --account (per user), the arguments (packages, code and data folders: the same as the
+# download step, training settings), run_training (your command).
 
 # ---- Arguments
 # Alliance software environment: module load StdEnv/<version>
 export STDENV_VERSION=2023
 # python module of that environment (module spider python lists them)
 export PYTHON_VERSION=3.11
-# packages installed from the Alliance wheelhouse, space separated
-export PACKAGES=torch
-# training steps (train.py)
-export STEPS=200
-# batch size per process (train.py)
-export BATCH_SIZE=256
-# learning rate of the SGD optimizer (train.py)
-export LEARNING_RATE=0.01
+# packages installed from the Alliance wheelhouse, space separated (mnist/requirements.txt)
+export PACKAGES="torch torchvision"
+# checkout of pytorch/examples made by the download step: relative to $SCRATCH, or absolute
+export CODE_DIR=bujang-examples/pytorch-examples
+# MNIST (<DATA_DIR>/MNIST/raw) downloaded by the download step: relative to $SCRATCH, or absolute
+export DATA_DIR=bujang-examples/data
+# branch, tag or commit the download step checked out (the job checks it)
+export REPO_REF=acc295dc7b90714f1bf47f06004fc19a7fe235c4
+# training epochs (--epochs)
+export EPOCHS=1
+# batch size (--batch-size)
+export BATCH_SIZE=64
+# learning rate of the Adadelta optimizer (--lr)
+export LEARNING_RATE=1.0
+# 1: one batch per epoch (--dry-run), to check the setup quickly
+export DRY_RUN=0
 
 # {START}
 set -euo pipefail
 
 # ---- Script
-# --- environment: on each node, a virtualenv on the node's local disk ($SLURM_TMPDIR) built from
-# the Alliance wheelhouse (pip --no-index: wheels built for the cluster, no internet needed) ---
-setup_env() {
-    type module >/dev/null 2>&1 || source /cvmfs/soft.computecanada.ca/config/profile/bash.sh
-    module load StdEnv/"$STDENV_VERSION" python/"$PYTHON_VERSION"
-    virtualenv --no-download --quiet "$SLURM_TMPDIR/env"
-    source "$SLURM_TMPDIR/env/bin/activate"
-    pip install --no-index --no-cache-dir --quiet --upgrade pip
-    # shellcheck disable=SC2086  # PACKAGES is a list
-    pip install --no-index --no-cache-dir --quiet $PACKAGES
-    export XDG_CACHE_HOME="$SLURM_TMPDIR/cache"
+SCRATCH=${SCRATCH:-$HOME/links/scratch}
+JOB_DIR=$PWD
+[[ $CODE_DIR = /* ]] || CODE_DIR=$SCRATCH/$CODE_DIR
+[[ $DATA_DIR = /* ]] || DATA_DIR=$SCRATCH/$DATA_DIR
+mkdir -p output
+
+# --- the code and the data, on scratch: the compute nodes have no internet, the download step
+# (trillium_download_example.sh, step 1 of the trillium_cpu_example pipeline) put them there ---
+missing() {
+    echo "error: $1" >&2
+    echo "run the trillium_cpu_example pipeline, or its download step (trillium_download_example.sh), first" >&2
+    exit 1
 }
+[ -f "$CODE_DIR/mnist/main.py" ] || missing "no pytorch/examples checkout in $CODE_DIR (CODE_DIR)"
+[ "$(cat "$CODE_DIR/.git/bujang_ref" 2>/dev/null)" = "$REPO_REF" ] ||
+    missing "$CODE_DIR is not checked out at REPO_REF=$REPO_REF"
+for f in train-images-idx3-ubyte train-labels-idx1-ubyte t10k-images-idx3-ubyte t10k-labels-idx1-ubyte; do
+    [ -s "$DATA_DIR/MNIST/raw/$f" ] || missing "no MNIST in DATA_DIR: $DATA_DIR/MNIST/raw/$f is missing"
+done
+git -C "$CODE_DIR" log -1 --format="%H %s" | tee output/commit.txt
 
-# --- the training code: a tiny DDP model on random data, replace it with yours ---
-cat > train.py <<'PY'
-import os, time
-import torch
-import torch.distributed as dist
+# --- environment: a virtualenv on the node's local disk ($SLURM_TMPDIR) built from the Alliance
+# wheelhouse (CVMFS, pip --no-index: wheels built for the cluster, offline) ---
+set +u   # the module and virtualenv scripts read unset variables
+type module >/dev/null 2>&1 || source /cvmfs/soft.computecanada.ca/config/profile/bash.sh
+module load StdEnv/"$STDENV_VERSION" python/"$PYTHON_VERSION"
+virtualenv --no-download --quiet "$SLURM_TMPDIR/env"
+source "$SLURM_TMPDIR/env/bin/activate"
+set -u
+pip install --no-index --no-cache-dir --quiet --upgrade pip
+# shellcheck disable=SC2086  # PACKAGES is a list
+pip install --no-index --no-cache-dir --quiet $PACKAGES
+export XDG_CACHE_HOME="$SLURM_TMPDIR/cache"
 
-dist.init_process_group("nccl" if torch.cuda.is_available() else "gloo")
-rank, world = dist.get_rank(), dist.get_world_size()
-local = int(os.environ.get("LOCAL_RANK", 0))
-device = torch.device("cuda", local) if torch.cuda.is_available() else torch.device("cpu")
-if device.type == "cuda":
-    torch.cuda.set_device(device)
+# no internet: fail fast instead of hanging on a download
+PIP_NO_INDEX=1
+UV_OFFLINE=1
+export PIP_NO_INDEX UV_OFFLINE
 
-model = torch.nn.Sequential(torch.nn.Linear(1024, 4096), torch.nn.ReLU(), torch.nn.Linear(4096, 10)).to(device)
-model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local] if device.type == "cuda" else None)
-opt = torch.optim.SGD(model.parameters(), lr=float(os.environ["LEARNING_RATE"]))
-steps, batch = int(os.environ["STEPS"]), int(os.environ["BATCH_SIZE"])
-
-start = time.time()
-for step in range(steps):
-    x = torch.randn(batch, 1024, device=device)
-    y = torch.randint(0, 10, (batch,), device=device)
-    loss = torch.nn.functional.cross_entropy(model(x), y)
-    opt.zero_grad()
-    loss.backward()
-    opt.step()
-    if rank == 0 and step % 50 == 0:
-        print(f"step {step} loss {loss.item():.3f}", flush=True)
-elapsed = time.time() - start
-
-if rank == 0:
-    os.makedirs("output", exist_ok=True)
-    with open("output/result.txt", "w") as fp:
-        fp.write(f"world_size={world}\ndevice={device.type}\nsteps={steps}\n")
-        fp.write(f"samples_per_s={steps * batch * world / elapsed:.1f}\n")
-    print(open("output/result.txt").read())
-dist.destroy_process_group()
-PY
-
-# --- launch: one torchrun per node, one process per GPU (one per node without GPU) ---
-# torchrun's rendezvous runs on the first node of the job. Port below the range of the
-# bujang SOCKS proxy (20000-39999)
-MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
+# --- training: mnist/main.py reads MNIST in ../data and saves mnist_cnn.pt in the current
+# folder. It runs in output/, with ./data a link to DATA_DIR (already there: nothing is downloaded) ---
+run_training() (   # a subshell: the cd stays in it
+    local args=(--epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --lr "$LEARNING_RATE" --save-model --no-accel)
+    if [ "$DRY_RUN" = 1 ]; then args+=(--dry-run); fi
+    ln -sfn "$DATA_DIR" "$JOB_DIR/data"
+    cd "$JOB_DIR/output"
+    python "$CODE_DIR/mnist/main.py" "${args[@]}" 2>&1 | tee train.log
+    grep "^Test set" train.log > metrics.txt
+)
 PYTHONUNBUFFERED=1
-export MASTER_ADDR PYTHONUNBUFFERED
-export MASTER_PORT=$((15000 + SLURM_JOB_ID % 5000))
-export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
-export -f setup_env
-
-echo "job $SLURM_JOB_ID: $SLURM_JOB_NUM_NODES node(s) $SLURM_JOB_NODELIST, rendezvous $MASTER_ADDR:$MASTER_PORT"
-srun --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --ntasks-per-node=1 bash -c '
-    set -e
-    setup_env
-    NPROC=$(nvidia-smi -L 2>/dev/null | wc -l)
-    [ "$NPROC" -gt 0 ] || NPROC=1
-    echo "$(hostname): $NPROC process(es), $(python -c "import torch; print(torch.__version__)")"
-    torchrun --nnodes="$SLURM_JOB_NUM_NODES" --nproc-per-node="$NPROC" \
-        --rdzv-id="$SLURM_JOB_ID" --rdzv-backend=c10d --rdzv-endpoint="$MASTER_ADDR:$MASTER_PORT" \
-        train.py
-'
+OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
+export PYTHONUNBUFFERED OMP_NUM_THREADS
+run_training
+cat output/metrics.txt
 
 # {END}

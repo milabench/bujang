@@ -13,6 +13,20 @@ server), a React UI (`ui/`, npm `@milabench/bujang`), and the same HTTP API (`/a
 FastAPI router or a Flask adapter. The only requirement: `ssh <cluster>` works without a
 prompt (keys, an agent, or a ControlMaster for MFA clusters).
 
+## Goal
+
+* Reduce friction between researcher and compute infrastrcture
+  * Encode infrastructure constraint into the job definition ((Install -> Prepare): Internet -> Run: Compute)
+* Simplify complex job scheduling
+  * Automated scheduled jobs
+  * Simple dependency graph
+  * Job bookkeeping & result downloads
+  * Centralization of the data
+* reduce the amount of tokens needed to do routine tasks
+  * No more custom ssh + bash scripts needed to submit & monitor jobs
+  * Fewer mistakes/turns to submit & monitor jobs
+    * Cluster limitation disclosed to agent before hand
+
 ## Install
 
 ```bash
@@ -98,6 +112,34 @@ bujang ssh test    [CLUSTER ...] [--json]           # connect to each cluster, r
   connection (`ssh -O check`), a connection without prompts (BatchMode; auth / MFA, host key, DNS,
   timeout and refused are told apart), the Slurm commands and the remote workdir. Exit code 0 when
   every host passes. On clusters with MFA, run `ssh <alias>` once in a terminal first.
+
+## Settings page
+
+The UI's Settings page (`/settings`) shows and edits what `bujang init`, `bujang ssh` and
+`bujang secret` manage, through the same code:
+
+* **Folders**: the job folder (`local_cache`, applies at the next start), the default remote workdir
+  (`workdir`, applies now), each cluster's `remote_folder` and where it comes from, the user file
+  and the config sources. Saving writes `~/.config/bujang/config.yaml` like `bujang init`. A badge says
+  when a `BUJANG_*` variable or the host's code sets the field, so the file has no effect.
+* **Database**: the URL with its password masked, the backend, the row counts of bujang's tables.
+  `database_url` is editable (restart needed) unless the host passes `database=` in code.
+* **SSH**: per plugin, whether its block is in the ssh config (version, remembered values,
+  placeholders, conflicting `Host` entries); install / update (Preview shows the diff, Apply backs
+  the file up and writes it), remove, and the connection test of `bujang ssh test` (read only,
+  BatchMode, a deadline). The ssh config file can be changed (default `~/.ssh/config`).
+* **Secrets**: the names (never the values), their source and whether an environment variable
+  shadows them; add / replace (password input) and delete.
+* **General**: version, plugins, default cluster, the MCP endpoint and the listening host.
+
+Editing is on for `bujang serve` / `bujang dev` (`create_app(settings_writable=True)`, the default)
+and **off for hosts** that embed bujang with `create_router` / `register_flask`: the page is
+read-only and `PUT /settings`, `POST /settings/ssh/install` and `POST /settings/ssh/remove` answer
+403. A host turns it on with `BujangConfig(settings_writable=True)` (or `BUJANG_SETTINGS_WRITABLE=1`
+with `from_env()`). Those routes also need an `application/json` body, so a cross-site form cannot
+call them. The secret routes (`/secrets/set`, `/secrets/delete/<name>`) keep their contract and do
+not look at the flag. A host that serves MCP somewhere else sets `BujangConfig(mcp_url=...)` (or the
+UI's `<BujangProvider mcpUrl=...>`) so the Agent Activity page shows where agents connect.
 
 ## Configuration
 
@@ -351,6 +393,9 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 cd ui && npm run build:app # bundle the UI into bujang/cli/serve/static for `bujang serve`
 ```
+
+With `bujang dev`, open the UI port (5173): in dev mode the API port (8000) redirects its UI paths
+there instead of serving the bundled build (`.vscode/settings.json` makes VS Code open 5173).
 
 ## Release
 

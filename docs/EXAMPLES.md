@@ -36,52 +36,83 @@ or a partition, or pick one of your profiles in the pipeline.
 
 Installed with `bujang[mila]`.
 
+Every cluster example trains the MNIST example of [pytorch/examples](https://github.com/pytorch/examples)
+(`mnist/main.py`, one GPU, or the CPU on Trillium). The scripts carry no Python code: they check out
+the repository at `REPO_REF` (pinned to commit `acc295dc7b90714f1bf47f06004fc19a7fe235c4`: the
+flags used, `--epochs --batch-size --lr --save-model --dry-run --no-accel`, may change on `main`) and
+run it with their arguments (`EPOCHS`, `BATCH_SIZE`, `LEARNING_RATE`, `DRY_RUN`). `mnist/main.py`
+reads MNIST in `../data`: the job runs it in `output/` with `./data` a link to `DATA_DIR`, so the
+model (`mnist_cnn.pt`), `train.log`, `metrics.txt` and `commit.txt` land in `output/` and come
+back to your machine with the job folder. The code (`CODE_DIR`) and the data (`DATA_DIR`) are on
+scratch, shared by the next jobs.
+
 ```
 scripts/
-  mila/          mila_gpu_example.sh
-  fir/           fir_gpu_example.sh
-  nibi/          nibi_gpu_example.sh
-  trillium/      trillium_cpu_example.sh                 (CPU sub-cluster, 2 nodes)
-  rorqual/       rorqual_gpu_example.sh
-                 rorqual_prepare_example.sh  rorqual_offline_run_example.sh  rorqual_collect_example.sh
-                 pipeline/rorqual_offline_example.json  pipeline/rorqual_proxy_example.json
+  mila/          mila_gpu_example.sh                                  (internet: clones, downloads itself)
+  fir/           fir_gpu_example.sh                                   (internet)
+  nibi/          nibi_gpu_example.sh                                  (internet)
+  rorqual/       rorqual_gpu_example.sh  rorqual_download_example.sh  (no internet)
+                 pipeline/rorqual_gpu_example.json  pipeline/rorqual_proxy_example.json
   tamia/         (same set, tamia_*)
-  trillium-gpu/  (same set, trillium-gpu_*; the offline pipeline runs steps 1 and 3 on the data mover tri-dm1)
-  lynx/          (same set, lynx_*)
+  trillium-gpu/  (same set, trillium-gpu_*; the download runs on the data mover tri-dm1)
+  lynx/          (same set, lynx_*; the download step also makes the virtualenv)
+  trillium/      trillium_cpu_example.sh  trillium_download_example.sh  (CPU sub-cluster, no internet)
+                 pipeline/trillium_cpu_example.json
 ```
 
-### `<cluster>_gpu_example.sh`
+| Cluster | Compute nodes | Environment | Job example | Download step first |
+|---|---|---|---|---|
+| mila | internet | uv, from PyPI | `mila_gpu_example.sh` | no: the job clones the code, `mnist/main.py` downloads MNIST |
+| fir, nibi | internet | Alliance wheelhouse (`pip --no-index`) | `<cluster>_gpu_example.sh` | no (same) |
+| rorqual, tamia | no internet | Alliance wheelhouse (CVMFS, offline) | `<cluster>_gpu_example.sh` | yes, on the login node (`<cluster>/login/login`) |
+| trillium-gpu | no internet | Alliance wheelhouse | `trillium-gpu_gpu_example.sh` | yes, on the data mover (`trillium-gpu/datamover/datamover`, host `tri-dm1`) |
+| trillium (CPU) | no internet | Alliance wheelhouse | `trillium_cpu_example.sh` (`--no-accel`) | yes, on the data mover (`trillium/datamover/datamover`) |
+| lynx | no internet | virtualenv made by the download step (uv, python on scratch) | `lynx_gpu_example.sh` | yes, on the login node (`lynx/login/login`) |
 
-A PyTorch DistributedDataParallel job on one or several nodes (one `torchrun` per node, the
-rendezvous on the first one), with the cluster's own conventions in its `#SBATCH` lines and
-header: partitions and GPU requests, the environment (uv from PyPI on Mila, the Alliance
-wheelhouse with `pip --no-index` on the Alliance clusters, a virtualenv prepared on the login node
-on Lynx), scratch and `$SLURM_TMPDIR`. `--account` is per user: uncomment it.
+### `<cluster>_gpu_example.sh` (`trillium_cpu_example.sh`)
+
+One job, with the cluster's own conventions in its `#SBATCH` lines and header: partitions and GPU
+requests, the environment, scratch and `$SLURM_TMPDIR`. `--account` is per user: uncomment it.
+
+* With internet (mila, fir, nibi): the job fetches `REPO_URL` at `REPO_REF` into `CODE_DIR` (on
+  scratch; empty: `code/` in the job folder), sets up the environment (`PACKAGES="torch torchvision"`)
+  and `mnist/main.py` downloads MNIST into `DATA_DIR` the first time.
+* Without internet (rorqual, tamia, trillium-gpu, trillium, lynx): the job runs offline from what the
+  download step put on scratch. It stops early, with "run the `<cluster>_gpu_example` pipeline, or
+  its download step, first", when `CODE_DIR` has no checkout at `REPO_REF` or `DATA_DIR` has no
+  MNIST (or, on Lynx, `VENV` has no virtualenv). Submit the pipeline once; afterwards the job
+  script alone runs as long as the scratch files are there (scratch is purged after a while).
+
+### `<cluster>_download_example.sh`: the download step
+
+Runs where there is internet and needs no Python: a shallow `git fetch` of `REPO_REF` into
+`CODE_DIR` (recorded in `.git/bujang_ref`, which the job checks), and `curl` of the four MNIST
+files from the mirror torchvision downloads from
+(`https://ossci-datasets.s3.amazonaws.com/mnist/<file>.gz`, `torchvision.datasets.MNIST.mirrors`),
+uncompressed to `DATA_DIR/MNIST/raw/<file>` (`train-images-idx3-ubyte`, `train-labels-idx1-ubyte`,
+`t10k-images-idx3-ubyte`, `t10k-labels-idx1-ubyte`): `datasets.MNIST(DATA_DIR, download=True)`
+finds them there and downloads nothing. On Lynx it also makes the virtualenv `VENV` (uv, python
+downloaded on scratch). Running it again keeps what is there.
 
 ### Pipelines for compute nodes without internet
 
-Rorqual, tamIA, Trillium GPU and Lynx compute nodes have no internet. Both pipelines have the same three
-steps and the same scripts:
+Two steps, the same scripts in both pipelines:
 
-1. `<cluster>_prepare_example.sh`: clone the code (`REPO_URL`, `REPO_REF`), download the data and
-   install the environment (`PACKAGES`), on scratch. The environment is cached in
-   `$WORK_ROOT/envs/<key>` (from `PACKAGES`) and reused by the next runs.
-2. `<cluster>_offline_run_example.sh`: the GPU job. It runs offline from what step 1 prepared
-   (`HF_HUB_OFFLINE`, `PIP_NO_INDEX`, ...).
-3. `<cluster>_collect_example.sh`: copies the results into its job folder, so they come back to
-   your machine (`KEEP_WORK=0` also removes the work folder).
+1. `<cluster>_download_example.sh`: the code and MNIST (and the Lynx virtualenv) on scratch.
+2. `<cluster>_gpu_example.sh` (`trillium_cpu_example.sh`): the job, offline (`"proxy": false`).
 
-The `env` of each step sets arguments of its script (`REPO_URL`, `REPO_REF`, `PACKAGES`, `EPOCHS`,
-`KEEP_WORK`); `WORK_ROOT` is an argument of all three scripts and has to be the same in each.
+`REPO_REF`, `CODE_DIR` and `DATA_DIR` (and `VENV` on Lynx) are arguments of both scripts, and the
+`env` of both steps sets them to the same values: change them in both. `EPOCHS` (and the other
+training settings) are arguments of step 2.
 
 They differ in where step 1 gets internet:
 
-| Pipeline | Step 1 and 3 | How |
+| Pipeline | Step 1 | How |
 |---|---|---|
-| `<cluster>_offline_example` | ssh step on the login node (`<cluster>/login/login`) or the Trillium data mover (`trillium-gpu/datamover/datamover`, host `tri-dm1`) | outside of Slurm, then the GPU job is submitted `--hold` and released when step 1 succeeds |
-| `<cluster>_proxy_example` | small Slurm jobs | step 1 has `"proxy": true`: an ssh SOCKS tunnel from the compute node to the login node. git, curl and uv use it, pip needs PySocks |
+| `<cluster>_gpu_example` (`trillium_cpu_example`) | ssh step on the login node (`<cluster>/login/login`) or the Trillium data mover (`<cluster>/datamover/datamover`, host `tri-dm1`) | outside of Slurm, then the job is submitted `--hold` and released when step 1 succeeds |
+| `<cluster>_proxy_example` (rorqual, tamia, trillium-gpu, lynx) | a small Slurm job | step 1 has `"proxy": true`: an ssh SOCKS tunnel from the compute node to the login node. git, curl and uv use it |
 
-A step's `"proxy"` (true / false) overrides the cluster's `proxy` setting for that job. The GPU
+A step's `"proxy"` (true / false) overrides the cluster's `proxy` setting for that job. The job
 steps set `"proxy": false`: they need no internet.
 
 ## Pipeline JSON

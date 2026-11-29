@@ -83,6 +83,8 @@ WAIT_MAX = int(os.environ.get("BUJANG_MCP_WAIT_MAX", "240"))
 MCP_HOST = os.environ.get("BUJANG_MCP_HOST", "127.0.0.1")
 MCP_PORT = int(os.environ.get("BUJANG_MCP_PORT", "5002"))
 MCP_NAME = os.environ.get("BUJANG_MCP_NAME", "bujang")
+# where the endpoint is served once mount() / serve_in_background() ran (the settings page shows it)
+SERVED_URL: str | None = None
 
 
 def configure(
@@ -761,7 +763,7 @@ def mount(app, *, path: str = "/mcp", host: str = "127.0.0.1", url: str | None =
 
     The tool calls go through one module-level client: one mounted app per process.
     """
-    global _app, _client
+    global _app, _client, SERVED_URL
     from starlette.testclient import TestClient
 
     server = get_server()
@@ -774,6 +776,7 @@ def mount(app, *, path: str = "/mcp", host: str = "127.0.0.1", url: str | None =
     _client = TestClient(app, raise_server_exceptions=False)
     if url is not None:
         configure(url=url)
+        SERVED_URL = url.rstrip("/") + path
     return server.session_manager
 
 
@@ -782,7 +785,7 @@ def serve_in_background(app, host=None, port=None):
 
     `app`: a Flask app (its test client is used) or an ASGI app (starlette TestClient, needs httpx)
     """
-    global _app, _client
+    global _app, _client, SERVED_URL
     host = host or MCP_HOST
     port = MCP_PORT if port is None else port
     if not port:
@@ -812,6 +815,7 @@ def serve_in_background(app, host=None, port=None):
 
     thread = threading.Thread(target=run, name="mcp-server", daemon=True)
     thread.start()
+    SERVED_URL = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/mcp"
     print(f"[mcp] bujang MCP server on http://{host}:{port}/mcp")
     return thread
 

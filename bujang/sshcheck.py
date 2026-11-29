@@ -16,7 +16,7 @@ import shlex
 import subprocess
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 
 SLURM_TOOLS = ("sbatch", "squeue", "sacct")
@@ -182,12 +182,36 @@ def check(target: Target, timeout: float = 15, run: Runner = _run, ssh_config: s
 
 
 def check_all(
-    targets: list[Target], timeout: float = 15, run: Runner = _run, ssh_config: str | None = None
+    targets: list[Target],
+    timeout: float = 15,
+    run: Runner = _run,
+    ssh_config: str | None = None,
+    deadline: float | None = None,
 ) -> list[Result]:
+    """check() every target in parallel threads.
+
+    `deadline`: seconds to wait for all of them (None: until each one is done, every command
+    has its own timeout); a host without a result by then is reported as a timeout.
+    """
     if not targets:
         return []
-    with ThreadPoolExecutor(max_workers=min(16, len(targets))) as pool:
-        return list(pool.map(lambda t: check(t, timeout, run, ssh_config), targets))
+    pool = ThreadPoolExecutor(max_workers=min(16, len(targets)))
+    futures = [pool.submit(check, t, timeout, run, ssh_config) for t in targets]
+    done, _ = wait(futures, timeout=deadline)
+    results = []
+    for target, future in zip(targets, futures, strict=True):
+        if future not in done:
+            results.append(
+                Result(host=target.host, cluster=target.cluster, ssh="timeout", message=f"no result in {deadline:g}s")
+            )
+            continue
+        try:
+            results.append(future.result())
+        except Exception as exc:  # a bug, not a failure of the host: still one row
+            results.append(Result(host=target.host, cluster=target.cluster, ssh="error", message=str(exc)))
+    # the commands left have their own timeout: do not wait for them
+    pool.shutdown(wait=False, cancel_futures=True)
+    return results
 
 
 def table(results: list[Result]) -> str:

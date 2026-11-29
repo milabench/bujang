@@ -105,6 +105,13 @@ class BujangConfig:
     # /job/save/<jr>/<message>: `git push <save_push>` after committing the job folder
     save_push: str = "origin main"
 
+    # The settings page may write: PUT /settings (user file), /settings/ssh/install and /remove.
+    # Off for hosts embedding bujang (the routes answer 403), on in `bujang serve` / `bujang dev`
+    settings_writable: bool = False
+    # URL of the MCP endpoint shown in the UI when this app does not mount it itself (e.g. the
+    # host runs it on its own port), None: unknown (`mcp_server.serve_in_background` reports it)
+    mcp_url: str | None = None
+
     # Anything else a host wants to keep with the config
     extra: dict = field(default_factory=dict)
 

@@ -1,3 +1,6 @@
+import type { IconType } from 'react-icons';
+import { LuBot, LuCalendarClock, LuList, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
+
 /** Names of the bujang views. */
 export type BujangView =
     | 'jobs'
@@ -6,7 +9,8 @@ export type BujangView =
     | 'jobLogs'
     | 'pipelines'
     | 'scheduled'
-    | 'agent';
+    | 'agent'
+    | 'settings';
 
 /** URL builders the views use to link to each other. */
 export interface BujangPaths {
@@ -18,6 +22,8 @@ export interface BujangPaths {
     scheduled: () => string;
     /** Agent activity, optionally filtered on one session. */
     agent: (session?: string) => string;
+    /** Settings: folders, database, SSH, secrets (read-only unless the server allows edits). */
+    settings: () => string;
 }
 
 /** Default URL layout (react-router patterns), relative to the host's basePath. */
@@ -29,6 +35,7 @@ export const defaultRoutePatterns: Record<BujangView, string> = {
     pipelines: '/pipelines',
     scheduled: '/scheduled',
     agent: '/agent',
+    settings: '/settings',
 };
 
 /** Normalise "", "/", "/x/" to "", "", "/x". */
@@ -50,6 +57,7 @@ export function createBujangPaths(basePath: string = ''): BujangPaths {
         pipelines: () => `${b}/pipelines`,
         scheduled: () => `${b}/scheduled`,
         agent: (session) => (session ? `${b}/agent?session=${encodeURIComponent(session)}` : `${b}/agent`),
+        settings: () => `${b}/settings`,
     };
 }
 
@@ -57,15 +65,18 @@ export interface BujangNavItem {
     view: BujangView;
     label: string;
     path: string;
+    /** Icon of the entry (a react-icons component); optional, hosts can ignore it. */
+    icon?: IconType;
 }
 
 /** Sidebar entries for the top-level bujang views. */
 export function bujangNavItems(paths: BujangPaths = createBujangPaths()): BujangNavItem[] {
     return [
-        { view: 'jobs', label: 'Jobs', path: paths.jobs() },
-        { view: 'submitJob', label: 'Submit Job', path: paths.submitJob() },
-        { view: 'scheduled', label: 'Scheduled Jobs', path: paths.scheduled() },
-        { view: 'pipelines', label: 'Pipelines', path: paths.pipelines() },
-        { view: 'agent', label: 'Agent Activity', path: paths.agent() },
+        { view: 'jobs', label: 'Jobs', path: paths.jobs(), icon: LuList },
+        { view: 'submitJob', label: 'Submit Job', path: paths.submitJob(), icon: LuSend },
+        { view: 'scheduled', label: 'Scheduled Jobs', path: paths.scheduled(), icon: LuCalendarClock },
+        { view: 'pipelines', label: 'Pipelines', path: paths.pipelines(), icon: LuWorkflow },
+        { view: 'agent', label: 'Agent Activity', path: paths.agent(), icon: LuBot },
+        { view: 'settings', label: 'Settings', path: paths.settings(), icon: LuSettings },
     ];
 }

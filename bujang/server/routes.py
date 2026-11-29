@@ -85,6 +85,15 @@ ROUTES: list[Route] = [
     Route("GET", "/secrets/test/{name}", "secrets_test"),
     Route("POST", "/secrets/set", "secrets_set", body=True),
     Route("DELETE", "/secrets/delete/{name}", "secrets_delete"),
+    # Settings (writes answer 403 unless BujangConfig(settings_writable=True))
+    Route("GET", "/settings", "settings_get"),
+    Route("PUT", "/settings", "settings_update", body=True, request=True),
+    Route("GET", "/settings/secrets", "settings_secrets"),
+    Route("GET", "/settings/ssh", "settings_ssh", query=("file",)),
+    Route("POST", "/settings/ssh/plan", "settings_ssh_plan", body=True),
+    Route("POST", "/settings/ssh/install", "settings_ssh_install", body=True, request=True),
+    Route("POST", "/settings/ssh/remove", "settings_ssh_remove", body=True, request=True),
+    Route("POST", "/settings/ssh/test", "settings_ssh_test", body=True),
     # Pipelines
     Route("GET", "/pipeline/template/list", "pipeline_list"),
     Route("POST", "/pipeline/template/save", "pipeline_save", body=True),

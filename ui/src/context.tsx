@@ -35,6 +35,11 @@ export interface BujangProviderProps {
      * (e.g. to push job results to a database).
      */
     pushJobData?: (jrJobId: string) => Promise<PushJobDataResult>;
+    /**
+     * URL of the MCP endpoint shown on the Agent Activity page (e.g. when the host serves it on
+     * its own port). Default: what the server reports, else `<origin>/mcp` when it mounts it.
+     */
+    mcpUrl?: string;
     children?: React.ReactNode;
 }
 
@@ -45,6 +50,7 @@ export interface BujangContextValue {
     titleSuffix: string;
     colorMode?: 'light' | 'dark';
     pushJobData?: (jrJobId: string) => Promise<PushJobDataResult>;
+    mcpUrl?: string;
 }
 
 const defaultContext: BujangContextValue = {
@@ -65,6 +71,7 @@ export function BujangProvider({
     titleSuffix = 'bujang',
     colorMode,
     pushJobData,
+    mcpUrl,
     children,
 }: BujangProviderProps): React.ReactElement {
     // Configure synchronously so the children's first queries use it.
@@ -87,7 +94,8 @@ export function BujangProvider({
         titleSuffix,
         colorMode,
         pushJobData,
-    }), [apiBase, basePath, paths, usePageTitle, titleSuffix, colorMode, pushJobData]);
+        mcpUrl,
+    }), [apiBase, basePath, paths, usePageTitle, titleSuffix, colorMode, pushJobData, mcpUrl]);
 
     return (
         <BujangContext.Provider value={value}>

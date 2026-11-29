@@ -38,7 +38,8 @@ from .paths import safe_path
 from .pipeline import JobNode, Pipeline, Scheduler
 from .routes import ROUTES, Reply, RequestInfo, Route
 from .scheduled import ScheduledJobs
-from .secrets import SecretStore, create_default_store, mask_value, resolve_secrets
+from .secrets import SECRET_NAME, SecretStore, create_default_store, mask_value, resolve_secrets
+from .settings import SettingsService
 from .slurm import ClusterContext
 from .sources import ConfigSource, MergedConfig, collect_sources, resolve_clusters
 from .templates import Templates
@@ -136,6 +137,15 @@ class Bujang:
         #   run id -> {"status": submitting | submitted | failed, "error", "name", "started"}
         self._pipeline_submissions: dict = {}
         self._pipeline_status_cache: dict = {}
+
+        # Settings page: the write routes answer 403 unless writable (`bujang serve` turns it on).
+        # server_info: what the app serving the routes knows (create_app fills it): standalone,
+        # host, url, mcp {mounted, path, url, disabled}
+        self.settings_writable: bool = bool(config.settings_writable)
+        self.server_info: dict = {}
+        self.settings = SettingsService(self)
+        # runs the ssh commands of /settings/ssh/test (sshcheck.Runner)
+        self.ssh_check_runner = None
 
     #
     # Setup
@@ -1981,6 +1991,11 @@ class Bujang:
 
         if not key:
             return {"error": "key is required"}, 400
+        # one KEY=VALUE line of the .secrets file: no newline injection
+        if not SECRET_NAME.match(key):
+            return {"error": "key: letters, digits and _ only ({{ secrets.NAME }})"}, 400
+        if not isinstance(value, str) or "\n" in value or "\r" in value:
+            return {"error": "value: a single line"}, 400
 
         fp = self.secret_store.file_provider()
         if fp is None:
@@ -2001,6 +2016,41 @@ class Bujang:
 
         self.secret_store.clear_cache()
         return {"success": True, "message": f'Secret "{name}" deleted'}
+
+    #
+    # Routes: settings (bujang.server.settings)
+    #
+    def settings_get(self):
+        """Folders, database, plugins, MCP and whether the page may write (never a secret or password)"""
+        return self.settings.info()
+
+    def settings_update(self, body=None, request: RequestInfo | None = None):
+        """Write local_cache / workdir / database_url to the user file (403 when read-only)"""
+        return self.settings.update(body, request)
+
+    def settings_secrets(self):
+        """Secret names, their source and whether an environment variable shadows them (no values)"""
+        return self.settings.secrets()
+
+    def settings_ssh(self, file=None):
+        """The plugin blocks of the ssh config `file` (~/.ssh/config): installed, values, conflicts"""
+        return self.settings.ssh(file)
+
+    def settings_ssh_plan(self, body=None):
+        """The diff of an ssh config install / remove, nothing written"""
+        return self.settings.ssh_plan(body)
+
+    def settings_ssh_install(self, body=None, request: RequestInfo | None = None):
+        """Install / update the plugin blocks in the ssh config, after a backup (403 when read-only)"""
+        return self.settings.ssh_install(body, request)
+
+    def settings_ssh_remove(self, body=None, request: RequestInfo | None = None):
+        """Remove the plugin blocks from the ssh config, after a backup (403 when read-only)"""
+        return self.settings.ssh_remove(body, request)
+
+    def settings_ssh_test(self, body=None):
+        """`bujang ssh test`: connect to the clusters, read only, never prompts, with a deadline"""
+        return self.settings.ssh_test(body, self.ssh_check_runner)
 
     #
     # Routes: pipelines

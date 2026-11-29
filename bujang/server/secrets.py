@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 SECRET_PATTERN = re.compile(r"\{\{\s*secrets\.(\w+)\s*\}\}")
+# a name usable as {{ secrets.NAME }}
+SECRET_NAME = re.compile(r"^\w+$")
 
 
 @runtime_checkable

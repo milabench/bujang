@@ -37,9 +37,13 @@ connection (ControlMaster) until `ControlPersist` expires.
 
 ## Examples
 
-`bujang_mila/config/scripts/<cluster>/` has a GPU job per cluster (`<cluster>_gpu_example.sh`, a
-CPU one on `trillium`), and for the clusters whose compute nodes have no internet (rorqual, tamia,
-trillium-gpu, lynx) two pipelines that prepare where there is internet and run offline: see
-[docs/EXAMPLES.md](../../docs/EXAMPLES.md). Rorqual and tamIA got a `login` node type (ssh
-executor on the login node) for those steps. The examples use `# {START}` / `# {END}` for bujang's
+`bujang_mila/config/scripts/<cluster>/` has a job per cluster (`<cluster>_gpu_example.sh`, a CPU
+one on `trillium`) that trains the MNIST example of pytorch/examples (`mnist/main.py`, checked out at
+a pinned commit; the scripts carry no Python code). On mila, fir and nibi the job clones the code and
+downloads MNIST itself. The clusters whose compute nodes have no internet (rorqual, tamia,
+trillium-gpu, trillium, lynx) have a `<cluster>_download_example.sh` step and a
+`pipeline/<cluster>_gpu_example.json` (`trillium_cpu_example.json`) that runs it first on the login
+node or the data mover, plus a `<cluster>_proxy_example.json` that runs it as a Slurm job through
+the SOCKS proxy (not on trillium): see [docs/EXAMPLES.md](../../docs/EXAMPLES.md). Rorqual, tamIA and
+Lynx have a `login` node type (ssh executor on the login node) for those steps. The examples use `# {START}` / `# {END}` for bujang's
 bookkeeping (see [Script placeholders](../../README.md#script-placeholders)).

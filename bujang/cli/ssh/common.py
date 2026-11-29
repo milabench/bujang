@@ -6,6 +6,7 @@ import functools
 import sys
 
 from ... import sshconfig as sc
+from ...server import sshsetup
 
 
 def reports_errors(execute):
@@ -24,19 +25,7 @@ def reports_errors(execute):
 
 def plugins(names: list[str] | None):
     """Installed plugins shipping an ssh config (all of them, or `names`)"""
-    from ...server.sources import discover_plugins
-
-    found = discover_plugins(names or None)
-    if names:
-        missing = set(names) - {p.name for p in found}
-        if missing:
-            raise sc.SshConfigError(f"plugin(s) not installed: {', '.join(sorted(missing))}")
-    with_ssh = [p for p in found if p.ssh_config]
-    if names:
-        without = [p.name for p in found if not p.ssh_config]
-        if without:
-            raise sc.SshConfigError(f"plugin(s) without an ssh config: {', '.join(without)}")
-    return with_ssh
+    return sshsetup.ssh_plugins(names)
 
 
 def values(items: list[str]) -> dict[str, str]:
@@ -50,9 +39,7 @@ def values(items: list[str]) -> dict[str, str]:
     return result
 
 
-def read_text(path: str) -> str:
-    with open(path, encoding="utf-8") as fp:
-        return fp.read()
+read_text = sshsetup.read_text
 
 
 def ask(name: str, plugin: str, text: str, given: dict, old: str, interactive: bool) -> dict:

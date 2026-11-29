@@ -4,6 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>bujang</title>
+    <script>
+      // colour mode before the first paint (no light flash): the saved choice, else the system one
+      (function () {
+        var saved = null;
+        try { saved = localStorage.getItem('bujang-color-mode'); } catch (e) {}
+        var mode = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.classList.add(mode);
+        document.documentElement.style.colorScheme = mode;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

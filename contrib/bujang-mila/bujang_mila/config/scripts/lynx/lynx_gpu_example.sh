@@ -7,111 +7,97 @@
 #SBATCH --mem=240G
 #SBATCH --time=1:00:00
 #
-# Lynx - a PyTorch GPU job: DistributedDataParallel on one or several nodes.
+# Lynx - MNIST on one GPU, offline (mnist/main.py of pytorch/examples).
 #
 # Shows:
 #   - the #SBATCH defaults for this cluster. The profile picked in the UI is passed to sbatch on
 #     the command line and wins over these lines.
 #   - no default partition: B200 nodes (8 GPUs) gpubase_bynode_b0, RTX PRO 6000 gpubase_main_rtx
 #     (--gpus-per-task=rtx:1). 1 B200 = 14 cores / 240G (profile lynx/b200/1x1xB200).
-#   - compute nodes have NO internet: python and the packages are installed beforehand on the
-#     login node, on scratch ($HOME/myscratch), see setup_env below.
-#   - results: ./ is the bujang job folder, output/ comes back to your machine with it.
+#   - compute nodes have NO internet: the code (pytorch/examples at REPO_REF, in CODE_DIR) and
+#     MNIST (in DATA_DIR) are downloaded beforehand on scratch, on the login node lynx1, by
+#     lynx_download_example.sh: step 1 of the lynx_gpu_example pipeline. The job
+#     stops with an error if they are missing: submit the pipeline, or run its download step
+#     once, then this script.
+#   - no module system for python on the compute nodes: the download step also makes the
+#     virtualenv (VENV, with uv), on scratch ($HOME/myscratch).
+#   - results: ./ is the bujang job folder, output/ (mnist_cnn.pt, train.log, metrics.txt) comes
+#     back to your machine with it.
 #
-# Change: the resources, the arguments (VENV, training settings), train.py.
+# Change: the resources, the arguments (VENV, code and data folders: the same as the download
+# step, training settings), run_training (your command).
 
 # ---- Arguments
-# virtualenv prepared on the login node: relative to $HOME, or absolute
+# virtualenv made by the download step (torch, torchvision): relative to $HOME, or absolute
 export VENV=myscratch/venvs/torch
-# training steps (train.py)
-export STEPS=200
-# batch size per process (train.py)
-export BATCH_SIZE=256
-# learning rate of the SGD optimizer (train.py)
-export LEARNING_RATE=0.01
+# checkout of pytorch/examples made by the download step: relative to $HOME, or absolute
+export CODE_DIR=myscratch/bujang-examples/pytorch-examples
+# MNIST (<DATA_DIR>/MNIST/raw) downloaded by the download step: relative to $HOME, or absolute
+export DATA_DIR=myscratch/bujang-examples/data
+# branch, tag or commit the download step checked out (the job checks it)
+export REPO_REF=acc295dc7b90714f1bf47f06004fc19a7fe235c4
+# training epochs (--epochs)
+export EPOCHS=1
+# batch size (--batch-size)
+export BATCH_SIZE=64
+# learning rate of the Adadelta optimizer (--lr)
+export LEARNING_RATE=1.0
+# 1: one batch per epoch (--dry-run), to check the setup quickly
+export DRY_RUN=0
 
 # {START}
 set -euo pipefail
 
 # ---- Script
-# --- environment: the compute nodes have NO internet and no module system for python: use a
-# virtualenv prepared once on the login node, on scratch (shared with the compute nodes).
-# On lynx1 (or with lynx_offline_example.json, which does it for you):
-#   export UV_PYTHON_INSTALL_DIR=$HOME/myscratch/uv/python
-#   uv venv --python 3.12 --python-preference only-managed $HOME/myscratch/venvs/torch
-#   uv pip install --python $HOME/myscratch/venvs/torch/bin/python torch
-[[ $VENV = /* ]] || VENV=$HOME/$VENV
-if [ ! -x "$VENV/bin/python" ]; then
-    echo "error: no virtualenv at $VENV, create it on the login node first (see above)" >&2
+JOB_DIR=$PWD
+[[ $CODE_DIR = /* ]] || CODE_DIR=$HOME/$CODE_DIR
+[[ $DATA_DIR = /* ]] || DATA_DIR=$HOME/$DATA_DIR
+mkdir -p output
+
+# --- the code and the data, on scratch: the compute nodes have no internet, the download step
+# (lynx_download_example.sh, step 1 of the lynx_gpu_example pipeline) put them there ---
+missing() {
+    echo "error: $1" >&2
+    echo "run the lynx_gpu_example pipeline, or its download step (lynx_download_example.sh), first" >&2
     exit 1
-fi
-setup_env() {
-    source "$VENV/bin/activate"
-    export XDG_CACHE_HOME="${SLURM_TMPDIR:-/tmp}/cache"
-    HF_HUB_OFFLINE=1 PIP_NO_INDEX=1 UV_OFFLINE=1
-    export HF_HUB_OFFLINE PIP_NO_INDEX UV_OFFLINE
 }
-export VENV
+[ -f "$CODE_DIR/mnist/main.py" ] || missing "no pytorch/examples checkout in $CODE_DIR (CODE_DIR)"
+[ "$(cat "$CODE_DIR/.git/bujang_ref" 2>/dev/null)" = "$REPO_REF" ] ||
+    missing "$CODE_DIR is not checked out at REPO_REF=$REPO_REF"
+for f in train-images-idx3-ubyte train-labels-idx1-ubyte t10k-images-idx3-ubyte t10k-labels-idx1-ubyte; do
+    [ -s "$DATA_DIR/MNIST/raw/$f" ] || missing "no MNIST in DATA_DIR: $DATA_DIR/MNIST/raw/$f is missing"
+done
+[[ $VENV = /* ]] || VENV=$HOME/$VENV
+[ -x "$VENV/bin/python" ] || missing "no virtualenv at $VENV (VENV)"
+git -C "$CODE_DIR" log -1 --format="%H %s" | tee output/commit.txt
 
-# --- the training code: a tiny DDP model on random data, replace it with yours ---
-cat > train.py <<'PY'
-import os, time
-import torch
-import torch.distributed as dist
+# --- environment: the compute nodes have no module system for python: the virtualenv made by the
+# download step, on scratch (python itself was downloaded by uv next to it) ---
+set +u
+source "$VENV/bin/activate"
+set -u
+export XDG_CACHE_HOME="${SLURM_TMPDIR:-/tmp}/cache"
 
-dist.init_process_group("nccl" if torch.cuda.is_available() else "gloo")
-rank, world = dist.get_rank(), dist.get_world_size()
-local = int(os.environ.get("LOCAL_RANK", 0))
-device = torch.device("cuda", local) if torch.cuda.is_available() else torch.device("cpu")
-if device.type == "cuda":
-    torch.cuda.set_device(device)
+# no internet: fail fast instead of hanging on a download
+PIP_NO_INDEX=1
+UV_OFFLINE=1
+export PIP_NO_INDEX UV_OFFLINE
+nvidia-smi -L || true
 
-model = torch.nn.Sequential(torch.nn.Linear(1024, 4096), torch.nn.ReLU(), torch.nn.Linear(4096, 10)).to(device)
-model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local] if device.type == "cuda" else None)
-opt = torch.optim.SGD(model.parameters(), lr=float(os.environ["LEARNING_RATE"]))
-steps, batch = int(os.environ["STEPS"]), int(os.environ["BATCH_SIZE"])
-
-start = time.time()
-for step in range(steps):
-    x = torch.randn(batch, 1024, device=device)
-    y = torch.randint(0, 10, (batch,), device=device)
-    loss = torch.nn.functional.cross_entropy(model(x), y)
-    opt.zero_grad()
-    loss.backward()
-    opt.step()
-    if rank == 0 and step % 50 == 0:
-        print(f"step {step} loss {loss.item():.3f}", flush=True)
-elapsed = time.time() - start
-
-if rank == 0:
-    os.makedirs("output", exist_ok=True)
-    with open("output/result.txt", "w") as fp:
-        fp.write(f"world_size={world}\ndevice={device.type}\nsteps={steps}\n")
-        fp.write(f"samples_per_s={steps * batch * world / elapsed:.1f}\n")
-    print(open("output/result.txt").read())
-dist.destroy_process_group()
-PY
-
-# --- launch: one torchrun per node, one process per GPU (one per node without GPU) ---
-# torchrun's rendezvous runs on the first node of the job. Port below the range of the
-# bujang SOCKS proxy (20000-39999)
-MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
+# --- training: mnist/main.py reads MNIST in ../data and saves mnist_cnn.pt in the current
+# folder. It runs in output/, with ./data a link to DATA_DIR (already there: nothing is downloaded) ---
+run_training() (   # a subshell: the cd stays in it
+    local args=(--epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --lr "$LEARNING_RATE" --save-model)
+    if [ "$DRY_RUN" = 1 ]; then args+=(--dry-run); fi
+    ln -sfn "$DATA_DIR" "$JOB_DIR/data"
+    cd "$JOB_DIR/output"
+    python "$CODE_DIR/mnist/main.py" "${args[@]}" 2>&1 | tee train.log
+    grep "^Test set" train.log > metrics.txt
+)
 PYTHONUNBUFFERED=1
-export MASTER_ADDR PYTHONUNBUFFERED
-export MASTER_PORT=$((15000 + SLURM_JOB_ID % 5000))
-export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
-export -f setup_env
-
-echo "job $SLURM_JOB_ID: $SLURM_JOB_NUM_NODES node(s) $SLURM_JOB_NODELIST, rendezvous $MASTER_ADDR:$MASTER_PORT"
-srun --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --ntasks-per-node=1 bash -c '
-    set -e
-    setup_env
-    NPROC=$(nvidia-smi -L 2>/dev/null | wc -l)
-    [ "$NPROC" -gt 0 ] || NPROC=1
-    echo "$(hostname): $NPROC process(es), $(python -c "import torch; print(torch.__version__)")"
-    torchrun --nnodes="$SLURM_JOB_NUM_NODES" --nproc-per-node="$NPROC" \
-        --rdzv-id="$SLURM_JOB_ID" --rdzv-backend=c10d --rdzv-endpoint="$MASTER_ADDR:$MASTER_PORT" \
-        train.py
-'
+OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
+export PYTHONUNBUFFERED OMP_NUM_THREADS
+run_training
+cat output/metrics.txt
 
 # {END}

@@ -12,6 +12,7 @@ from argklass.command import Command, newparser
 
 from ... import sshcheck
 from ... import sshconfig as sc
+from ...server import sshsetup
 from . import common
 
 
@@ -29,31 +30,7 @@ def targets(names: list[str], plugins: list[str], config_paths: list[str]) -> li
         config.apply_settings(source.settings)
     merged = MergedConfig.merge(sources, found)
     clusters = clusters_from_dict(merged.clusters, None, config.workdir)
-
-    selected = []
-    seen = set()
-    for name, ctx in clusters.items():
-        if plugins and not any(
-            s["kind"] == "plugin" and s["name"] in plugins for s in merged.cluster_sources.get(name, [])
-        ):
-            continue
-        hosts = [(ctx.ssh, True)]
-        for node in (ctx.config or {}).get("nodes", []):
-            for chunk in node.get("chunks", []):
-                if chunk.get("executor") == "ssh":
-                    hosts += [(h, False) for h in chunk.get("hosts", [])]
-        for host, needs_slurm in hosts:
-            if names and name not in names and host not in names:
-                continue
-            if host in seen:
-                continue
-            seen.add(host)
-            selected.append(sshcheck.Target(host, name, ctx.remote_folder, needs_slurm))
-
-    unknown = set(names) - {t.cluster for t in selected} - {t.host for t in selected}
-    if unknown:
-        raise sc.SshConfigError(f"unknown cluster or host: {', '.join(sorted(unknown))}")
-    return selected
+    return sshsetup.ssh_targets(clusters, merged.cluster_sources, names, plugins)
 
 
 class Test(Command):

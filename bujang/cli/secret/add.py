@@ -13,16 +13,15 @@ from __future__ import annotations
 
 import getpass
 import os
-import re
 import sys
 from dataclasses import dataclass
 
 from argklass.command import Command
 
-from ...server.secrets import create_default_store
+from ...server.secrets import SECRET_NAME, create_default_store
 from ..settings import resolve_config
 
-NAME = re.compile(r"^\w+$")
+NAME = SECRET_NAME
 
 
 def _read_value(from_stdin: bool, interactive: bool, name: str) -> str:

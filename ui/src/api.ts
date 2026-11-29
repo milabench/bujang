@@ -27,6 +27,13 @@ import type {
     ScheduledJobTemplateDiff,
     AgentEvent,
     AgentSession,
+    SettingsInfo,
+    SettingsUpdateResponse,
+    SettingsSecrets,
+    SshSettings,
+    SshPlan,
+    SshPlanRequest,
+    SshTestResponse,
 } from './types';
 
 export const DEFAULT_API_BASE = '/api/slurm';
@@ -425,6 +432,89 @@ export const listSlurmSecrets = async (): Promise<string[]> => {
     } catch {
         return [];
     }
+};
+
+
+/** Add or replace a secret of the .secrets file. The value is sent once and never returned. */
+export const setSlurmSecret = async (key: string, value: string): Promise<{ success: boolean; message?: string }> => {
+    try {
+        const response = await api.post('/secrets/set', { key, value });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const deleteSlurmSecret = async (name: string): Promise<{ success: boolean; message?: string }> => {
+    try {
+        const response = await api.delete(`/secrets/delete/${encodeURIComponent(name)}`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+
+// Settings (writes answer 403 when the server is read-only)
+export const getSettings = async (): Promise<SettingsInfo> => {
+    try {
+        const response = await api.get('/settings');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Write local_cache / workdir / database_url (null: remove it) to the user file. */
+export const updateSettings = async (
+    values: Partial<Record<'local_cache' | 'workdir' | 'database_url', string | null>>,
+): Promise<SettingsUpdateResponse> => {
+    try {
+        const response = await api.put('/settings', values);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Secret names, their source and env shadowing (never the values). */
+export const getSettingsSecrets = async (): Promise<SettingsSecrets> => {
+    try {
+        const response = await api.get('/settings/secrets');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getSshSettings = async (file?: string): Promise<SshSettings> => {
+    try {
+        const response = await api.get('/settings/ssh', { params: { file: file || undefined } });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** The diff of an install (default) or remove, nothing written. */
+export const planSshConfig = async (request: SshPlanRequest & { action?: 'install' | 'remove' }): Promise<SshPlan> => {
+    try {
+        const response = await api.post('/settings/ssh/plan', request);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const installSshConfig = async (request: SshPlanRequest): Promise<SshPlan> => {
+    try {
+        const response = await api.post('/settings/ssh/install', request);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const removeSshConfig = async (request: SshPlanRequest): Promise<SshPlan> => {
+    try {
+        const response = await api.post('/settings/ssh/remove', request);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** `bujang ssh test`: read only, never prompts; can take up to ~3 x (timeout + 5) s. */
+export const testSshConnections = async (
+    request: { clusters?: string[]; timeout?: number; file?: string } = {},
+): Promise<SshTestResponse> => {
+    const timeout = request.timeout ?? 10;
+    try {
+        const response = await api.post('/settings/ssh/test', request, { timeout: (3 * (timeout + 5) + 10) * 1000 });
+        return response.data;
+    } catch (error) { return handleError(error); }
 };
 
 

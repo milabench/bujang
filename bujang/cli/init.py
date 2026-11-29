@@ -14,10 +14,10 @@ import os
 import sys
 from dataclasses import dataclass
 
-import yaml
 from argklass.command import Command
 
 from ..config import default_local_cache
+from ..server.settings import write_settings
 from .settings import resolve_config, user_file
 
 
@@ -33,23 +33,8 @@ def _contents(path: str) -> list[str]:
         return []
 
 
-def _write_settings(path: str, settings: dict) -> dict:
-    """Set `settings` in the YAML file `path`, keeping its other keys; returns the old values"""
-    data = {}
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as fp:
-            data = yaml.safe_load(fp) or {}
-        if not isinstance(data, dict):
-            raise ValueError(f"{path}: not a YAML mapping")
-    old = {key: data.get(key) for key in settings}
-    data.update(settings)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fp:
-        fp.write("# bujang user settings (written by `bujang init`, edit freely)\n")
-        yaml.safe_dump(data, fp, sort_keys=False)
-    os.replace(tmp, path)
-    return old
+# shared with PUT /settings
+_write_settings = write_settings
 
 
 class Init(Command):

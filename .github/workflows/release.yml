@@ -3,7 +3,7 @@ name: release
 # Push a tag v<version> (the version of pyproject.toml, bujang/__init__.py, contrib/bujang-mila and
 # ui/package.json): builds every package, attaches them to a GitHub release of the tag, then
 # publishes bujang and bujang-mila to PyPI (trusted publishing: workflow release.yml,
-# environment pypi, no token stored in the repository).
+# environments pypi and pypi-mila, no token stored in the repository).
 on:
   push:
     tags: ["v*"]
@@ -61,11 +61,21 @@ jobs:
           PATH=/tmp/nonpm:$PATH uv build --wheel /tmp/sdist/bujang-* -o /tmp/sdist/out
           unzip -l /tmp/sdist/out/*.whl | grep -q bujang/cli/serve/static/index.html
 
-      - name: Keep the Python packages for the PyPI job
-        uses: actions/upload-artifact@v4
+      - name: Keep the Python packages for the PyPI jobs (one per project)
+        run: |
+          mkdir -p pypi/bujang pypi/bujang-mila
+          cp dist/bujang_mila-* pypi/bujang-mila/
+          cp dist/bujang-[0-9]* pypi/bujang/
+          ls -l pypi/*
+      - uses: actions/upload-artifact@v4
         with:
-          name: python-dist
-          path: dist/
+          name: pypi-bujang
+          path: pypi/bujang/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pypi-bujang-mila
+          path: pypi/bujang-mila/
           if-no-files-found: error
 
       - name: GitHub release
@@ -77,10 +87,11 @@ jobs:
             --generate-notes \
             dist/*.whl dist/*.tar.gz ui/bujang-ui-*.tgz
 
+  # One job per PyPI project: each trusted publisher is (repo, release.yml, environment), and
+  # PyPI does not let two projects register the same one.
   pypi:
     needs: release
     runs-on: ubuntu-latest
-    # must match the trusted publisher registered on PyPI (bujang and bujang-mila)
     environment:
       name: pypi
       url: https://pypi.org/project/bujang/
@@ -89,7 +100,23 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: python-dist
+          name: pypi-bujang
           path: dist/
-      - name: Publish bujang and bujang-mila
+      - name: Publish bujang
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  pypi-mila:
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-mila
+      url: https://pypi.org/project/bujang-mila/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pypi-bujang-mila
+          path: dist/
+      - name: Publish bujang-mila
         uses: pypa/gh-action-pypi-publish@release/v1

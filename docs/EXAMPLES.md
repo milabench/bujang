@@ -8,9 +8,14 @@ goes to your own scripts folder (`<local cache>/scripts/`), which wins over the 
 
 Every example has a `# {START}` line before `set -euo pipefail` and a `# {END}` line at the end:
 bujang puts its bookkeeping there at submission (`$JR_JOB_ID` / `$JR_JOB_DIR`, `meta/job_info.json`,
-the proxy and exit hooks; `meta/end.txt` at the end). Settings and `{{ secrets.NAME }}` go above
-`# {START}` and before any `set -x`. See [Script placeholders](../README.md#script-placeholders)
+the proxy and exit hooks; `meta/end.txt` at the end). See [Script placeholders](../README.md#script-placeholders)
 for what is inserted.
+
+Every setting of an example is an argument: an `export NAME=CONSTANT` line, with a comment above it,
+in the `# ---- Arguments` section before `# {START}` (with the `{{ secrets.NAME }}` lines, before any
+`set -x`). The UI shows them as a form, and the `env` of a pipeline step overrides them for that
+step. A script with none still has the section, saying so. See
+[Script arguments](../README.md#script-arguments) for the rules (constants only, no `$`, no arrays).
 
 ## Built-in, any cluster (`bujang/defaults/scripts/common/`)
 
@@ -60,11 +65,14 @@ steps and the same scripts:
 
 1. `<cluster>_prepare_example.sh`: clone the code (`REPO_URL`, `REPO_REF`), download the data and
    install the environment (`PACKAGES`), on scratch. The environment is cached in
-   `$WORK_ROOT/envs/<key>` and reused by the next runs.
+   `$WORK_ROOT/envs/<key>` (from `PACKAGES`) and reused by the next runs.
 2. `<cluster>_offline_run_example.sh`: the GPU job. It runs offline from what step 1 prepared
    (`HF_HUB_OFFLINE`, `PIP_NO_INDEX`, ...).
 3. `<cluster>_collect_example.sh`: copies the results into its job folder, so they come back to
    your machine (`KEEP_WORK=0` also removes the work folder).
+
+The `env` of each step sets arguments of its script (`REPO_URL`, `REPO_REF`, `PACKAGES`, `EPOCHS`,
+`KEEP_WORK`); `WORK_ROOT` is an argument of all three scripts and has to be the same in each.
 
 They differ in where step 1 gets internet:
 
@@ -88,7 +96,7 @@ steps set `"proxy": false`: they need no internet.
     "name": "main",
     "jobs": [
       {"type": "job", "script": "prepare.sh", "profile": "<cluster>/<node>/<profile>",
-       "env": {"KEY": "value"},      // exported before the script runs
+       "env": {"KEY": "value"},      // sets the argument KEY of the script, or exports it before
        "proxy": true},               // slurm steps: SOCKS proxy to the login node
       {"type": "job", "script": "run.sh", "profile": "<cluster>/<node>/<profile>"}
     ]

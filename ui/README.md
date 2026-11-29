@@ -8,7 +8,7 @@ logs, pipelines, scheduled jobs and agent activity. They talk to the bujang HTTP
 
 ```jsonc
 // package.json of the host app
-"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.0/bujang-ui-0.1.0.tgz"  // release
+"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.1/bujang-ui-0.1.1.tgz"  // release
 "@bujang/ui": "file:../bujang/ui"            // local checkout, for development
 ```
 

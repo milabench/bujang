@@ -16,14 +16,19 @@
 #     Each task prefixes its lines and writes its own result file (output/task_<id>.txt).
 #   - picking a setting per task from a list.
 #
-# Change: --array, the SETTINGS list (one entry per task) and run_task.
+# Change: --array, SETTINGS in the arguments (one entry per task) and run_task.
+
+# ---- Arguments
+# one setting per task, space separated: task <i> of --array gets the i-th one
+export SETTINGS="0.1 0.01 0.001 0.0001"
 
 # {START}
 set -euo pipefail
 
-SETTINGS=(0.1 0.01 0.001 0.0001)
+# ---- Script
+read -ra SETTING_LIST <<< "$SETTINGS"
 TASK=${SLURM_ARRAY_TASK_ID:-0}
-VALUE=${SETTINGS[$TASK]:?no setting for task $TASK, check --array}
+VALUE=${SETTING_LIST[$TASK]:?no setting for task $TASK, check --array}
 
 log() { echo "[task $TASK] $*"; }
 

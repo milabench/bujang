@@ -46,7 +46,7 @@ def ui_command(npm, host, ui_port):
     return [npm, "run", "dev", "--", "--host", host, "--port", str(ui_port), "--strictPort"]
 
 
-def child_env(config_paths, plugins, host, port):
+def child_env(config_paths, plugins, host, port, ui_port=None, mcp=True):
     env = dict(os.environ)
     if config_paths:
         paths = [os.path.abspath(p) for p in config_paths]
@@ -56,6 +56,12 @@ def child_env(config_paths, plugins, host, port):
     if plugins is not None:
         env["BUJANG_PLUGINS"] = plugins
     env["BUJANG_API"] = f"http://{host}:{port}"
+    # the /mcp endpoint of the API: links given to the agent open the Vite UI
+    env["BUJANG_SERVE_MCP"] = "1" if mcp else "0"
+    env["BUJANG_HOST"] = host
+    env["BUJANG_URL"] = f"http://{host}:{port}"
+    if ui_port is not None:
+        env["BUJANG_UI_URL"] = f"http://{host}:{ui_port}"
     env["PYTHONUNBUFFERED"] = "1"
     return env
 
@@ -76,7 +82,9 @@ def _stop(procs, timeout=10):
             proc.wait()
 
 
-def run_dev(host="127.0.0.1", port=8000, ui_port=5173, config_paths=(), plugins=None, ui_dir=UI_DIR, out=None):
+def run_dev(
+    host="127.0.0.1", port=8000, ui_port=5173, config_paths=(), plugins=None, ui_dir=UI_DIR, out=None, mcp=True
+):
     """Run both children until Ctrl-C or one of them exits; returns the exit code"""
     out = out or sys.stdout
     ui_dir = Path(ui_dir)
@@ -93,7 +101,7 @@ def run_dev(host="127.0.0.1", port=8000, ui_port=5173, config_paths=(), plugins=
         print("bujang dev needs npm (Node.js) to run the UI dev server", file=sys.stderr)
         return 2
 
-    env = child_env(config_paths, plugins, host, port)
+    env = child_env(config_paths, plugins, host, port, ui_port, mcp)
 
     if not (ui_dir / "node_modules").is_dir():
         print("[ui] node_modules missing, running npm install", file=out)
@@ -120,6 +128,8 @@ def run_dev(host="127.0.0.1", port=8000, ui_port=5173, config_paths=(), plugins=
                 threads.append(thread)
 
         print(f"bujang dev: API on http://{host}:{port}, open the UI at http://{host}:{ui_port}", file=out)
+        if mcp:
+            print(f"bujang dev: MCP endpoint on http://{host}:{port}/mcp", file=out)
         out.flush()
 
         while True:
@@ -152,10 +162,11 @@ class Dev(Command):
         parser.add_argument("--ui-port", type=int, default=5173, help="UI dev server port (5173)")
         parser.add_argument("--config", action="append", default=[], help="YAML file or config directory, repeatable")
         parser.add_argument("--plugins", type=str, default=None, help="comma separated plugins to load (all)")
+        parser.add_argument("--no-mcp", action="store_true", help="do not serve the MCP endpoint at /mcp")
 
     @staticmethod
     def execute(args):
-        return run_dev(args.host, args.port, args.ui_port, args.config, args.plugins)
+        return run_dev(args.host, args.port, args.ui_port, args.config, args.plugins, mcp=not args.no_mcp)
 
 
 COMMANDS = [Dev]

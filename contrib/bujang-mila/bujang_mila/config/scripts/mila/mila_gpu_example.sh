@@ -20,20 +20,35 @@
 #   - multi-node: --nodes=2 (and --gres per node). The script starts one torchrun per node.
 #   - results: ./ is the bujang job folder, output/ comes back to your machine with it.
 #
-# Change: the #SBATCH lines (or pick a profile), train.py, and the packages in setup_env.
+# Change: the #SBATCH lines (or pick a profile), the arguments (python, packages, training
+# settings), train.py.
+
+# ---- Arguments
+# python version of the virtualenv (uv downloads it)
+export PYTHON_VERSION=3.12
+# packages installed from PyPI, space separated
+export PACKAGES=torch
+# training steps (train.py)
+export STEPS=200
+# batch size per process (train.py)
+export BATCH_SIZE=256
+# learning rate of the SGD optimizer (train.py)
+export LEARNING_RATE=0.01
 
 # {START}
 set -euo pipefail
 
+# ---- Script
 # --- environment: on each node, a uv virtualenv on the node's local disk ($SLURM_TMPDIR).
 # The compute nodes have internet: packages come from PyPI, cached on $SCRATCH ---
 setup_env() {
     export PATH="$HOME/.local/bin:$PATH"
     command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
     export UV_CACHE_DIR="$SCRATCH/.cache/uv" UV_LINK_MODE=copy
-    uv venv --quiet --python 3.12 "$SLURM_TMPDIR/env"
+    uv venv --quiet --python "$PYTHON_VERSION" "$SLURM_TMPDIR/env"
     source "$SLURM_TMPDIR/env/bin/activate"
-    uv pip install --quiet torch
+    # shellcheck disable=SC2086  # PACKAGES is a list
+    uv pip install --quiet $PACKAGES
 }
 
 # --- the training code: a tiny DDP model on random data, replace it with yours ---
@@ -51,8 +66,8 @@ if device.type == "cuda":
 
 model = torch.nn.Sequential(torch.nn.Linear(1024, 4096), torch.nn.ReLU(), torch.nn.Linear(4096, 10)).to(device)
 model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local] if device.type == "cuda" else None)
-opt = torch.optim.SGD(model.parameters(), lr=0.01)
-steps, batch = int(os.environ.get("STEPS", 200)), 256
+opt = torch.optim.SGD(model.parameters(), lr=float(os.environ["LEARNING_RATE"]))
+steps, batch = int(os.environ["STEPS"]), int(os.environ["BATCH_SIZE"])
 
 start = time.time()
 for step in range(steps):
@@ -79,10 +94,10 @@ PY
 # torchrun's rendezvous runs on the first node of the job. Port below the range of the
 # bujang SOCKS proxy (20000-39999)
 MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
-export MASTER_ADDR
+PYTHONUNBUFFERED=1
+export MASTER_ADDR PYTHONUNBUFFERED
 export MASTER_PORT=$((15000 + SLURM_JOB_ID % 5000))
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
-export PYTHONUNBUFFERED=1
 export -f setup_env
 
 echo "job $SLURM_JOB_ID: $SLURM_JOB_NUM_NODES node(s) $SLURM_JOB_NODELIST, rendezvous $MASTER_ADDR:$MASTER_PORT"

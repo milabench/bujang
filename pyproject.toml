@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bujang"
-version = "0.1.0"
+version = "0.1.1"
 description = "Slurm job management (jobs, pipelines, scheduled jobs, agent activity) as a reusable library"
 readme = "README.md"
 license = "MIT"
@@ -16,27 +16,27 @@ dependencies = [
     "filelock",
     "apscheduler>=3.10,<4",
     "croniter",
+    # the default server (`bujang serve`): FastAPI router + UI + the MCP endpoint at /mcp
+    "fastapi",
+    "uvicorn[standard]",
+    "mcp>=2",
 ]
 
 [project.optional-dependencies]
-fastapi = [
-    "fastapi",
-    "uvicorn[standard]",
+# the server is installed by default; these stay so `bujang[fastapi]` / `bujang[server]` /
+# `bujang[mcp]` keep working
+fastapi = []
+server = []
+mcp = [
+    # the standalone MCP process (`python -m bujang.mcp_server --url ...`) talks HTTP
+    "requests",
 ]
 flask = [
     "flask>=2.3",
 ]
-mcp = [
-    "mcp",
-    "requests",
-    "uvicorn",
-]
-server = [
-    "fastapi",
-    "uvicorn[standard]",
-]
 mila = [
-    "bujang-mila @ git+https://github.com/milabench/bujang#subdirectory=contrib/bujang-mila",
+    # on PyPI; a source checkout uses contrib/bujang-mila ([tool.uv.sources] below)
+    "bujang-mila>=0.1.1",
 ]
 dev = [
     "pytest",

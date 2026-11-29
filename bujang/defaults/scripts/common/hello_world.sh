@@ -15,17 +15,23 @@
 #     and command line arguments win over the #SBATCH lines.
 #   - secrets: write {{ secrets.<NAME> }} (double braces) to have the secret <NAME> filled in at submit
 #     (Secrets in the UI); the uploaded script.sbatch holds the value, mind who can read it.
-#     Set them above `# {START}` and before any `set -x`, so their value is not traced.
+#     Set them in the arguments section, above `# {START}` and before any `set -x`, so their
+#     value is not traced.
 #   - `# {START}` / `# {END}`: bujang puts its bookkeeping there when the job is submitted.
 #     START exports $JR_JOB_ID / $JR_JOB_DIR, snapshots the job (meta/job_info.json) and sets
 #     the exit hook; END snapshots it again and writes meta/end.txt. END is only reached when
 #     the script gets there: the exit hook (epilogue) runs in every case.
 #
-# Change: the #SBATCH lines (or pick a profile), and the commands at the end.
+# Change: the #SBATCH lines (or pick a profile), and the commands at the end. Settings go in the
+# arguments section (# ---- Arguments): the UI shows them as a form.
+
+# ---- Arguments
+# none: this example takes no arguments. Add yours here, one `export` line each, a comment above it
 
 # {START}
 set -euo pipefail
 
+# ---- Script
 echo "hello from $(hostname) at $(date -Is)"
 echo "slurm job ${SLURM_JOB_ID:-none} on ${SLURM_JOB_NODELIST:-?}, bujang job ${JR_JOB_ID:-?}"
 echo "working directory: $PWD"

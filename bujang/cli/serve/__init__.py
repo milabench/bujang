@@ -23,6 +23,7 @@ class Serve(Command):
         )
         parser.add_argument("--plugins", type=str, default=None, help="comma separated plugins to load (all)")
         parser.add_argument("--log-level", type=str, default="info")
+        parser.add_argument("--no-mcp", action="store_true", help="do not serve the MCP endpoint at /mcp")
 
     @staticmethod
     def execute(args):
@@ -36,7 +37,11 @@ class Serve(Command):
         if args.plugins is not None:
             config.plugins = [p.strip() for p in args.plugins.split(",") if p.strip()]
 
-        app = create_app(config)
+        url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
+        app = create_app(config, mcp=not args.no_mcp, mcp_host=args.host, mcp_url=url)
+        print(f"[bujang] UI and API on {url}")
+        if app.state.mcp:
+            print(f"[bujang] MCP endpoint on {url}/mcp  (claude mcp add --transport http bujang {url}/mcp)")
         uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
         return 0
 

@@ -1,7 +1,9 @@
 name: release
 
 # Push a tag v<version> (the version of pyproject.toml, bujang/__init__.py, contrib/bujang-mila and
-# ui/package.json): builds every package and attaches them to a GitHub release of the tag.
+# ui/package.json): builds every package, attaches them to a GitHub release of the tag, then
+# publishes bujang and bujang-mila to PyPI (trusted publishing: workflow release.yml,
+# environment pypi, no token stored in the repository).
 on:
   push:
     tags: ["v*"]
@@ -59,6 +61,13 @@ jobs:
           PATH=/tmp/nonpm:$PATH uv build --wheel /tmp/sdist/bujang-* -o /tmp/sdist/out
           unzip -l /tmp/sdist/out/*.whl | grep -q bujang/cli/serve/static/index.html
 
+      - name: Keep the Python packages for the PyPI job
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+          if-no-files-found: error
+
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,3 +76,20 @@ jobs:
             --title "bujang $GITHUB_REF_NAME" \
             --generate-notes \
             dist/*.whl dist/*.tar.gz ui/bujang-ui-*.tgz
+
+  pypi:
+    needs: release
+    runs-on: ubuntu-latest
+    # must match the trusted publisher registered on PyPI (bujang and bujang-mila)
+    environment:
+      name: pypi
+      url: https://pypi.org/project/bujang/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+      - name: Publish bujang and bujang-mila
+        uses: pypa/gh-action-pypi-publish@release/v1

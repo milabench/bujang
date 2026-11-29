@@ -15,7 +15,8 @@ import pytest
 from bujang import sshcheck
 from bujang import sshconfig as sc
 from bujang.cli import main
-from bujang.cli import ssh as cli
+from bujang.cli.ssh import install as ssh_install
+from bujang.cli.ssh import test as ssh_test
 from bujang.server.sources import BujangPlugin
 
 PLUGIN_CONFIG = """# demo clusters
@@ -187,7 +188,7 @@ def test_placeholder_without_value_and_no_tty(plugin, config, capsys, monkeypatc
 def test_placeholder_prompt_on_a_tty(plugin, config, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: "asked")
     args = SimpleNamespace(plugin=["demo"], file=str(config), set=[], dedupe=False, no_backup=True, dry_run=False)
-    assert cli.install(args, out=io.StringIO(), interactive=True) == 0
+    assert ssh_install.Install.execute(args, out=io.StringIO(), interactive=True) == 0
     assert "User asked" in config.read_text()
 
 
@@ -369,20 +370,20 @@ def _test_args(clusters, *names, as_json=False):
 
 
 def test_targets_include_executor_hosts(clusters):
-    targets = cli.targets([], [], [str(clusters)])
+    targets = ssh_test.targets([], [], [str(clusters)])
     assert [(t.host, t.cluster, t.needs_slurm) for t in targets] == [
         ("alpha", "alpha", True),
         ("alpha-dm", "alpha", False),
         ("beta", "beta", True),
     ]
-    assert [t.host for t in cli.targets(["beta"], [], [str(clusters)])] == ["beta"]
+    assert [t.host for t in ssh_test.targets(["beta"], [], [str(clusters)])] == ["beta"]
     with pytest.raises(sc.SshConfigError):
-        cli.targets(["nope"], [], [str(clusters)])
+        ssh_test.targets(["nope"], [], [str(clusters)])
 
 
 def test_exit_code_and_table(clusters):
     out = io.StringIO()
-    assert cli.test(_test_args(clusters), out=out, run=FakeSsh()) == 0
+    assert ssh_test.Test.execute(_test_args(clusters), out=out, run=FakeSsh()) == 0
     lines = out.getvalue().splitlines()
     assert lines[0].split() == ["host", "cluster", "ssh", "master", "slurm", "workdir", "latency"]
 
@@ -392,13 +393,13 @@ def test_exit_code_and_table(clusters):
         return FakeSsh()(args, timeout)
 
     out = io.StringIO()
-    assert cli.test(_test_args(clusters), out=out, run=failing) == 1
+    assert ssh_test.Test.execute(_test_args(clusters), out=out, run=failing) == 1
     assert "beta: authentication needs a prompt" in out.getvalue()
 
 
 def test_json_output(clusters):
     out = io.StringIO()
-    assert cli.test(_test_args(clusters, "alpha", as_json=True), out=out, run=FakeSsh()) == 0
+    assert ssh_test.Test.execute(_test_args(clusters, "alpha", as_json=True), out=out, run=FakeSsh()) == 0
     data = json.loads(out.getvalue())
     assert [d["host"] for d in data] == ["alpha", "alpha-dm"]
     assert data[0]["ok"] is True and data[0]["slurm"] == "ok" and data[0]["remote_hostname"] == "cn-login1"

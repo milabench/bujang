@@ -17,18 +17,31 @@
 #                            results/<slurm job id>/   what each GPU job wrote
 # <run id> is $JR_PIPELINE_ID, shared by the steps of one pipeline run.
 #
-# Change: REPO_URL / REPO_REF / PACKAGES (or "env" in the pipeline), fetch_data, WORK_ROOT.
+# Change: the arguments (REPO_URL / REPO_REF / PACKAGES, also set by "env" of the step in the
+# pipeline; the data; WORK_ROOT), fetch_data.
+
+# ---- Arguments
+# work folder of the runs: relative to $SCRATCH, or absolute. KEEP IN SYNC with the other steps
+export WORK_ROOT=bujang-examples
+# git repository of the code (the pipeline sets it in "env")
+export REPO_URL=https://github.com/pytorch/examples.git
+# branch, tag or commit to check out
+export REPO_REF=main
+# packages installed with uv, space separated
+export PACKAGES="torch torchvision"
+# python version, downloaded by uv (envs/ is keyed on PACKAGES only: remove the env after a change)
+export PYTHON_VERSION=3.12
+# where the data files are downloaded from (<url>/<file>.gz)
+export DATA_URL=https://ossci-datasets.s3.amazonaws.com/mnist
+# the data files, space separated (into code/data/MNIST/raw, where mnist/main.py reads them)
+export DATA_FILES="train-images-idx3-ubyte train-labels-idx1-ubyte t10k-images-idx3-ubyte t10k-labels-idx1-ubyte"
 
 # {START}
 set -euo pipefail
 
+# ---- Script
 SCRATCH=${SCRATCH:-$HOME/links/scratch}
-WORK_ROOT=${WORK_ROOT:-$SCRATCH/bujang-examples}
-
-# Settings, also set by "env" of the step in the pipeline JSON. KEEP IN SYNC with the other steps.
-REPO_URL=${REPO_URL-https://github.com/pytorch/examples.git}
-REPO_REF=${REPO_REF-main}
-PACKAGES=${PACKAGES-"torch torchvision"}
+[[ $WORK_ROOT = /* ]] || WORK_ROOT=$SCRATCH/$WORK_ROOT
 
 # python itself is downloaded by uv, on scratch: the compute nodes use the same interpreter
 export UV_PYTHON_INSTALL_DIR="$WORK_ROOT/uv/python" UV_CACHE_DIR="$WORK_ROOT/uv/cache"
@@ -39,7 +52,7 @@ install_env() {   # <env dir>
         UV=$WORK_ROOT/bin/uv
         [ -x "$UV" ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$WORK_ROOT/bin" UV_NO_MODIFY_PATH=1 sh
     fi
-    "$UV" venv --python 3.12 --python-preference only-managed "$1"
+    "$UV" venv --python "$PYTHON_VERSION" --python-preference only-managed "$1"
     "$UV" pip install --python "$1/bin/python" $PACKAGES
     source "$1/bin/activate"
 }
@@ -77,9 +90,9 @@ ln -sfn "$ENV_DIR" "$WORK/env"
 fetch_data() {
     local raw="$WORK/code/data/MNIST/raw" f
     mkdir -p "$raw"
-    for f in train-images-idx3-ubyte train-labels-idx1-ubyte t10k-images-idx3-ubyte t10k-labels-idx1-ubyte; do
+    for f in $DATA_FILES; do
         [ -f "$raw/$f" ] && continue
-        curl -fsSL --retry 3 "https://ossci-datasets.s3.amazonaws.com/mnist/$f.gz" | gunzip > "$raw/$f.tmp"
+        curl -fsSL --retry 3 "$DATA_URL/$f.gz" | gunzip > "$raw/$f.tmp"
         mv "$raw/$f.tmp" "$raw/$f"
     done
 }

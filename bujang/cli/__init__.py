@@ -16,8 +16,9 @@ def discover_commands() -> dict:
     from .ssh import COMMANDS as ssh
 
     commands = {}
-    for cls in [*serve, *dev, *cleanup, *ssh]:
-        commands[cls.name] = cls()
+    for group in (serve, dev, cleanup, ssh):
+        for cls in group if isinstance(group, list) else [group]:
+            commands[cls.name] = cls()
     return commands
 
 

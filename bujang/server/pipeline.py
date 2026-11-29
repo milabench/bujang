@@ -94,15 +94,38 @@ def _with_pipeline_env(script, pipeline, job, log):
         'echo "$(date -Is) [$JR_PIPELINE_STEP] started on $(hostname -s)${SLURM_JOB_ID:+ (slurm $SLURM_JOB_ID)}"'
         ' >> "$JR_PIPELINE_LOG" 2>/dev/null || true\n'
     )
-    # "env" of the job in the pipeline definition: the same script with other settings
-    # (the script reads them as ${VAR-default})
-    for key, value in (job.env or {}).items():
+    for key in job.env or {}:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             raise RuntimeError(f"Invalid environment variable name: {key}")
-        env += f"export {key}={shlex.quote(str(value))}\n"
     # a PIPELINE block of a script taken from a submitted step is replaced, not repeated
     script = restore_placeholders(script, keep=("START", "END", "HOOKS"))
+    # "env" of the job in the pipeline definition: the same script with other settings. An argument
+    # of the script (its `export NAME=CONSTANT` line) gets the new value in place, as the UI form does,
+    # since the script would overwrite an exported value; the other names are exported before it.
+    script, others = set_arguments(script, job.env or {})
+    for key, value in others.items():
+        env += f"export {key}={shlex.quote(str(value))}\n"
     return _after_header(script, _block("PIPELINE", env))
+
+
+def _argument_re(name):
+    """The `export NAME=CONSTANT` lines of `name`: constant values only, as parseExportVariables in
+    ui/src/views/JobSubmit.tsx (a value with `$` is derived, not an argument)"""
+    return re.compile(rf"^([ \t]*export[ \t]+{re.escape(name)}[ \t]*=[ \t]*)[^$\n\r]*(?=\r?$)", re.MULTILINE)
+
+
+def set_arguments(script, values):
+    """Set the arguments of `script` (`export NAME=CONSTANT` lines) to `values`.
+
+    Returns the new script and the values that are not arguments of the script.
+    """
+    others = {}
+    for key, value in values.items():
+        quoted = shlex.quote(str(value))
+        script, count = _argument_re(key).subn(lambda m: m.group(1) + quoted, script)
+        if not count:
+            others[key] = value
+    return script, others
 
 
 class JobNode:

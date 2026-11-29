@@ -77,8 +77,8 @@ It ships as two installable packages from this one repository:
 
 | Package | Path | Install from another repo |
 |---|---|---|
-| Python `bujang` | `bujang/` (package dir), `pyproject.toml` at repo root | `uv add "bujang @ git+https://github.com/milabench/bujang@v0.1.0"` or `[tool.uv.sources] bujang = { path = "../bujang", editable = true }` |
-| npm `@bujang/ui` | `ui/` | `"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.0/bujang-ui-0.1.0.tgz"` (release tarball, `dist/` built) or `"file:../bujang/ui"` for development (`npm install` in `bujang/ui` first) |
+| Python `bujang` | `bujang/` (package dir), `pyproject.toml` at repo root | `uv add bujang` (PyPI) or `[tool.uv.sources] bujang = { path = "../bujang", editable = true }` |
+| npm `@bujang/ui` | `ui/` | `"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.1/bujang-ui-0.1.1.tgz"` (release tarball, `dist/` built) or `"file:../bujang/ui"` for development (`npm install` in `bujang/ui` first) |
 
 Releases: a tag `v<version>` runs `.github/workflows/release.yml`, which attaches
 `bujang-ui-<version>.tgz` and the sdists and wheels of `bujang` and `bujang-mila` to the GitHub
@@ -110,7 +110,7 @@ bujang/
     ssh.py           # `bujang ssh show|install|remove|test`
   sshconfig.py       # managed plugin blocks in ~/.ssh/config
   sshcheck.py        # connectivity checks of `bujang ssh test`
-  mcp_server.py      # MCP client of the HTTP API, base URL configurable (extra: bujang[mcp])
+  mcp_server.py      # MCP tools over the HTTP API; mounted at /mcp by `bujang serve` (installed by default)
   scripts/           # prologue/epilogue/runner shell scripts shipped as package data
   defaults/          # built-in config source: profiles.yaml, scripts/common/ (examples, docs/EXAMPLES.md)
 ```
@@ -147,12 +147,10 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   entries of its clusters, installed by `bujang ssh install`).
   Users get them through extras: `uv pip install 'bujang[mila]'`, where
   `mila = ["bujang-mila"]`. In-repo plugins live in `contrib/bujang-<name>/`, each a
-  standalone pyproject; the first one is `contrib/bujang-mila` (Mila clusters). Until
-  those plugins are on an index, the extras point at them with a direct git reference
-  (`bujang-mila @ git+https://github.com/milabench/bujang#subdirectory=contrib/bujang-mila`).
-  pip follows that URL, uv refuses URL dependencies of dependencies: uv users name the plugin
-  directly (`"bujang-mila @ git+https://github.com/milabench/bujang@v0.1.0#subdirectory=contrib/bujang-mila"`
-  or the release wheel), see the README.
+  standalone pyproject; the first one is `contrib/bujang-mila` (Mila clusters). They are
+  published to PyPI with bujang by the release workflow, so the extras are plain
+  requirements (`mila = ["bujang-mila>=0.1.1"]`); a source checkout installs them from
+  `contrib/` (`[tool.uv.sources]`).
 * **User YAML**: any number of extra files or dirs, given through
   `BujangConfig(config_paths=[...])`, the env var `BUJANG_CONFIG` (os.pathsep-separated),
   `bujang serve --config path.yaml` (repeatable), and `~/.config/bujang/*.yaml` if present.

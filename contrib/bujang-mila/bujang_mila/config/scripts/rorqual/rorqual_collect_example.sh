@@ -13,28 +13,29 @@
 #                            results/<slurm job id>/   what each GPU job wrote
 # <run id> is $JR_PIPELINE_ID, shared by the steps of one pipeline run.
 #
-# Change: what is copied (MAX_SIZE), KEEP_WORK, WORK_ROOT.
+# Change: the arguments (what is copied: MAX_SIZE, KEEP_WORK, WORK_ROOT).
+
+# ---- Arguments
+# work folder of the runs: relative to $SCRATCH, or absolute. KEEP IN SYNC with the other steps
+export WORK_ROOT=bujang-examples
+# files larger than this are not copied back (rsync --max-size)
+export MAX_SIZE=200M
+# 1 keeps the work folder of the run, 0 removes it (envs/ is kept; the pipeline sets it in "env")
+export KEEP_WORK=1
 
 # {START}
 set -euo pipefail
 
+# ---- Script
 SCRATCH=${SCRATCH:-$HOME/links/scratch}
-WORK_ROOT=${WORK_ROOT:-$SCRATCH/bujang-examples}
-
-# python from the Alliance software stack (an ssh step runs in a non-login shell: load it)
-load_python() {
-    set +u
-    type module >/dev/null 2>&1 || source /cvmfs/soft.computecanada.ca/config/profile/bash.sh
-    module load StdEnv/2023 python/3.11
-    set -u
-}
+[[ $WORK_ROOT = /* ]] || WORK_ROOT=$SCRATCH/$WORK_ROOT
 
 WORK="$WORK_ROOT/runs/${JR_PIPELINE_ID:?run this script as a pipeline step}"
 
 # Copy the results of every GPU job of the run into this job's output/: bujang brings the job
 # folder back to your machine, the work folder stays on scratch (purged after a while)
 mkdir -p output
-rsync -a --max-size="${MAX_SIZE:-200M}" "$WORK/results/" output/
+rsync -a --max-size="$MAX_SIZE" "$WORK/results/" output/
 cp "$WORK/commit.txt" output/ 2>/dev/null || true
 {
     echo "pipeline=$JR_PIPELINE_ID"
@@ -45,7 +46,7 @@ cat output/summary.txt
 du -sh output
 
 # KEEP_WORK=0 removes the work folder of the run (the environment in envs/ is kept)
-if [ "${KEEP_WORK:-1}" = 0 ]; then
+if [ "$KEEP_WORK" = 0 ]; then
     rm -rf "$WORK"
     echo "removed $WORK"
 fi

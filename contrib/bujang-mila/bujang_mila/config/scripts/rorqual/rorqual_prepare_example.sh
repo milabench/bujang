@@ -17,26 +17,41 @@
 #                            results/<slurm job id>/   what each GPU job wrote
 # <run id> is $JR_PIPELINE_ID, shared by the steps of one pipeline run.
 #
-# Change: REPO_URL / REPO_REF / PACKAGES (or "env" in the pipeline), fetch_data, WORK_ROOT.
+# Change: the arguments (REPO_URL / REPO_REF / PACKAGES, also set by "env" of the step in the
+# pipeline; the data; WORK_ROOT), fetch_data.
+
+# ---- Arguments
+# work folder of the runs: relative to $SCRATCH, or absolute. KEEP IN SYNC with the other steps
+export WORK_ROOT=bujang-examples
+# git repository of the code (the pipeline sets it in "env")
+export REPO_URL=https://github.com/pytorch/examples.git
+# branch, tag or commit to check out
+export REPO_REF=main
+# packages, space separated: the Alliance wheelhouse first, PyPI for the others
+export PACKAGES="torch torchvision"
+# Alliance software environment: module load StdEnv/<version>
+export STDENV_VERSION=2023
+# python module of the environment (envs/ is keyed on PACKAGES only: remove the env after a change)
+export PYTHON_VERSION=3.11
+# where the data files are downloaded from (<url>/<file>.gz)
+export DATA_URL=https://ossci-datasets.s3.amazonaws.com/mnist
+# the data files, space separated (into code/data/MNIST/raw, where mnist/main.py reads them)
+export DATA_FILES="train-images-idx3-ubyte train-labels-idx1-ubyte t10k-images-idx3-ubyte t10k-labels-idx1-ubyte"
 
 # {START}
 set -euo pipefail
 
+# ---- Script
 SCRATCH=${SCRATCH:-$HOME/links/scratch}
-WORK_ROOT=${WORK_ROOT:-$SCRATCH/bujang-examples}
+[[ $WORK_ROOT = /* ]] || WORK_ROOT=$SCRATCH/$WORK_ROOT
 
 # python from the Alliance software stack (an ssh step runs in a non-login shell: load it)
 load_python() {
     set +u
     type module >/dev/null 2>&1 || source /cvmfs/soft.computecanada.ca/config/profile/bash.sh
-    module load StdEnv/2023 python/3.11
+    module load StdEnv/"$STDENV_VERSION" python/"$PYTHON_VERSION"
     set -u
 }
-
-# Settings, also set by "env" of the step in the pipeline JSON. KEEP IN SYNC with the other steps.
-REPO_URL=${REPO_URL-https://github.com/pytorch/examples.git}
-REPO_REF=${REPO_REF-main}
-PACKAGES=${PACKAGES-"torch torchvision"}
 
 install_env() {   # <env dir>
     load_python
@@ -82,9 +97,9 @@ ln -sfn "$ENV_DIR" "$WORK/env"
 fetch_data() {
     local raw="$WORK/code/data/MNIST/raw" f
     mkdir -p "$raw"
-    for f in train-images-idx3-ubyte train-labels-idx1-ubyte t10k-images-idx3-ubyte t10k-labels-idx1-ubyte; do
+    for f in $DATA_FILES; do
         [ -f "$raw/$f" ] && continue
-        curl -fsSL --retry 3 "https://ossci-datasets.s3.amazonaws.com/mnist/$f.gz" | gunzip > "$raw/$f.tmp"
+        curl -fsSL --retry 3 "$DATA_URL/$f.gz" | gunzip > "$raw/$f.tmp"
         mv "$raw/$f.tmp" "$raw/$f"
     done
 }

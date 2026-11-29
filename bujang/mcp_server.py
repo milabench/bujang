@@ -5,21 +5,27 @@ goes through the same code as the UI and shows up in it: the Jobs and Pipelines 
 Agent Activity page (/agent) which lists every call, the notes of the agent and the jobs it
 submitted with the reason it gave.
 
-It runs on its own, as a client of a bujang server over HTTP:
+`bujang serve` (and `bujang dev`) serve it by default on the same port as the API and the UI,
+at /mcp (`--no-mcp` to turn it off); that is `mount()`, usable on any FastAPI / Starlette app:
+
+    from bujang import mcp_server
+    manager = mcp_server.mount(app)                  # /mcp on the app's own port
+    # app lifespan: async with manager.run(): ...
+
+It also runs on its own, as a client of a bujang server over HTTP:
 
     python -m bujang.mcp_server --url http://127.0.0.1:8000        # stdio
     python -m bujang.mcp_server --http                             # streamable HTTP on BUJANG_MCP_HOST:BUJANG_MCP_PORT
 
-or inside the process of the app serving the API (Flask app or ASGI app), calling it in process:
+or in a thread of the process of the app serving the API (Flask app or ASGI app), on its own port:
 
-    from bujang import mcp_server
     mcp_server.configure(name="myapp-slurm", port=5003)   # optional, before the server is created
     mcp_server.serve_in_background(app)
 
 Every MCP connection is an agent session; the agent is named by the X-Agent-Name header, else by
 the name the client gives (claude-code, ...):
 
-    claude mcp add --transport http bujang http://127.0.0.1:5002/mcp --header "X-Agent-Name: bench-bot"
+    claude mcp add --transport http bujang http://127.0.0.1:8000/mcp --header "X-Agent-Name: bench-bot"
 
 Environment
 
@@ -742,6 +748,33 @@ def my_session() -> dict:
         "jobs": mine.get("jobs", []),
         "pipelines": mine.get("pipelines", []),
     }
+
+
+def mount(app, *, path: str = "/mcp", host: str = "127.0.0.1", url: str | None = None):
+    """Serve the MCP endpoint on `app` itself (FastAPI / Starlette), at `path`, on the app's own port.
+
+    The tools call the API in process (no second port, no request back through the network).
+    Returns the session manager: the app lifespan must run it (`async with manager.run(): ...`),
+    `bujang.cli.serve.app.create_app` does. `host` is the interface the app listens on: on
+    localhost, mcp turns on its DNS rebinding protection. `url`: where the app is reachable,
+    for the UI links given to the agent.
+
+    The tool calls go through one module-level client: one mounted app per process.
+    """
+    global _app, _client
+    from starlette.testclient import TestClient
+
+    server = get_server()
+    if not hasattr(type(server), "session_manager"):  # pragma: no cover
+        raise RuntimeError("mounting the MCP endpoint needs mcp >= 2")
+    mcp_app = server.streamable_http_app(streamable_http_path=path, host=host)
+    # first, so the UI catch-all route of the app does not take /mcp
+    app.router.routes[0:0] = list(mcp_app.routes)
+    _app = app
+    _client = TestClient(app, raise_server_exceptions=False)
+    if url is not None:
+        configure(url=url)
+    return server.session_manager
 
 
 def serve_in_background(app, host=None, port=None):

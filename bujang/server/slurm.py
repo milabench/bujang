@@ -326,6 +326,8 @@ PLACEHOLDERS = ("START", "END")
 BLOCK_NAMES = ("START", "END", "HOOKS", "PIPELINE")
 
 _PLACEHOLDER_RE = re.compile(r"^([ \t]*)# \{(START|END)\}[ \t]*$")
+# the arguments section of a script (README, Script arguments)
+_ARGUMENTS_RE = re.compile(r"^#\s*-+\s*Arguments\s*$")
 _OPEN_RE = re.compile(r"^([ \t]*)# >>> bujang (START|END|HOOKS|PIPELINE)\b(.*)>>>[ \t]*$")
 
 
@@ -435,12 +437,13 @@ def check_placeholders(script):
 def _header_end(lines):
     """Index of the first line after the leading shebang / #SBATCH header (comments and blank lines).
 
-    It stops at a placeholder or a bujang block, so what is inserted after the header goes before them.
+    It stops at a placeholder or a bujang block, so what is inserted after the header goes before them,
+    and at the `# ---- Arguments` line, so it does not come between an argument and its comment.
     """
     idx = 0
     for i, line in enumerate(lines):
         text = _line(line)
-        if _PLACEHOLDER_RE.match(text) or _OPEN_RE.match(text):
+        if _PLACEHOLDER_RE.match(text) or _OPEN_RE.match(text) or _ARGUMENTS_RE.match(text):
             break
         if text.strip() == "" or text.startswith("#"):
             idx = i + 1

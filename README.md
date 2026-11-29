@@ -16,22 +16,16 @@ prompt (keys, an agent, or a ControlMaster for MFA clusters).
 ## Install
 
 ```bash
-# standalone server, from a release (wheel with the built UI, no Node needed)
-uv tool install "bujang[server] @ https://github.com/milabench/bujang/releases/download/v0.1.0/bujang-0.1.0-py3-none-any.whl"
-
-uv add "bujang[server] @ git+https://github.com/milabench/bujang@v0.1.0"   # from git (builds the UI: needs npm)
-
-# + the Mila clusters plugin. With uv, name the plugin itself (see below)
-uv add "bujang[fastapi] @ git+https://github.com/milabench/bujang@v0.1.0" \
-       "bujang-mila @ git+https://github.com/milabench/bujang@v0.1.0#subdirectory=contrib/bujang-mila"
-pip install "bujang[fastapi,mila] @ git+https://github.com/milabench/bujang@v0.1.0"   # pip: the extra works
+uv tool install bujang          # `bujang serve`: API + UI + MCP (UI built in, no Node needed)
+uv add bujang                   # the FastAPI router, in your app
+uv add "bujang[mila]"           # + the Mila clusters plugin (bujang-mila)
+pip install "bujang[flask]"     # + the Flask adapter
 ```
 
-The `mila` extra points at `bujang-mila` with a git URL. pip follows it, uv does not
-("Package `bujang-mila` was included as a URL dependency. URL dependencies must be expressed as
-direct requirements"): uv users list `bujang-mila` directly, from git as above or from the release
-wheel, `"bujang-mila @ https://github.com/milabench/bujang/releases/download/v0.1.0/bujang_mila-0.1.0-py3-none-any.whl"`.
-Pin a tag (`@v0.1.0`) rather than the default branch.
+FastAPI, uvicorn and the MCP server come with bujang: the default server works out of the box.
+
+bujang and its plugins are on PyPI. From git, or a source checkout, see
+[Development](#development).
 
 The wheel and the sdist ship the built UI (`bujang/cli/serve/static`). Building from a git
 checkout runs `npm ci && npm run build:app` in `ui/` when it is missing (setup.py), and fails with
@@ -39,7 +33,7 @@ a clear message without npm. Editable installs (`uv sync`) skip that step. The R
 npm package `@bujang/ui`, see [ui/README.md](ui/README.md):
 
 ```jsonc
-"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.0/bujang-ui-0.1.0.tgz"
+"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.1/bujang-ui-0.1.1.tgz"
 ```
 
 or, next to a checkout, in the host's `pyproject.toml`:
@@ -49,15 +43,15 @@ or, next to a checkout, in the host's `pyproject.toml`:
 bujang = { path = "../bujang", editable = true }
 ```
 
-Extras: `fastapi`, `flask`, `server` (FastAPI + uvicorn), `mcp`, `mila` (`contrib/bujang-mila`), `dev`.
+Extras: `flask` (the Flask adapter), `mila` (`contrib/bujang-mila`), `mcp` (`requests`, for the standalone MCP process), `dev`. `fastapi` and `server` are kept as empty extras: the server is installed by default.
 
 ## Run the default server
 
 ```bash
-bujang serve                         # http://127.0.0.1:8000 (API + UI)
+bujang serve                         # http://127.0.0.1:8000: API + UI + MCP endpoint at /mcp
 bujang serve --config ~/clusters.yaml --port 8080
+bujang serve --no-mcp                # without the MCP endpoint
 bujang cleanup --dry-run             # old job folders of the local cache without data
-python -m bujang.mcp_server --url http://127.0.0.1:8000   # MCP server (extra: mcp)
 bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2   # ~/.ssh/config entries
 bujang ssh test                      # can bujang reach every cluster?
 ```
@@ -118,12 +112,63 @@ Example scripts and pipelines (hello world, job array, pipelines that prepare on
 run offline, ...) come with bujang and the Mila plugin: see [docs/EXAMPLES.md](docs/EXAMPLES.md).
 
 Job scripts can say where bujang puts its bookkeeping with `# {START}` / `# {END}` lines, see
-[Script placeholders](#script-placeholders).
+[Script placeholders](#script-placeholders), and take arguments, see [Script arguments](#script-arguments).
 
 Secrets in scripts (`{{ secrets.NAME }}`) come from the environment, Bitwarden (`bw`),
 `secrets.toml` / `.secrets` in the local cache, or `BUJANG_SECRET_CMD`. Bitwarden takes
 `BujangConfig(bitwarden_collection=..., bitwarden_session=...)` (or `BUJANG_BW_COLLECTION` /
 `BW_SESSION`); `create_default_store(root, collection=..., session=...)` builds the same chain.
+
+## Script arguments
+
+A job script is a function: its arguments are the `export NAME=CONSTANT` lines of a
+`# ---- Arguments` section, before `# {START}`. The UI shows them as a form and writes the values
+back into those lines on submit, a scheduled job keeps its own values, and the `env` of a pipeline
+step sets them for that step (`two_step_pipeline.json` sets `MESSAGE` of `pipeline_prepare.sh`).
+Every example follows this layout:
+
+```bash
+#!/bin/bash
+#SBATCH ...
+# header comment: what it shows, what to change
+
+# ---- Arguments
+# learning rate of the optimizer
+export LEARNING_RATE=0.001
+# git repository of the code
+export REPO_URL=https://github.com/pytorch/examples.git
+# a list: space separated, split in the script
+export SETTINGS="0.1 0.01 0.001"
+# secrets too, before `set -x`
+export HF_TOKEN="{{ secrets.HF_TOKEN }}"
+
+# {START}
+set -euo pipefail
+
+# ---- Script
+RUN_DIR="$SCRATCH/runs/$SLURM_JOB_ID"   # derived values go here, after START
+read -ra SETTING_LIST <<< "$SETTINGS"
+python train.py --lr "$LEARNING_RATE"
+
+# {END}
+```
+
+How an argument is read (`parseExportVariables` in `ui/src/views/JobSubmit.tsx`; the example tests
+port it in `tests/unit/test_examples.py`):
+
+* `export NAME=VALUE` on its own line, ending with a newline. A value with a `$` (a variable, `$(...)`)
+  is derived, not an argument: compute it in the script after `# {START}`. Use a path relative
+  to `$HOME` / `$SCRATCH` (or the job folder) as the argument and build the full path in the script.
+* Constants only: no arrays (`SETTINGS=(a b)`); give a space separated string and split it.
+* One pair of outer quotes is removed (`"a b"` or `'a b'`), an unquoted value is trimmed. Nothing
+  else is unquoted: no escapes, and a trailing `# comment` would be part of the value. Put the comment
+  on the line above.
+* Every constant `export` line of the script is read, wherever it is, even in a comment: keep
+  constant exports of the body as `NAME=1` then `export NAME`.
+
+On submit the UI writes the value back, in double quotes if it has spaces or shell characters; a
+pipeline step's `env` replaces the value of an argument the same way (single quotes), and a name that is
+not an argument of the script is exported before it.
 
 ## Script placeholders
 
@@ -161,12 +206,13 @@ the blocks instead of repeating them. Submitting an expanded script expands it a
 
 ```bash
 # ---- Arguments
-export FOO={{ secrets.FOO }}     # before `set -x`: not traced
+# before `set -x`: not traced
+export FOO={{ secrets.FOO }}
 
 # {START}
 
 set -ex
-# --- Script
+# ---- Script
 python train.py
 
 # {END}
@@ -176,6 +222,7 @@ is submitted (job `train_ab12cd34`, no proxy) as:
 
 ```bash
 # ---- Arguments
+# before `set -x`: not traced
 export FOO=<the secret>
 
 # >>> bujang START (inserted at submit) >>>
@@ -193,7 +240,7 @@ trap __jr_epilogue EXIT
 # <<< bujang START <<<
 
 set -ex
-# --- Script
+# ---- Script
 python train.py
 
 # >>> bujang END (inserted at submit) >>>
@@ -237,18 +284,32 @@ bujang logs to the `bujang` logger and adds no handler to it: the host decides w
 e.g. `logging.getLogger("bujang").addHandler(...)` or `logging.basicConfig(level=logging.INFO)`.
 `bujang serve` uses uvicorn's logging.
 
-## MCP server inside a host
+## MCP server
+
+`bujang serve` and `bujang dev` serve the MCP endpoint by default, on the same port as the API
+and the UI. Agents submit and monitor jobs through the same code as the UI, and what they do
+shows up on the Agent Activity page:
+
+```bash
+claude mcp add --transport http bujang http://127.0.0.1:8000/mcp --header "X-Agent-Name: my-agent"
+```
+
+`--no-mcp` (or `BUJANG_SERVE_MCP=0`) turns it off. In your own FastAPI app, mount it the same
+way the default server does, and run its session manager in the app lifespan:
 
 ```python
 from bujang import mcp_server
 
-mcp_server.configure(name="myapp-slurm", port=5003, url="http://127.0.0.1:8000")  # before first use
-mcp_server.serve_in_background(app)
+manager = mcp_server.mount(app, host="127.0.0.1", url="http://127.0.0.1:8000")
+# lifespan: async with manager.run(): yield
 ```
 
-The environment variables (`BUJANG_MCP_*`, see `bujang/mcp_server.py`) give the defaults,
-`configure()` overrides them. The MCP server object is created on first use, so `name` can be set
-by the host.
+It can also run on its own port, as a thread of a Flask or ASGI host
+(`mcp_server.serve_in_background(app)`, port `BUJANG_MCP_PORT`, 5002), or as a separate process
+talking to a bujang server over HTTP (`python -m bujang.mcp_server --url http://127.0.0.1:8000`,
+stdio, or `--http`). The environment variables (`BUJANG_MCP_*`, see `bujang/mcp_server.py`) give
+the defaults, `configure()` overrides them. The MCP server object is created on first use, so
+`name` can be set by the host.
 
 ## Database (scheduled jobs)
 

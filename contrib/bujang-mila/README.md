@@ -5,17 +5,8 @@
 (`bujang_mila/config/nodes/*.yaml`, `profiles.yaml`).
 
 ```bash
-pip install "bujang[mila] @ git+https://github.com/milabench/bujang@v0.1.0"
-
-# uv: name the plugin itself, uv does not follow the git URL of the `mila` extra
-# ("URL dependencies must be expressed as direct requirements")
-uv add "bujang @ git+https://github.com/milabench/bujang@v0.1.0" \
-       "bujang-mila @ git+https://github.com/milabench/bujang@v0.1.0#subdirectory=contrib/bujang-mila"
-# or the release wheel
-uv add "bujang-mila @ https://github.com/milabench/bujang/releases/download/v0.1.0/bujang_mila-0.1.0-py3-none-any.whl"
+uv add "bujang[mila]"          # or: pip install "bujang[mila]", or bujang-mila on its own
 ```
-
-Pin a tag (`@v0.1.0`) rather than the default branch.
 
 Installed, the clusters show up in `bujang serve` with no other setup
 (`GET /api/slurm/config/sources` shows them coming from `mila`). Override a field in a

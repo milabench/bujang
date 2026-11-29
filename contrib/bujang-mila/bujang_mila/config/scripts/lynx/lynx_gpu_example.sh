@@ -18,18 +18,29 @@
 #     login node, on scratch ($HOME/myscratch), see setup_env below.
 #   - results: ./ is the bujang job folder, output/ comes back to your machine with it.
 #
-# Change: the resources, VENV, train.py.
+# Change: the resources, the arguments (VENV, training settings), train.py.
+
+# ---- Arguments
+# virtualenv prepared on the login node: relative to $HOME, or absolute
+export VENV=myscratch/venvs/torch
+# training steps (train.py)
+export STEPS=200
+# batch size per process (train.py)
+export BATCH_SIZE=256
+# learning rate of the SGD optimizer (train.py)
+export LEARNING_RATE=0.01
 
 # {START}
 set -euo pipefail
 
+# ---- Script
 # --- environment: the compute nodes have NO internet and no module system for python: use a
 # virtualenv prepared once on the login node, on scratch (shared with the compute nodes).
 # On lynx1 (or with lynx_offline_example.json, which does it for you):
 #   export UV_PYTHON_INSTALL_DIR=$HOME/myscratch/uv/python
 #   uv venv --python 3.12 --python-preference only-managed $HOME/myscratch/venvs/torch
 #   uv pip install --python $HOME/myscratch/venvs/torch/bin/python torch
-VENV=${VENV:-$HOME/myscratch/venvs/torch}
+[[ $VENV = /* ]] || VENV=$HOME/$VENV
 if [ ! -x "$VENV/bin/python" ]; then
     echo "error: no virtualenv at $VENV, create it on the login node first (see above)" >&2
     exit 1
@@ -37,7 +48,8 @@ fi
 setup_env() {
     source "$VENV/bin/activate"
     export XDG_CACHE_HOME="${SLURM_TMPDIR:-/tmp}/cache"
-    export HF_HUB_OFFLINE=1 PIP_NO_INDEX=1 UV_OFFLINE=1
+    HF_HUB_OFFLINE=1 PIP_NO_INDEX=1 UV_OFFLINE=1
+    export HF_HUB_OFFLINE PIP_NO_INDEX UV_OFFLINE
 }
 export VENV
 
@@ -56,8 +68,8 @@ if device.type == "cuda":
 
 model = torch.nn.Sequential(torch.nn.Linear(1024, 4096), torch.nn.ReLU(), torch.nn.Linear(4096, 10)).to(device)
 model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local] if device.type == "cuda" else None)
-opt = torch.optim.SGD(model.parameters(), lr=0.01)
-steps, batch = int(os.environ.get("STEPS", 200)), 256
+opt = torch.optim.SGD(model.parameters(), lr=float(os.environ["LEARNING_RATE"]))
+steps, batch = int(os.environ["STEPS"]), int(os.environ["BATCH_SIZE"])
 
 start = time.time()
 for step in range(steps):
@@ -84,10 +96,10 @@ PY
 # torchrun's rendezvous runs on the first node of the job. Port below the range of the
 # bujang SOCKS proxy (20000-39999)
 MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
-export MASTER_ADDR
+PYTHONUNBUFFERED=1
+export MASTER_ADDR PYTHONUNBUFFERED
 export MASTER_PORT=$((15000 + SLURM_JOB_ID % 5000))
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
-export PYTHONUNBUFFERED=1
 export -f setup_env
 
 echo "job $SLURM_JOB_ID: $SLURM_JOB_NUM_NODES node(s) $SLURM_JOB_NODELIST, rendezvous $MASTER_ADDR:$MASTER_PORT"

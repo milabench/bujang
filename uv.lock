@@ -82,15 +82,18 @@ wheels = [
 
 [[package]]
 name = "bujang"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "apscheduler" },
     { name = "argklass" },
     { name = "croniter" },
+    { name = "fastapi" },
     { name = "filelock" },
+    { name = "mcp" },
     { name = "pyyaml" },
     { name = "sqlalchemy" },
+    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.optional-dependencies]
@@ -104,24 +107,14 @@ dev = [
     { name = "ruff" },
     { name = "uvicorn" },
 ]
-fastapi = [
-    { name = "fastapi" },
-    { name = "uvicorn", extra = ["standard"] },
-]
 flask = [
     { name = "flask" },
 ]
 mcp = [
-    { name = "mcp" },
     { name = "requests" },
-    { name = "uvicorn" },
 ]
 mila = [
     { name = "bujang-mila" },
-]
-server = [
-    { name = "fastapi" },
-    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
@@ -130,14 +123,13 @@ requires-dist = [
     { name = "argklass" },
     { name = "bujang-mila", marker = "extra == 'mila'", editable = "contrib/bujang-mila" },
     { name = "croniter" },
+    { name = "fastapi" },
     { name = "fastapi", marker = "extra == 'dev'" },
-    { name = "fastapi", marker = "extra == 'fastapi'" },
-    { name = "fastapi", marker = "extra == 'server'" },
     { name = "filelock" },
     { name = "flask", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "flask", marker = "extra == 'flask'", specifier = ">=2.3" },
     { name = "httpx", marker = "extra == 'dev'" },
-    { name = "mcp", marker = "extra == 'mcp'" },
+    { name = "mcp", specifier = ">=2" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pytest-asyncio", marker = "extra == 'dev'" },
     { name = "pytest-cov", marker = "extra == 'dev'" },
@@ -146,15 +138,13 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "sqlalchemy", specifier = ">=2.0" },
     { name = "uvicorn", marker = "extra == 'dev'" },
-    { name = "uvicorn", marker = "extra == 'mcp'" },
-    { name = "uvicorn", extras = ["standard"], marker = "extra == 'fastapi'" },
-    { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'" },
+    { name = "uvicorn", extras = ["standard"] },
 ]
-provides-extras = ["fastapi", "flask", "mcp", "server", "mila", "dev"]
+provides-extras = ["fastapi", "server", "mcp", "flask", "mila", "dev"]
 
 [[package]]
 name = "bujang-mila"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "contrib/bujang-mila" }
 
 [[package]]

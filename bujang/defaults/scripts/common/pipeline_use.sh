@@ -11,12 +11,17 @@
 #   - copying the result into ./output/ so it comes back with the job folder
 #     (the work folder stays on the cluster).
 #
-# Change: WORK_ROOT (same value as in pipeline_prepare.sh) and the commands.
+# Change: WORK_ROOT in the arguments (same value as in pipeline_prepare.sh) and the commands.
+
+# ---- Arguments
+# work folder of the runs, relative to $HOME or absolute, shared with the compute nodes (same in pipeline_prepare.sh)
+export WORK_ROOT=scratch/bujang-work
 
 # {START}
 set -euo pipefail
 
-WORK_ROOT=${WORK_ROOT:-$HOME/scratch/bujang-work}
+# ---- Script
+[[ $WORK_ROOT = /* ]] || WORK_ROOT=$HOME/$WORK_ROOT
 WORK="$WORK_ROOT/${JR_PIPELINE_ID:?run this script as a pipeline step}"
 
 if [ ! -f "$WORK/prepared.txt" ]; then

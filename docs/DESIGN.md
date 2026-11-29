@@ -33,6 +33,7 @@ for MFA clusters.
     log.stdout  log.stderr
     meta/                           # bookkeeping
       prologue.txt  epilogue.txt    #   written on the cluster by the hooks
+      job_info.json  end.txt        #   written on the cluster by the START / END blocks
       state  control  dm.status ... #   written on the cluster: ssh step state
       job_id.txt  cluster.txt       #   written in the local mirror at submission
       executor.txt                  #   local mirror, ssh steps only ("ssh <host>")
@@ -53,6 +54,12 @@ for MFA clusters.
   before a remote folder is cleaned up. The researcher keeps logs, accounting and
   outputs locally after the cluster scratch is purged, and the UI reads from the
   local mirror instead of hitting the cluster on every request.
+* **Job hooks at known places.** bujang adds its bookkeeping to the job script at submission:
+  at the `# {START}` / `# {END}` lines of the script when it has them, after the `#SBATCH`
+  header otherwise, always between `# >>> bujang <NAME> ... >>>` / `# <<< bujang <NAME> <<<`
+  markers. Every path that reads a submitted script back (rerun, save as template, job script
+  route, scheduled-job template diff) turns the blocks back into the placeholders
+  (`slurm.template_form`), so expansion is idempotent. See README, "Script placeholders".
 * **Cluster quirks are handled with SSH, not with infrastructure.** Compute nodes
   without internet get a SOCKS proxy back to the login node, epilogues run on the login
   node over ssh when the job exits, and data-mover steps coordinate with Slurm jobs
@@ -70,7 +77,7 @@ It ships as two installable packages from this one repository:
 
 | Package | Path | Install from another repo |
 |---|---|---|
-| Python `bujang` | `bujang/` (package dir), `pyproject.toml` at repo root | `uv add "bujang @ git+https://github.com/milabench/bujang"` or `[tool.uv.sources] bujang = { path = "../bujang", editable = true }` |
+| Python `bujang` | `bujang/` (package dir), `pyproject.toml` at repo root | `uv add "bujang @ git+https://github.com/milabench/bujang@v0.1.0"` or `[tool.uv.sources] bujang = { path = "../bujang", editable = true }` |
 | npm `@bujang/ui` | `ui/` | `"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.0/bujang-ui-0.1.0.tgz"` (release tarball, `dist/` built) or `"file:../bujang/ui"` for development (`npm install` in `bujang/ui` first) |
 
 Releases: a tag `v<version>` runs `.github/workflows/release.yml`, which attaches
@@ -143,6 +150,9 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   standalone pyproject; the first one is `contrib/bujang-mila` (Mila clusters). Until
   those plugins are on an index, the extras point at them with a direct git reference
   (`bujang-mila @ git+https://github.com/milabench/bujang#subdirectory=contrib/bujang-mila`).
+  pip follows that URL, uv refuses URL dependencies of dependencies: uv users name the plugin
+  directly (`"bujang-mila @ git+https://github.com/milabench/bujang@v0.1.0#subdirectory=contrib/bujang-mila"`
+  or the release wheel), see the README.
 * **User YAML**: any number of extra files or dirs, given through
   `BujangConfig(config_paths=[...])`, the env var `BUJANG_CONFIG` (os.pathsep-separated),
   `bujang serve --config path.yaml` (repeatable), and `~/.config/bujang/*.yaml` if present.

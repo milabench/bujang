@@ -19,9 +19,19 @@ prompt (keys, an agent, or a ControlMaster for MFA clusters).
 # standalone server, from a release (wheel with the built UI, no Node needed)
 uv tool install "bujang[server] @ https://github.com/milabench/bujang/releases/download/v0.1.0/bujang-0.1.0-py3-none-any.whl"
 
-uv add "bujang[server] @ git+https://github.com/milabench/bujang"     # from git (builds the UI: needs npm)
-uv add "bujang[fastapi,mila] @ git+https://github.com/milabench/bujang"   # + the Mila clusters plugin
+uv add "bujang[server] @ git+https://github.com/milabench/bujang@v0.1.0"   # from git (builds the UI: needs npm)
+
+# + the Mila clusters plugin. With uv, name the plugin itself (see below)
+uv add "bujang[fastapi] @ git+https://github.com/milabench/bujang@v0.1.0" \
+       "bujang-mila @ git+https://github.com/milabench/bujang@v0.1.0#subdirectory=contrib/bujang-mila"
+pip install "bujang[fastapi,mila] @ git+https://github.com/milabench/bujang@v0.1.0"   # pip: the extra works
 ```
+
+The `mila` extra points at `bujang-mila` with a git URL. pip follows it, uv does not
+("Package `bujang-mila` was included as a URL dependency. URL dependencies must be expressed as
+direct requirements"): uv users list `bujang-mila` directly, from git as above or from the release
+wheel, `"bujang-mila @ https://github.com/milabench/bujang/releases/download/v0.1.0/bujang_mila-0.1.0-py3-none-any.whl"`.
+Pin a tag (`@v0.1.0`) rather than the default branch.
 
 The wheel and the sdist ship the built UI (`bujang/cli/serve/static`). Building from a git
 checkout runs `npm ci && npm run build:app` in `ui/` when it is missing (setup.py), and fails with
@@ -107,10 +117,95 @@ the `BUJANG_CONFIG` ones instead of replacing them.
 Example scripts and pipelines (hello world, job array, pipelines that prepare on the login node and
 run offline, ...) come with bujang and the Mila plugin: see [docs/EXAMPLES.md](docs/EXAMPLES.md).
 
+Job scripts can say where bujang puts its bookkeeping with `# {START}` / `# {END}` lines, see
+[Script placeholders](#script-placeholders).
+
 Secrets in scripts (`{{ secrets.NAME }}`) come from the environment, Bitwarden (`bw`),
 `secrets.toml` / `.secrets` in the local cache, or `BUJANG_SECRET_CMD`. Bitwarden takes
 `BujangConfig(bitwarden_collection=..., bitwarden_session=...)` (or `BUJANG_BW_COLLECTION` /
 `BW_SESSION`); `create_default_store(root, collection=..., session=...)` builds the same chain.
+
+## Script placeholders
+
+At submission bujang adds its hooks to the job script: `$JR_JOB_ID` / `$JR_JOB_DIR`, a snapshot of
+the job, the SOCKS proxy (`proxy: true`) and the EXIT trap that runs `epilogue.sh` on the login
+node. A script chooses where with two optional lines, each at most once (a line that is exactly
+`# {START}` or `# {END}`, surrounding spaces allowed; a repeated one, or `# {END}` before
+`# {START}`, is a 400 error):
+
+* `# {START}`: exports `JR_JOB_ID` and `JR_JOB_DIR` (written in at submission), `mkdir -p
+  "$JR_JOB_DIR/meta"`, snapshots `scontrol show job --json` into `meta/job_info.json` (the job
+  entry, `.jobs[0]`, with `jq`; without `jq` the raw output goes to `meta/job_info.raw.json`), then
+  the proxy hook and the EXIT trap. It never fails the job, never turns on `set -x` and prints no
+  secret. Put the arguments and `{{ secrets.NAME }}` lines above it and `set -x` below it: what
+  is above `# {START}` stays above it.
+* `# {END}`: snapshots `meta/job_info.json` again and writes the time to `meta/end.txt`. It runs
+  only if the script gets there: under `set -e` a failing script never reaches it. The EXIT trap
+  (epilogue, `meta/epilogue.txt` with the exit code) is what always runs, so END is an extra hook,
+  not a replacement.
+* Without `# {START}` its content goes after the shebang / `#SBATCH` header, as before (with only
+  `# {END}` too). Without `# {END}` there is no END block. ssh steps of a pipeline (outside of
+  Slurm) get START / END without the Slurm hooks, and are run as is without placeholders.
+
+The snapshot is `meta/job_info.json` and not `meta/info.json`: `info.json` is the local mirror's
+cache of the same `scontrol` entry, written once the job is over, and a running-state copy from the
+cluster would replace it at the next rsync.
+
+Everything bujang inserts sits between markers, `# >>> bujang START (inserted at submit) >>>` ...
+`# <<< bujang START <<<` (also `END`, `HOOKS` for the after-header fallback and `PIPELINE` for the
+`JR_PIPELINE_*` of pipeline steps). Saving a submitted script as a template, editing a job to
+resubmit it (`GET /api/slurm/jobs/<id>/script`: `script` without the blocks, `raw_script` as
+submitted), the scheduled-job template diff and a rerun turn the blocks back into the placeholders
+(and drop `HOOKS` / `PIPELINE`), so templates never collect inserted code and a rerun replaces
+the blocks instead of repeating them. Submitting an expanded script expands it again cleanly.
+
+```bash
+# ---- Arguments
+export FOO={{ secrets.FOO }}     # before `set -x`: not traced
+
+# {START}
+
+set -ex
+# --- Script
+python train.py
+
+# {END}
+```
+
+is submitted (job `train_ab12cd34`, no proxy) as:
+
+```bash
+# ---- Arguments
+export FOO=<the secret>
+
+# >>> bujang START (inserted at submit) >>>
+# --- job folder and bookkeeping (it does not turn on tracing, nothing secret is printed) ---
+export JR_JOB_ID=train_ab12cd34
+export JR_JOB_DIR="$(eval echo ~/scratch/bujang/train_ab12cd34)"
+mkdir -p "$JR_JOB_DIR/meta" 2>/dev/null || true
+__jr_job_info() {   # scontrol | jq '.jobs[0]' > meta/job_info.json, best effort
+    ...
+}
+__jr_job_info || true
+# --- jobrunner epilogue: run bookkeeping on the login node (has internet) ---
+__jr_epilogue() { ... ssh <login> "... bash ~/scratch/bujang/train_ab12cd34/epilogue.sh" ... }
+trap __jr_epilogue EXIT
+# <<< bujang START <<<
+
+set -ex
+# --- Script
+python train.py
+
+# >>> bujang END (inserted at submit) >>>
+# --- end of the script: only reached when it gets here (not under `set -e` after a failure,
+# the EXIT trap / epilogue is what always runs) ---
+__jr_job_info 2>/dev/null || true
+date -Is > "$JR_JOB_DIR/meta/end.txt" 2>/dev/null || true
+# <<< bujang END <<<
+```
+
+The blocks are `bujang/scripts/hook_start.sh`, `hook_proxy.sh`, `hook_epilogue.sh` and
+`hook_end.sh` (`BujangConfig.scripts_dir` to use your own).
 
 ## Include it in a FastAPI app
 

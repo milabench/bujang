@@ -17,6 +17,8 @@
 #   - picking a setting per task from a list.
 #
 # Change: --array, the SETTINGS list (one entry per task) and run_task.
+
+# {START}
 set -euo pipefail
 
 SETTINGS=(0.1 0.01 0.001 0.0001)
@@ -35,3 +37,5 @@ run_task() {
 mkdir -p output
 run_task "$VALUE" > "output/task_${TASK}.txt"
 log "done: output/task_${TASK}.txt"
+
+# {END}

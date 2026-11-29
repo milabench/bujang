@@ -922,13 +922,18 @@ class Bujang:
             if data.get("pipeline_log"):
                 epilogue += S.pipeline_epilogue(data.get("pipeline_step", ""), data["pipeline_log"])
 
-            resolved_script = S.inject_epilogue_hook(
-                resolved_script,
-                remote_dir,
-                cluster_ctx.login_host,
-                proxy=bool(data.get("proxy", cluster_ctx.proxy)),
-                scripts_dir=self.scripts_dir,
-            )
+            # `# {START}` / `# {END}` expanded, hooks at `# {START}` or after the #SBATCH header
+            try:
+                resolved_script = S.inject_epilogue_hook(
+                    resolved_script,
+                    remote_dir,
+                    cluster_ctx.login_host,
+                    proxy=bool(data.get("proxy", cluster_ctx.proxy)),
+                    scripts_dir=self.scripts_dir,
+                    jr_job_id=jr_job_id,
+                )
+            except S.PlaceholderError as e:
+                return {"error": str(e)}
 
             result = self.remote_command(self.ssh_host(), f"'mkdir -p {remote_dir}'")
             if not result["success"]:
@@ -1008,6 +1013,15 @@ class Bujang:
                     data.get("epilogue") or self._default_script("epilogue.sh"), self.secret_store
                 )
             except ValueError as e:
+                return {"error": str(e)}
+
+            # `# {START}` / `# {END}`: job folder, snapshot, end.txt (no slurm hooks outside of slurm).
+            # Without placeholders the script is run as is.
+            try:
+                resolved_script = S.expand_placeholders(
+                    resolved_script, jr_job_id, remote_dir, scripts_dir=self.scripts_dir, fallback=False
+                )
+            except S.PlaceholderError as e:
                 return {"error": str(e)}
 
             runner = self._render_script(
@@ -1525,11 +1539,26 @@ class Bujang:
             with open(new_local_script) as fp:
                 script_text = fp.read()
             resolved_text = resolve_secrets(script_text, self.secret_store)
-            # The epilogue hook embeds the job folder, point it to the new job
-            resolved_text = resolved_text.replace(old_jr_job_id, new_jr_job_id)
+            if S.has_bujang_blocks(resolved_text):
+                # bujang's blocks expanded again for the new job (replaced, not repeated),
+                # with the proxy setting of the first submission
+                options = S.block_options(resolved_text, "START") or S.block_options(resolved_text, "HOOKS") or []
+                ctx = self.current_cluster()
+                resolved_text = S.inject_epilogue_hook(
+                    resolved_text,
+                    new_remote_dir,
+                    ctx.login_host,
+                    proxy="proxy" in options,
+                    scripts_dir=self.scripts_dir,
+                    jr_job_id=new_jr_job_id,
+                )
+            else:
+                # older jobs: unmarked hooks that embed the job folder, point them to the new job
+                resolved_text = resolved_text.replace(old_jr_job_id, new_jr_job_id)
             with open(new_local_script, "w") as fp:
                 fp.write(resolved_text)
         except ValueError as e:
+            # also S.PlaceholderError
             return {"error": str(e)}, 400
 
         result = self.local_command("cat", old_cmd_path)
@@ -1624,7 +1653,13 @@ class Bujang:
                         else:
                             sbatch_args.append(token)
 
-            return {"script": script_content, "sbatch_args": sbatch_args, "job_name": job_name}
+            # script: what the user wrote (placeholders, without bujang's blocks), raw_script: as submitted
+            return {
+                "script": S.template_form(script_content),
+                "raw_script": script_content,
+                "sbatch_args": sbatch_args,
+                "job_name": job_name,
+            }
         except Exception as e:
             return {"error": str(e)}, 500
 
@@ -1660,6 +1695,11 @@ class Bujang:
         try:
             if not body:
                 return {"error": "No data provided"}, 400
+
+            try:
+                S.check_placeholders(body.get("script", ""))
+            except S.PlaceholderError as e:
+                return {"error": str(e)}, 400
 
             result = self.submit_slurm(body)
 
@@ -1848,6 +1888,13 @@ class Bujang:
 
             if not content:
                 return {"error": "Template content is required"}, 400
+
+            # a script taken from a submitted job: without what bujang inserted
+            content = S.template_form(content)
+            try:
+                S.check_placeholders(content)
+            except S.PlaceholderError as e:
+                return {"error": str(e)}, 400
 
             # over the existing one, saved in <save root>/<cluster>/
             script_file = self.templates.template_save_path(template_name)
@@ -2070,6 +2117,18 @@ class Bujang:
         except Exception as e:
             traceback.print_exc()
             return {"error": f"Invalid pipeline: {str(e)}"}, 400
+
+        # a step script with a repeated `# {START}` / `# {END}` would fail in the background
+        root = definition.get("definition", definition) if definition.get("type") == "pipeline" else definition
+        for step in _run_steps(root):
+            try:
+                text = self.templates.read_template(step.get("script"))
+            except Exception:
+                continue  # reported by the submission
+            try:
+                S.check_placeholders(text)
+            except S.PlaceholderError as e:
+                return {"error": f"{step.get('script')}: {e}"}, 400
 
         self._pipeline_submissions[pipeline.job_id] = {
             "status": "submitting",

@@ -6,6 +6,12 @@ with the other templates, and through the API
 header comment saying what it shows and what to change. Open one, edit it, and save it: the copy
 goes to your own scripts folder (`<local cache>/scripts/`), which wins over the shipped one.
 
+Every example has a `# {START}` line before `set -euo pipefail` and a `# {END}` line at the end:
+bujang puts its bookkeeping there at submission (`$JR_JOB_ID` / `$JR_JOB_DIR`, `meta/job_info.json`,
+the proxy and exit hooks; `meta/end.txt` at the end). Settings and `{{ secrets.NAME }}` go above
+`# {START}` and before any `set -x`. See [Script placeholders](../README.md#script-placeholders)
+for what is inserted.
+
 ## Built-in, any cluster (`bujang/defaults/scripts/common/`)
 
 `common/` is searched for every cluster, after the cluster's own folder.

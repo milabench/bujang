@@ -13,6 +13,8 @@
 # <run id> is $JR_PIPELINE_ID, shared by the steps of one pipeline run.
 #
 # Change: run_training (your command), WORK_ROOT.
+
+# {START}
 set -euo pipefail
 
 # /etc/profile.d sets SCRATCH to a folder that may not exist: $HOME/myscratch then
@@ -48,3 +50,5 @@ run_training() {
     mv -f mnist_cnn.pt "$RUN_DIR/"
 }
 run_training 2>&1 | tee "$RUN_DIR/train.log"
+
+# {END}

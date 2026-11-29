@@ -13,10 +13,17 @@
 #     whatever the job writes to ./output/ comes back to your machine with the job folder.
 #   - #SBATCH defaults: the profile picked in the UI is passed to sbatch on the command line,
 #     and command line arguments win over the #SBATCH lines.
-#   - secrets: {{ secrets.NAME }} is replaced by the secret NAME when the job is submitted
+#   - secrets: write {{ secrets.<NAME> }} (double braces) to have the secret <NAME> filled in at submit
 #     (Secrets in the UI); the uploaded script.sbatch holds the value, mind who can read it.
+#     Set them above `# {START}` and before any `set -x`, so their value is not traced.
+#   - `# {START}` / `# {END}`: bujang puts its bookkeeping there when the job is submitted.
+#     START exports $JR_JOB_ID / $JR_JOB_DIR, snapshots the job (meta/job_info.json) and sets
+#     the exit hook; END snapshots it again and writes meta/end.txt. END is only reached when
+#     the script gets there: the exit hook (epilogue) runs in every case.
 #
 # Change: the #SBATCH lines (or pick a profile), and the commands at the end.
+
+# {START}
 set -euo pipefail
 
 echo "hello from $(hostname) at $(date -Is)"
@@ -30,3 +37,5 @@ mkdir -p output
     echo "cpus=${SLURM_CPUS_PER_TASK:-1}"
     echo "date=$(date -Is)"
 } > output/hello.txt
+
+# {END}

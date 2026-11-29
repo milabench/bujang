@@ -13,6 +13,8 @@
 # <run id> is $JR_PIPELINE_ID, shared by the steps of one pipeline run.
 #
 # Change: run_training (your command), WORK_ROOT.
+
+# {START}
 set -euo pipefail
 
 SCRATCH=${SCRATCH:-$HOME/links/scratch}
@@ -56,3 +58,5 @@ run_training() {
     mv -f mnist_cnn.pt "$RUN_DIR/"
 }
 run_training 2>&1 | tee "$RUN_DIR/train.log"
+
+# {END}

@@ -15,6 +15,8 @@
 #   - a failure (non-zero exit) here cancels the next step: it waits with afterok.
 #
 # Change: WORK_ROOT (a filesystem the compute nodes share, e.g. scratch) and the commands.
+
+# {START}
 set -euo pipefail
 
 WORK_ROOT=${WORK_ROOT:-$HOME/scratch/bujang-work}
@@ -24,3 +26,5 @@ MESSAGE=${MESSAGE-"prepared by step 1"}
 mkdir -p "$WORK"
 echo "$MESSAGE ($(hostname), $(date -Is))" > "$WORK/prepared.txt"
 echo "wrote $WORK/prepared.txt"
+
+# {END}

@@ -5,8 +5,17 @@
 (`bujang_mila/config/nodes/*.yaml`, `profiles.yaml`).
 
 ```bash
-uv pip install 'bujang[mila]'
+pip install "bujang[mila] @ git+https://github.com/milabench/bujang@v0.1.0"
+
+# uv: name the plugin itself, uv does not follow the git URL of the `mila` extra
+# ("URL dependencies must be expressed as direct requirements")
+uv add "bujang @ git+https://github.com/milabench/bujang@v0.1.0" \
+       "bujang-mila @ git+https://github.com/milabench/bujang@v0.1.0#subdirectory=contrib/bujang-mila"
+# or the release wheel
+uv add "bujang-mila @ https://github.com/milabench/bujang/releases/download/v0.1.0/bujang_mila-0.1.0-py3-none-any.whl"
 ```
+
+Pin a tag (`@v0.1.0`) rather than the default branch.
 
 Installed, the clusters show up in `bujang serve` with no other setup
 (`GET /api/slurm/config/sources` shows them coming from `mila`). Override a field in a
@@ -41,4 +50,5 @@ connection (ControlMaster) until `ControlPersist` expires.
 CPU one on `trillium`), and for the clusters whose compute nodes have no internet (rorqual, tamia,
 trillium-gpu, lynx) two pipelines that prepare where there is internet and run offline: see
 [docs/EXAMPLES.md](../../docs/EXAMPLES.md). Rorqual and tamIA got a `login` node type (ssh
-executor on the login node) for those steps.
+executor on the login node) for those steps. The examples use `# {START}` / `# {END}` for bujang's
+bookkeeping (see [Script placeholders](../../README.md#script-placeholders)).

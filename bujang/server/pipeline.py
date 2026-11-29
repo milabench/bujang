@@ -8,6 +8,7 @@ import shlex
 from dataclasses import dataclass, field
 
 from ..constant import AFTER_OK
+from .slurm import _after_header, _block, restore_placeholders
 
 #
 # A pipeline is a tree of jobs: sequential nodes chain their children, parallel nodes
@@ -81,7 +82,8 @@ def _with_pipeline_env(script, pipeline, job, log):
     """Let the steps of a run find each other: they share JR_PIPELINE_ID (e.g. a work folder on scratch).
     The step also logs its start in the pipeline log.
 
-    Inserted after the shebang / #SBATCH header so sbatch directives are still honored.
+    Inserted after the shebang / #SBATCH header so sbatch directives are still honored, in a
+    PIPELINE block (removed again by slurm.template_form).
     """
     env = (
         "# --- jobrunner pipeline ---\n"
@@ -98,14 +100,9 @@ def _with_pipeline_env(script, pipeline, job, log):
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             raise RuntimeError(f"Invalid environment variable name: {key}")
         env += f"export {key}={shlex.quote(str(value))}\n"
-    lines = script.splitlines(keepends=True)
-    idx = 0
-    for i, line in enumerate(lines):
-        if line.strip() == "" or line.startswith("#"):
-            idx = i + 1
-        else:
-            break
-    return "".join(lines[:idx]) + env + "".join(lines[idx:])
+    # a PIPELINE block of a script taken from a submitted step is replaced, not repeated
+    script = restore_placeholders(script, keep=("START", "END", "HOOKS"))
+    return _after_header(script, _block("PIPELINE", env))
 
 
 class JobNode:

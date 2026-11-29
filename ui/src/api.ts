@@ -374,7 +374,10 @@ export const getSlurmJobCluster = async (jrJobId: string): Promise<{ cluster: st
 };
 
 export const getSlurmJobScript = async (jrJobId: string): Promise<{
+    /** as written: `# {START}` / `# {END}`, without the blocks bujang inserted at submission */
     script: string;
+    /** script.sbatch as submitted */
+    raw_script?: string;
     sbatch_args: string[];
     job_name: string;
     error?: string;

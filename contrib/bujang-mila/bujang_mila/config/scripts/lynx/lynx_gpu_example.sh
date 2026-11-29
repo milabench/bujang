@@ -19,6 +19,8 @@
 #   - results: ./ is the bujang job folder, output/ comes back to your machine with it.
 #
 # Change: the resources, VENV, train.py.
+
+# {START}
 set -euo pipefail
 
 # --- environment: the compute nodes have NO internet and no module system for python: use a
@@ -99,3 +101,5 @@ srun --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --ntasks-per
         --rdzv-id="$SLURM_JOB_ID" --rdzv-backend=c10d --rdzv-endpoint="$MASTER_ADDR:$MASTER_PORT" \
         train.py
 '
+
+# {END}

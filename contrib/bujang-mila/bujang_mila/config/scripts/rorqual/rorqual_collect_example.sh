@@ -14,6 +14,8 @@
 # <run id> is $JR_PIPELINE_ID, shared by the steps of one pipeline run.
 #
 # Change: what is copied (MAX_SIZE), KEEP_WORK, WORK_ROOT.
+
+# {START}
 set -euo pipefail
 
 SCRATCH=${SCRATCH:-$HOME/links/scratch}
@@ -47,3 +49,5 @@ if [ "${KEEP_WORK:-1}" = 0 ]; then
     rm -rf "$WORK"
     echo "removed $WORK"
 fi
+
+# {END}

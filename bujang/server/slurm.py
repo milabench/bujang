@@ -21,6 +21,7 @@ meta/cluster.txt, meta/job_id.txt, meta/executor.txt (ssh steps) and cached sacc
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from dataclasses import dataclass
 
@@ -302,34 +303,213 @@ def render_script(name, scripts_dir=None, **values):
     return text
 
 
-def _after_header(script, text):
-    """Insert `text` after the leading shebang / #SBATCH header so sbatch directives are still honored"""
-    lines = script.splitlines(keepends=True)
+#
+# Job hooks and the `# {START}` / `# {END}` placeholders of the job scripts
+#
+# A script may contain a line `# {START}` and/or `# {END}` (each at most once, surrounding
+# whitespace allowed). At submission bujang replaces them with its blocks, wrapped in markers:
+#
+#   # >>> bujang START (inserted at submit) >>>     JR_JOB_ID / JR_JOB_DIR, meta/, scontrol
+#   ...                                             snapshot, proxy hook, EXIT trap (epilogue)
+#   # <<< bujang START <<<
+#   # >>> bujang END (inserted at submit) >>>       snapshot again, meta/end.txt
+#   ...
+#   # <<< bujang END <<<
+#
+# Without `# {START}` the START content goes after the shebang / #SBATCH header, in a HOOKS
+# block. Pipeline steps also get a PIPELINE block (their JR_PIPELINE_* environment).
+# `template_form` turns a submitted script back into what the user wrote (START / END blocks
+# become the placeholders again, HOOKS / PIPELINE blocks are removed), so templates never
+# collect inserted code and a submitted script can be submitted again.
+#
+PLACEHOLDERS = ("START", "END")
+BLOCK_NAMES = ("START", "END", "HOOKS", "PIPELINE")
+
+_PLACEHOLDER_RE = re.compile(r"^([ \t]*)# \{(START|END)\}[ \t]*$")
+_OPEN_RE = re.compile(r"^([ \t]*)# >>> bujang (START|END|HOOKS|PIPELINE)\b(.*)>>>[ \t]*$")
+
+
+class PlaceholderError(ValueError):
+    """A script with an invalid use of the `# {START}` / `# {END}` placeholders (HTTP 400)"""
+
+
+def _line(line):
+    return line.rstrip("\r\n")
+
+
+def _block_open(name, indent="", options=()):
+    extra = "".join(f", {o}" for o in options)
+    return f"{indent}# >>> bujang {name} (inserted at submit{extra}) >>>\n"
+
+
+def _block_close(name, indent=""):
+    return f"{indent}# <<< bujang {name} <<<\n"
+
+
+def _block(name, body, indent="", options=()):
+    if body and not body.endswith("\n"):
+        body += "\n"
+    return _block_open(name, indent, options) + body + _block_close(name, indent)
+
+
+def _find_blocks(lines):
+    """(start, end, name, indent, options) of the marked blocks, end inclusive"""
+    blocks = []
+    i = 0
+    while i < len(lines):
+        m = _OPEN_RE.match(_line(lines[i]))
+        if m:
+            indent, name, rest = m.group(1), m.group(2), m.group(3)
+            close = f"# <<< bujang {name} <<<"
+            for j in range(i + 1, len(lines)):
+                if _line(lines[j]).strip() == close:
+                    options = rest.strip().strip("()").split(",")[1:]
+                    blocks.append((i, j, name, indent, [o.strip() for o in options]))
+                    i = j
+                    break
+        i += 1
+    return blocks
+
+
+def has_bujang_blocks(script):
+    return bool(_find_blocks((script or "").splitlines(keepends=True)))
+
+
+def block_options(script, name):
+    """Options written in the opening marker of a block (e.g. ["proxy"]), None without the block"""
+    for _, _, block_name, _, options in _find_blocks((script or "").splitlines(keepends=True)):
+        if block_name == name:
+            return options
+    return None
+
+
+def restore_placeholders(script, keep=()):
+    """START / END blocks back to their placeholder, the other blocks (HOOKS, PIPELINE) removed
+    unless their name is in `keep`"""
+    lines = (script or "").splitlines(keepends=True)
+    out = []
+    pos = 0
+    for start, end, name, indent, _ in _find_blocks(lines):
+        out.extend(lines[pos:start])
+        if name in keep:
+            out.extend(lines[start : end + 1])
+        elif name in PLACEHOLDERS:
+            eol = "\r\n" if lines[end].endswith("\r\n") else ("\n" if lines[end].endswith("\n") else "")
+            out.append(f"{indent}# {{{name}}}{eol}")
+        pos = end + 1
+    out.extend(lines[pos:])
+    return "".join(out)
+
+
+def template_form(script):
+    """The script as the user wrote it, without anything bujang inserted at submission"""
+    return restore_placeholders(script)
+
+
+def find_placeholders(script):
+    """{name: line index} of the placeholders; PlaceholderError if one is repeated or out of order"""
+    found = {}
+    for i, line in enumerate((script or "").splitlines()):
+        m = _PLACEHOLDER_RE.match(line)
+        if not m:
+            continue
+        name = m.group(2)
+        if name in found:
+            raise PlaceholderError(
+                f"'# {{{name}}}' appears more than once in the script (lines {found[name] + 1} and {i + 1}),"
+                " it can be used at most once"
+            )
+        found[name] = i
+    if "START" in found and "END" in found and found["END"] < found["START"]:
+        raise PlaceholderError(
+            f"'# {{END}}' (line {found['END'] + 1}) comes before '# {{START}}' (line {found['START'] + 1})"
+        )
+    return found
+
+
+def check_placeholders(script):
+    """Raise PlaceholderError for an invalid use of the placeholders (also in already expanded scripts)"""
+    find_placeholders(restore_placeholders(script, keep=("PIPELINE",)))
+
+
+def _header_end(lines):
+    """Index of the first line after the leading shebang / #SBATCH header (comments and blank lines).
+
+    It stops at a placeholder or a bujang block, so what is inserted after the header goes before them.
+    """
     idx = 0
     for i, line in enumerate(lines):
-        if line.strip() == "" or line.startswith("#"):
+        text = _line(line)
+        if _PLACEHOLDER_RE.match(text) or _OPEN_RE.match(text):
+            break
+        if text.strip() == "" or text.startswith("#"):
             idx = i + 1
         else:
             break
-    return "".join(lines[:idx]) + text + "".join(lines[idx:])
+    return idx
 
 
-def inject_epilogue_hook(script, remote_dir, login_host=None, proxy=False, scripts_dir=None):
-    """Make the compute node ssh back to the login node to run epilogue.sh on exit.
+def _after_header(script, text):
+    """Insert `text` after the leading shebang / #SBATCH header so sbatch directives are still honored"""
+    lines = script.splitlines(keepends=True)
+    idx = _header_end(lines)
+    head = "".join(lines[:idx])
+    if head and not head.endswith("\n"):
+        head += "\n"
+    return head + text + "".join(lines[idx:])
 
-    The hooks (hook_proxy.sh, hook_epilogue.sh) are inserted after the leading
-    shebang/#SBATCH header so sbatch directives are still honored. The epilogue
-    is best effort: it never changes the job exit code.
-    """
-    values = dict(
-        LOGIN_HOST=login_host or "${SLURM_SUBMIT_HOST}",
-        JOB_DIR=remote_dir,
-    )
+
+def job_hooks(remote_dir, login_host=None, proxy=False, scripts_dir=None):
+    """hook_proxy.sh (if `proxy`) and hook_epilogue.sh: the compute node runs epilogue.sh on the login
+    node when the job exits (EXIT trap). The epilogue is best effort: it never changes the exit code."""
+    values = dict(LOGIN_HOST=login_host or "${SLURM_SUBMIT_HOST}", JOB_DIR=remote_dir)
     hook = ""
     if proxy:
         hook += render_script("hook_proxy.sh", scripts_dir, **values)
     hook += render_script("hook_epilogue.sh", scripts_dir, **values)
-    return _after_header(script, hook)
+    return hook
+
+
+def expand_placeholders(script, jr_job_id, remote_dir, hooks="", options=(), scripts_dir=None, fallback=True):
+    """Replace `# {START}` / `# {END}` with bujang's blocks (see above), idempotent.
+
+    `hooks`: inserted at the end of the START content (proxy, EXIT trap). Without `# {START}`, the
+    START content goes after the header in a HOOKS block when `fallback` or when there is an `# {END}`.
+    """
+    script = restore_placeholders(script or "", keep=("PIPELINE",))
+    found = find_placeholders(script)
+
+    values = dict(JOB_ID=jr_job_id, JOB_DIR=remote_dir)
+    start = render_script("hook_start.sh", scripts_dir, **values) + hooks
+    end = render_script("hook_end.sh", scripts_dir, **values)
+
+    lines = script.splitlines(keepends=True)
+    for name, body in (("END", end), ("START", start)):
+        if name in found:
+            i = found[name]
+            indent = _PLACEHOLDER_RE.match(_line(lines[i])).group(1)
+            text = _block(name, body, indent, options if name == "START" else ())
+            if not lines[i].endswith("\n"):
+                text = text[:-1]
+            lines[i] = text
+    script = "".join(lines)
+
+    if "START" not in found and (fallback or "END" in found):
+        script = _after_header(script, _block("HOOKS", start, options=options))
+    return script
+
+
+def inject_epilogue_hook(script, remote_dir, login_host=None, proxy=False, scripts_dir=None, jr_job_id=None):
+    """The final script of a slurm job: placeholders expanded, hooks at `# {START}` or after the header"""
+    hooks = job_hooks(remote_dir, login_host, proxy, scripts_dir)
+    return expand_placeholders(
+        script,
+        jr_job_id or os.path.basename(remote_dir.rstrip("/")),
+        remote_dir,
+        hooks=hooks,
+        options=("proxy",) if proxy else (),
+        scripts_dir=scripts_dir,
+    )
 
 
 def make_prologue(jr_job_id, remote_dir, user_prologue="", scripts_dir=None):

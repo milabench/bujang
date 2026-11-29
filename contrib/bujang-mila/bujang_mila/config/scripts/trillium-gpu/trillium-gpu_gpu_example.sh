@@ -19,6 +19,8 @@
 #   - results: ./ is the bujang job folder, output/ comes back to your machine with it.
 #
 # Change: --account (per user), the resources, train.py, the packages in setup_env.
+
+# {START}
 set -euo pipefail
 
 # --- environment: on each node, a virtualenv on the node's local disk ($SLURM_TMPDIR) built from
@@ -93,3 +95,5 @@ srun --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --ntasks-per
         --rdzv-id="$SLURM_JOB_ID" --rdzv-backend=c10d --rdzv-endpoint="$MASTER_ADDR:$MASTER_PORT" \
         train.py
 '
+
+# {END}

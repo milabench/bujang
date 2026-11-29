@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import ScheduledJob, ScheduledJobRun
+from .slurm import PlaceholderError, check_placeholders, template_form
 
 if TYPE_CHECKING:
     from .service import Bujang
@@ -69,7 +70,8 @@ class ScheduledJobs:
         content = self.template_content(name)
         if content is None:
             return None
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+        # bujang's inserted blocks do not make a template outdated
+        return hashlib.sha256(template_form(content).encode("utf-8")).hexdigest()
 
     def job_outdated(self, job: ScheduledJob) -> tuple[bool, bool]:
         """(outdated, template_missing) for a job's tracked source template."""
@@ -246,6 +248,12 @@ class ScheduledJobs:
             return {"error": "cron_expression is required"}, 400
         if not script:
             return {"error": "script is required"}, 400
+        # stored as the user wrote it: bujang's blocks are inserted at each submission
+        script = template_form(script)
+        try:
+            check_placeholders(script)
+        except PlaceholderError as e:
+            return {"error": str(e)}, 400
 
         next_run = compute_next_run(cron_expression)
         if next_run is None:
@@ -295,7 +303,12 @@ class ScheduledJobs:
             if "cluster" in data:
                 job.cluster = data["cluster"]
             if "script" in data:
-                job.script = data["script"]
+                script = template_form(data["script"])
+                try:
+                    check_placeholders(script)
+                except PlaceholderError as e:
+                    return {"error": str(e)}, 400
+                job.script = script
             if "sbatch_args" in data:
                 job.sbatch_args = data["sbatch_args"]
             if "job_name_prefix" in data:
@@ -374,10 +387,11 @@ class ScheduledJobs:
             if latest_script is None:
                 return {"error": f"Template '{job.source_template}' no longer exists"}, 404
 
+            # compared without what bujang inserts at submission (marked blocks)
             return {
                 "source_template": job.source_template,
-                "current_script": job.script,
-                "latest_script": latest_script,
+                "current_script": template_form(job.script),
+                "latest_script": template_form(latest_script),
                 "outdated": self.job_outdated(job)[0],
             }
 
@@ -394,7 +408,7 @@ class ScheduledJobs:
             if latest_script is None:
                 return {"error": f"Template '{job.source_template}' no longer exists"}, 404
 
-            job.script = latest_script
+            job.script = template_form(latest_script)
             job.source_template_hash = self.template_hash(job.source_template)
             job.modified_time = _utcnow()
             sess.commit()

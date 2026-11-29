@@ -18,6 +18,8 @@
 # <run id> is $JR_PIPELINE_ID, shared by the steps of one pipeline run.
 #
 # Change: REPO_URL / REPO_REF / PACKAGES (or "env" in the pipeline), fetch_data, WORK_ROOT.
+
+# {START}
 set -euo pipefail
 
 # /etc/profile.d sets SCRATCH to a folder that may not exist: $HOME/myscratch then
@@ -89,3 +91,5 @@ date -Is > "$WORK/.prepared"
 mkdir -p output
 cp "$WORK/commit.txt" output/
 echo "prepared $WORK"
+
+# {END}

@@ -245,3 +245,17 @@ def test_no_origin_mentions():
                 if pattern.search(line) and path.name != "test_examples.py":
                     offenders.append(f"{path.relative_to(ROOT)}:{i}: {line.strip()}")
     assert offenders == []
+
+
+def test_examples_need_no_secrets():
+    """Every shipped example submits with an empty secret store (comments must not look like secrets)."""
+    from pathlib import Path
+
+    from bujang.server.secrets import SecretStore, resolve_secrets
+
+    roots = [Path(__file__).parents[2] / "bujang" / "defaults", Path(__file__).parents[2] / "contrib" / "bujang-mila"]
+    scripts = [p for root in roots for p in root.rglob("*.sh")]
+    assert scripts
+    for path in scripts:
+        text = path.read_text()
+        assert resolve_secrets(text, SecretStore([])) == text, path

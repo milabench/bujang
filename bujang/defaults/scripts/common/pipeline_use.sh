@@ -12,6 +12,8 @@
 #     (the work folder stays on the cluster).
 #
 # Change: WORK_ROOT (same value as in pipeline_prepare.sh) and the commands.
+
+# {START}
 set -euo pipefail
 
 WORK_ROOT=${WORK_ROOT:-$HOME/scratch/bujang-work}
@@ -25,3 +27,5 @@ fi
 mkdir -p output
 cp "$WORK/prepared.txt" output/
 echo "step 2 read: $(cat "$WORK/prepared.txt")"
+
+# {END}

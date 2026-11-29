@@ -1,0 +1,39 @@
+{
+  "name": "lynx_offline_example",
+  "type": "pipeline",
+  "description": "Lynx, compute nodes without internet, prepare then run offline: 1. the login node lynx1 (ssh step, profile lynx/login/login) clones the code, downloads the data and installs the environment on scratch; 2. a GPU job, held until step 1 succeeds, trains offline; 3. the same node copies the results into the job folder of step 3. Change the env of step 1 (REPO_URL, REPO_REF, PACKAGES) and run_training in step 2; the GPU profile is a per-user choice.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "lynx_prepare_example.sh",
+        "profile": "lynx/login/login",
+        "env": {
+          "REPO_URL": "https://github.com/pytorch/examples.git",
+          "REPO_REF": "main",
+          "PACKAGES": "torch torchvision"
+        }
+      },
+      {
+        "type": "job",
+        "script": "lynx_offline_run_example.sh",
+        "profile": "lynx/b200/1x1xB200",
+        "proxy": false,
+        "env": {
+          "EPOCHS": "1"
+        }
+      },
+      {
+        "type": "job",
+        "script": "lynx_collect_example.sh",
+        "profile": "lynx/login/login",
+        "env": {
+          "KEEP_WORK": "1"
+        }
+      }
+    ]
+  },
+  "job_id": null
+}

@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bujang"
+version = "0.1.0"
+description = "Slurm job management (jobs, pipelines, scheduled jobs, agent activity) as a reusable library"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "argklass",
+    "sqlalchemy>=2.0",
+    "pyyaml",
+    "filelock",
+    "apscheduler>=3.10,<4",
+    "croniter",
+]
+
+[project.optional-dependencies]
+fastapi = [
+    "fastapi",
+    "uvicorn[standard]",
+]
+flask = [
+    "flask>=2.3",
+]
+mcp = [
+    "mcp",
+    "requests",
+    "uvicorn",
+]
+server = [
+    "fastapi",
+    "uvicorn[standard]",
+]
+mila = [
+    "bujang-mila @ git+https://github.com/milabench/bujang#subdirectory=contrib/bujang-mila",
+]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "pytest-asyncio",
+    "ruff",
+    "httpx",
+    "fastapi",
+    "uvicorn",
+    "flask>=2.3",
+]
+
+[project.scripts]
+bujang = "bujang.cli:main_force"
+
+[tool.setuptools.packages.find]
+include = ["bujang*"]
+
+[tool.setuptools.package-data]
+# the built UI: setup.py builds it when missing (npm), the sdist ships it
+"bujang.cli.serve" = ["static/**/*"]
+"bujang.scripts" = ["*.sh"]
+# built-in profiles and the example scripts / pipelines (scripts/common/)
+"bujang" = ["defaults/*.yaml", "defaults/scripts/**/*.sh", "defaults/scripts/**/*.json"]
+
+[tool.uv.sources]
+bujang-mila = { path = "contrib/bujang-mila", editable = true }
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["ui", "contrib/*/build", "build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

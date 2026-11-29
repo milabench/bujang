@@ -1,0 +1,186 @@
+"""The HTTP routes of bujang, shared by the FastAPI and Flask adapters.
+
+Paths are relative to the API prefix (``/api/slurm`` by default) and use the Starlette syntax
+(``{name}``, ``{name:int}``, ``{name:path}``); the Flask adapter converts them. The order matters
+for FastAPI (first match wins): static paths come before the dynamic ones they overlap with.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Route:
+    method: str
+    path: str
+    # name of the Bujang method handling the route
+    handler: str
+    # query parameters given to the handler (None when absent)
+    query: tuple[str, ...] = ()
+    # the parsed JSON body is given as `body`
+    body: bool = False
+    # the RequestInfo is given as `request`
+    request: bool = False
+
+    def params(self) -> list[tuple[str, str]]:
+        """(name, converter) of the path parameters"""
+        out = []
+        for match in re.finditer(r"{(\w+)(?::(\w+))?}", self.path):
+            out.append((match.group(1), match.group(2) or "str"))
+        return out
+
+    def flask_rule(self) -> str:
+        def convert(match):
+            name, conv = match.group(1), match.group(2)
+            return f"<{conv}:{name}>" if conv else f"<{name}>"
+
+        return re.sub(r"{(\w+)(?::(\w+))?}", convert, self.path)
+
+
+ROUTES: list[Route] = [
+    # Jobs
+    Route("GET", "/jobs/persited/old", "persisted_old"),
+    Route("GET", "/jobs/persited", "persisted"),
+    Route("GET", "/jobs/persited/{limit:int}", "persisted_limited"),
+    Route("GET", "/status", "status"),
+    Route("GET", "/jobs/all", "all_jobs"),
+    Route("GET", "/jobs/old/{job_id:int}", "old_job_status"),
+    Route("GET", "/jobs/{job_id:int}", "active_job_status"),
+    Route("GET", "/jobs", "jobs", query=("cluster",)),
+    Route("GET", "/job/save/{jr_job_id}/{message}", "save_job"),
+    Route("GET", "/rerun/{jr_job_id}", "rerun"),
+    Route("GET", "/jobs/{jr_job_id}/script", "job_script"),
+    Route("GET", "/jobs/{jr_job_id}/earlysync/{job_id}", "early_sync"),
+    Route("POST", "/submit", "submit", body=True),
+    Route("POST", "/cancel/{job_id}", "cancel", query=("cluster",)),
+    Route("GET", "/jobs/{jr_job_id}/acc/{job_id}", "job_acc"),
+    Route("GET", "/jobs/{jr_job_id}/info/{job_id}", "job_info"),
+    Route("GET", "/jobs/{jr_job_id}/status/{job_id:int}", "job_status"),
+    Route("GET", "/jobs/{jr_job_id}/ssh/status", "ssh_job_status"),
+    Route("GET", "/jobs/{jr_job_id}/cluster", "job_cluster_info"),
+    Route("GET", "/jobs/{jr_job_id}/info", "job_info_cached"),
+    Route("GET", "/jobs/{jr_job_id}/stdout/size", "stdout_size"),
+    Route("GET", "/jobs/{jr_job_id}/stdout/tail", "stdout_tail"),
+    Route("GET", "/jobs/{jr_job_id}/stdout", "stdout"),
+    Route("GET", "/jobs/{jr_job_id}/stdout/{start:int}/{end:int}", "stdout"),
+    Route("GET", "/jobs/{jr_job_id}/stderr/size", "stderr_size"),
+    Route("GET", "/jobs/{jr_job_id}/stderr/tail", "stderr_tail"),
+    Route("GET", "/jobs/{jr_job_id}/stderr", "stderr"),
+    Route("GET", "/jobs/{jr_job_id}/stderr/{start:int}/{end:int}", "stderr"),
+    # Templates and profiles
+    Route("GET", "/templates", "templates_list"),
+    Route("GET", "/templates/{template_name:path}", "template_content"),
+    Route("POST", "/save-template", "save_template", body=True),
+    Route("GET", "/clusters", "clusters_list"),
+    Route("GET", "/config/sources", "config_sources_info"),
+    Route("GET", "/profiles", "profiles"),
+    Route("POST", "/save-profile", "save_profile", body=True),
+    # Secrets
+    Route("GET", "/secrets/list", "secrets_list"),
+    Route("GET", "/secrets/test/{name}", "secrets_test"),
+    Route("POST", "/secrets/set", "secrets_set", body=True),
+    Route("DELETE", "/secrets/delete/{name}", "secrets_delete"),
+    # Pipelines
+    Route("GET", "/pipeline/template/list", "pipeline_list"),
+    Route("POST", "/pipeline/template/save", "pipeline_save", body=True),
+    Route("GET", "/pipeline/template/load/{name:path}", "pipeline_load"),
+    Route("GET", "/pipeline/runs", "pipeline_runs"),
+    Route("GET", "/pipeline/runs/{run_id}", "pipeline_run_status"),
+    Route("POST", "/pipeline/run/{name:path}", "pipeline_run_template", body=True),
+    Route("POST", "/pipeline/run", "pipeline_run", body=True),
+    # Agents (MCP server)
+    Route("POST", "/agent/note", "agent_note", body=True, request=True),
+    Route("GET", "/agent/activity", "agent_activity", query=("session", "since", "limit", "writes")),
+    Route("GET", "/agent/sessions", "agent_sessions"),
+    Route("GET", "/agent/jobs", "agent_jobs"),
+    # Scheduled jobs
+    Route("GET", "/scheduled/list", "scheduled_list"),
+    Route("POST", "/scheduled/create", "scheduled_create", body=True),
+    Route("PUT", "/scheduled/{job_id:int}", "scheduled_update", body=True),
+    Route("DELETE", "/scheduled/{job_id:int}", "scheduled_delete"),
+    Route("POST", "/scheduled/{job_id:int}/toggle", "scheduled_toggle"),
+    Route("POST", "/scheduled/{job_id:int}/run-now", "scheduled_run_now"),
+    Route("GET", "/scheduled/{job_id:int}/runs", "scheduled_runs"),
+    Route("GET", "/scheduled/{job_id:int}/template-diff", "scheduled_template_diff"),
+    Route("POST", "/scheduled/{job_id:int}/sync-template", "scheduled_sync_template"),
+]
+
+
+class Headers(dict):
+    """Case insensitive header mapping"""
+
+    def __init__(self, items=()):
+        super().__init__()
+        pairs = items.items() if hasattr(items, "items") else items
+        for k, v in pairs:
+            self[k] = v
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key.lower(), value)
+
+    def __getitem__(self, key):
+        return super().__getitem__(key.lower())
+
+    def __contains__(self, key):
+        return super().__contains__(key.lower())
+
+    def get(self, key, default=None):
+        return super().get(key.lower(), default)
+
+
+@dataclass
+class RequestInfo:
+    """What the service needs to know about a request, built by the adapters"""
+
+    method: str
+    # full path as received (prefix included) and path relative to the prefix
+    path: str
+    route_path: str
+    query_string: str = ""
+    headers: Headers = field(default_factory=Headers)
+    # parsed JSON body, None when there is none or it is not JSON
+    body: Any = None
+    started: float = field(default_factory=time.time)
+
+    @property
+    def full_path(self) -> str:
+        # werkzeug's Request.full_path
+        return f"{self.path}?{self.query_string}"
+
+
+@dataclass
+class Reply:
+    """Response of a route: JSON `data`, or the JSON file `file`"""
+
+    status: int = 200
+    data: Any = None
+    file: str | None = None
+
+    @property
+    def is_json(self) -> bool:
+        return True
+
+    def json(self):
+        """The data of the response (the content of `file` when it is a file)"""
+        if self.file is None:
+            return self.data
+        try:
+            with open(self.file) as fp:
+                return json.load(fp)
+        except Exception:
+            return None
+
+
+def parse_json_body(raw: bytes | str | None):
+    """Body of a request as JSON, None when empty or invalid"""
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None

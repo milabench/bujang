@@ -1,0 +1,72 @@
+/*
+ * Default colour tokens for @bujang/ui (import "@bujang/ui/theme.css").
+ *
+ * Every rule uses :where() so it has zero specificity: a host that defines the
+ * same --color-* variables (e.g. the theme.css of the host app) always wins.
+ * Dark mode follows the `dark` class (next-themes / Chakra) or data-theme="dark" on <html>.
+ */
+:where(:root) {
+  --color-bg-page: #f7fafc;
+  --color-bg-card: #ffffff;
+  --color-bg-header: #f7fafc;
+  --color-bg-hover: #edf2f7;
+  --color-bg-stripe: #f7fafc;
+  --color-border: #e2e8f0;
+  --color-text: #2d3748;
+  --color-text-muted: #718096;
+  --color-primary: #4299e1;
+  --color-primary-hover: #3182ce;
+  --color-primary-text: #ffffff;
+  --color-status-running: #48bb78;
+  --color-status-pending: #ecc94b;
+  --color-status-completed: #4299e1;
+  --color-status-failed: #f56565;
+  --color-status-cancelled: #718096;
+  --color-log-stdout-bg: #f7fafc;
+  --color-log-stderr-bg: #fff5f5;
+  --color-log-stdout-text: #1a202c;
+  --color-log-stderr-text: #822727;
+  --color-input-bg: #ffffff;
+  --color-input-border: #cbd5e0;
+  --color-freshness-good: #48bb78;
+  --color-freshness-stale: #7b341e;
+  --color-pipeline-job-bg: #fffaf0;
+  --color-pipeline-job-border: #fbd38d;
+  --color-pipeline-seq-bg: #f0fff4;
+  --color-pipeline-seq-border: #9ae6b4;
+  --color-pipeline-par-bg: #ebf8ff;
+  --color-pipeline-par-border: #90cdf4;
+}
+
+:where(html.dark, html[data-theme="dark"]) {
+  --color-bg-page: #171923;
+  --color-bg-card: #1a202c;
+  --color-bg-header: #1a202c;
+  --color-bg-hover: #2d3748;
+  --color-bg-stripe: #1a202c;
+  --color-border: #2d3748;
+  --color-text: #cbd5e0;
+  --color-text-muted: #a0aec0;
+  --color-primary: #63b3ed;
+  --color-primary-hover: #90cdf4;
+  --color-primary-text: #1a202c;
+  --color-status-running: #68d391;
+  --color-status-pending: #f6e05e;
+  --color-status-completed: #63b3ed;
+  --color-status-failed: #fc8181;
+  --color-status-cancelled: #a0aec0;
+  --color-log-stdout-bg: #171923;
+  --color-log-stderr-bg: #63171b;
+  --color-log-stdout-text: #edf2f7;
+  --color-log-stderr-text: #fed7d7;
+  --color-input-bg: #2d3748;
+  --color-input-border: #4a5568;
+  --color-freshness-good: #68d391;
+  --color-freshness-stale: #c05621;
+  --color-pipeline-job-bg: #1a202c;
+  --color-pipeline-job-border: #4a5568;
+  --color-pipeline-seq-bg: #1a202c;
+  --color-pipeline-seq-border: #4a5568;
+  --color-pipeline-par-bg: #1a202c;
+  --color-pipeline-par-border: #4a5568;
+}

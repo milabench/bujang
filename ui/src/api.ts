@@ -1,0 +1,599 @@
+// HTTP client for the bujang /api/slurm/* routes.
+//
+// Every request goes through the axios instance and apiBase configured with
+// `configureBujangApi` (BujangProvider calls it for you). Paths below are
+// relative to apiBase (default "/api/slurm").
+import axios from 'axios';
+import type { AxiosError, AxiosRequestConfig } from 'axios';
+import type {
+    ApiError,
+    SlurmJob,
+    SlurmJobSubmitResponse,
+    SlurmJobLogResponse,
+    SlurmJobAccounting,
+    SlurmJobDetail,
+    SlurmClusterInfo,
+    SlurmProfile,
+    SlurmClusterStatus,
+    PersitedJobInfo,
+    SlurmJobStatusResponse,
+    EarlySyncResponse,
+    PipelineTemplatePayload,
+    PipelineRunResponse,
+    PipelineRunSummary,
+    PipelineRunStatus,
+    ScheduledJob,
+    ScheduledJobRun,
+    ScheduledJobTemplateDiff,
+    AgentEvent,
+    AgentSession,
+} from './types';
+
+export const DEFAULT_API_BASE = '/api/slurm';
+
+/**
+ * What bujang needs from an axios instance. Typed structurally so the host's instance fits even
+ * when its axios version differs from the one bujang was built with.
+ */
+export interface BujangHttpClient {
+    get<T = any>(url: string, config?: any): Promise<{ data: T }>;
+    post<T = any>(url: string, data?: any, config?: any): Promise<{ data: T }>;
+    put<T = any>(url: string, data?: any, config?: any): Promise<{ data: T }>;
+    delete<T = any>(url: string, config?: any): Promise<{ data: T }>;
+}
+
+export interface BujangApiConfig {
+    /** Prefix of the bujang routes. Joined to the axios instance's baseURL (axios semantics). */
+    apiBase?: string;
+    /** Axios instance to send requests with (interceptors, auth headers, baseURL...). */
+    axios?: BujangHttpClient;
+}
+
+const defaultInstance: BujangHttpClient = axios.create({ timeout: 10000 });
+
+let currentInstance: BujangHttpClient = defaultInstance;
+let currentBase: string = DEFAULT_API_BASE;
+
+const trimSlash = (s: string) => s.replace(/\/+$/, '');
+
+/** Configure the instance and prefix used by every API function. */
+export function configureBujangApi(config: BujangApiConfig = {}): void {
+    currentInstance = config.axios ?? defaultInstance;
+    currentBase = trimSlash(config.apiBase ?? DEFAULT_API_BASE);
+}
+
+/** Current API configuration (read-only snapshot). */
+export function getBujangApiConfig(): { apiBase: string; axios: BujangHttpClient } {
+    return { apiBase: currentBase, axios: currentInstance };
+}
+
+const api = {
+    get: <T = any>(path: string, config?: AxiosRequestConfig) => currentInstance.get<T>(currentBase + path, config),
+    post: <T = any>(path: string, data?: unknown, config?: AxiosRequestConfig) => currentInstance.post<T>(currentBase + path, data, config),
+    put: <T = any>(path: string, data?: unknown, config?: AxiosRequestConfig) => currentInstance.put<T>(currentBase + path, data, config),
+    delete: <T = any>(path: string, config?: AxiosRequestConfig) => currentInstance.delete<T>(currentBase + path, config),
+};
+
+const handleError = (error: unknown): never => {
+    // Rethrow cancellations as-is so React Query can tell aborts apart from failures.
+    if (axios.isCancel(error)) {
+        throw error;
+    }
+    if (axios.isAxiosError(error)) {
+        const axiosError = error as AxiosError;
+        const data = axiosError.response?.data as { error?: string; message?: string } | undefined;
+        throw {
+            message: data?.error || data?.message || axiosError.message,
+            status: axiosError.response?.status || 500,
+        } as ApiError;
+    }
+    throw {
+        message: 'An unexpected error occurred',
+        status: 500,
+    } as ApiError;
+};
+
+
+// Slurm-related API functions
+export const getSlurmJobs = async (): Promise<SlurmJob[]> => {
+    try {
+        const response = await api.get('/jobs');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmPersistedJobs = async (): Promise<PersitedJobInfo[]> => {
+    try {
+        const response = await api.get('/jobs/persited');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmClusterStatus = async (): Promise<SlurmClusterStatus> => {
+    try {
+        const response = await api.get('/status');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+
+export const cancelSlurmJob = async (jobId: string): Promise<{ success: boolean; message?: string; error?: string }> => {
+    try {
+        const response = await api.post(`/cancel/${jobId}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobInfo = async (jrJobId: string, jobId?: string): Promise<SlurmJobDetail> => {
+    try {
+        const url = jobId
+            ? `/jobs/${jrJobId}/info/${jobId}`
+            : `/jobs/${jrJobId}/info`;
+        const response = await api.get(url);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobStdout = async (jrJobId: string): Promise<string> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/stdout/tail`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobStderr = async (jrJobId: string): Promise<string> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/stderr/tail`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobStdoutSize = async (jrJobId: string): Promise<number> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/stdout/size`);
+        const size = typeof response.data === 'object' && response.data.size !== undefined
+            ? response.data.size
+            : typeof response.data === 'number'
+                ? response.data
+                : parseInt(response.data, 10);
+        if (isNaN(size)) {
+            throw new Error('Invalid size response from server');
+        }
+        return size;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobStderrSize = async (jrJobId: string): Promise<number> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/stderr/size`);
+        const size = typeof response.data === 'object' && response.data.size !== undefined
+            ? response.data.size
+            : typeof response.data === 'number'
+                ? response.data
+                : parseInt(response.data, 10);
+        if (isNaN(size)) {
+            throw new Error('Invalid size response from server');
+        }
+        return size;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobStdoutFull = async (jrJobId: string, start?: number, end?: number): Promise<string> => {
+    try {
+        let url = `/jobs/${jrJobId}/stdout`;
+        if (start !== undefined && end !== undefined) {
+            url += `/${start}/${end}`;
+        }
+        const response = await api.get<SlurmJobLogResponse>(url);
+
+        // Handle new JSON response format
+        if (typeof response.data === 'object' && 'data' in response.data) {
+            return response.data.data;
+        }
+
+        // Fallback for old string response format
+        return response.data as unknown as string;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobStderrFull = async (jrJobId: string, start?: number, end?: number): Promise<string> => {
+    try {
+        let url = `/jobs/${jrJobId}/stderr`;
+        if (start !== undefined && end !== undefined) {
+            url += `/${start}/${end}`;
+        }
+        const response = await api.get<SlurmJobLogResponse>(url);
+
+        // Handle new JSON response format
+        if (typeof response.data === 'object' && 'data' in response.data) {
+            return response.data.data;
+        }
+
+        // Fallback for old string response format
+        return response.data as unknown as string;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobStatus = async (jobId: string): Promise<SlurmJob> => {
+    try {
+        const response = await api.get(`/jobs/${jobId}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobAccounting = async (jrJobId: string, jobId: string): Promise<SlurmJobAccounting> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/acc/${jobId}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmClusterInfo = async (): Promise<SlurmClusterInfo> => {
+    try {
+        const response = await api.get('/cluster');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+
+
+export const getSlurmTemplates = async (): Promise<string[]> => {
+    try {
+        const response = await api.get('/templates');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmTemplateContent = async (templateName: string): Promise<string> => {
+    try {
+        const response = await api.get(`/templates/${templateName}`);
+        return response.data.content;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const saveSlurmTemplate = async (request: {
+    name: string;
+    content: string;
+}): Promise<{ success: boolean; message?: string; error?: string }> => {
+    try {
+        const response = await api.post('/save-template', request);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmProfiles = async (): Promise<SlurmProfile[]> => {
+    try {
+        const response = await api.get('/profiles');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export interface SlurmCluster {
+    name: string;
+    ssh: string;
+    login?: string;
+    proxy?: boolean;
+}
+
+export const getSlurmClusters = async (): Promise<SlurmCluster[]> => {
+    try {
+        const response = await api.get('/clusters');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+
+
+export const saveSlurmProfile = async (request: {
+    name: string;
+    description?: string;
+    cluster?: string;
+    sbatch_args: string[];
+}): Promise<{ success: boolean; message?: string; error?: string }> => {
+    try {
+        const response = await api.post('/save-profile', request);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const submitSlurmJob = async (request: {
+    script: string;
+    job_name?: string;
+    cluster?: string;
+    sbatch_args?: string[];
+    script_args?: Record<string, string>;
+    // Individual parameters for backward compatibility
+    partition?: string;
+    nodes?: number;
+    ntasks?: number;
+    cpus_per_task?: number;
+    mem?: string;
+    time_limit?: string;
+    gpus_per_task?: string;
+    ntasks_per_node?: number;
+    exclusive?: boolean;
+    export?: string;
+    nodelist?: string;
+    dependency?: [string, string][];
+}): Promise<SlurmJobSubmitResponse> => {
+    try {
+        const response = await api.post('/submit', request);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobCluster = async (jrJobId: string): Promise<{ cluster: string; login?: string }> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/cluster`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobScript = async (jrJobId: string): Promise<{
+    script: string;
+    sbatch_args: string[];
+    job_name: string;
+    error?: string;
+}> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/script`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const rerunSlurmJob = async (jrJobId: string): Promise<SlurmJobSubmitResponse> => {
+    try {
+        const response = await api.get(`/rerun/${jrJobId}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const saveSlurmJob = async (jrJobId: string, message: string): Promise<{ success?: boolean; error?: string }> => {
+    try {
+        const response = await api.get(`/job/save/${jrJobId}/${encodeURIComponent(message)}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+// Secrets-related API functions
+export const testSlurmSecret = async (name: string): Promise<{ name: string; masked: string } | null> => {
+    try {
+        const response = await api.get(`/secrets/test/${name}`);
+        return response.data;
+    } catch {
+        return null;
+    }
+};
+
+export const listSlurmSecrets = async (): Promise<string[]> => {
+    try {
+        const response = await api.get('/secrets/list');
+        return response.data;
+    } catch {
+        return [];
+    }
+};
+
+
+// Pipeline template file management (matching server endpoints)
+export const getPipelineTemplatesList = async (): Promise<string[]> => {
+    try {
+        const response = await api.get('/pipeline/template/list');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const savePipelineToFile = async (pipelineData: PipelineTemplatePayload): Promise<{ success?: boolean; error?: string }> => {
+    try {
+        const response = await api.post('/pipeline/template/save', pipelineData);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const runPipelineTemplate = async (name: string): Promise<PipelineRunResponse> => {
+    try {
+        // Returns right away, the jobs are submitted in the background (see getPipelineRunStatus)
+        const response = await api.post(`/pipeline/run/${encodeURIComponent(name)}`, { context: {} });
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getPipelineRuns = async (): Promise<PipelineRunSummary[]> => {
+    try {
+        const response = await api.get('/pipeline/runs');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getPipelineRunStatus = async (runId: string): Promise<PipelineRunStatus> => {
+    try {
+        // one ssh call per cluster of the run
+        const response = await api.get(`/pipeline/runs/${encodeURIComponent(runId)}`, { timeout: 60000 });
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const loadPipelineFromFile = async (name: string): Promise<Record<string, unknown>> => {
+    try {
+        const response = await api.get(`/pipeline/template/load/${name}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+/** Status of a pipeline step that runs over ssh (data mover): it has no slurm job id */
+export const getSshJobStatus = async (jrJobId: string): Promise<SlurmJobStatusResponse> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/ssh/status`, { timeout: 30000 });
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getSlurmJobStatusSimple = async (jrJobId: string, jobId: string): Promise<SlurmJobStatusResponse> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/status/${jobId}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const earlySyncJob = async (jrJobId: string, jobId: string): Promise<EarlySyncResponse> => {
+    try {
+        const response = await api.get(`/jobs/${jrJobId}/earlysync/${jobId}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+
+// ── Scheduled Slurm Jobs ────────────────────────────────────────────
+
+export const getScheduledJobs = async (): Promise<ScheduledJob[]> => {
+    try {
+        const response = await api.get('/scheduled/list');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const createScheduledJob = async (data: Partial<ScheduledJob>): Promise<ScheduledJob> => {
+    try {
+        const response = await api.post('/scheduled/create', data);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const updateScheduledJob = async (id: number, data: Partial<ScheduledJob>): Promise<ScheduledJob> => {
+    try {
+        const response = await api.put(`/scheduled/${id}`, data);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const deleteScheduledJob = async (id: number): Promise<{ status: string }> => {
+    try {
+        const response = await api.delete(`/scheduled/${id}`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const toggleScheduledJob = async (id: number): Promise<ScheduledJob> => {
+    try {
+        const response = await api.post(`/scheduled/${id}/toggle`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const runScheduledJobNow = async (id: number): Promise<ScheduledJobRun> => {
+    try {
+        const response = await api.post(`/scheduled/${id}/run-now`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getScheduledJobRuns = async (id: number): Promise<ScheduledJobRun[]> => {
+    try {
+        const response = await api.get(`/scheduled/${id}/runs`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getScheduledJobTemplateDiff = async (id: number): Promise<ScheduledJobTemplateDiff> => {
+    try {
+        const response = await api.get(`/scheduled/${id}/template-diff`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const syncScheduledJobTemplate = async (id: number): Promise<ScheduledJob> => {
+    try {
+        const response = await api.post(`/scheduled/${id}/sync-template`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getAgentSessions = async (): Promise<AgentSession[]> => {
+    try {
+        const response = await api.get('/agent/sessions');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getAgentActivity = async (
+    params: { session?: string; writes?: boolean; limit?: number } = {},
+): Promise<AgentEvent[]> => {
+    try {
+        const response = await api.get('/agent/activity', {
+            params: {
+                session: params.session || undefined,
+                writes: params.writes ? 1 : undefined,
+                limit: params.limit ?? 500,
+            },
+        });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};

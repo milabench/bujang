@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bujang-mila"
+version = "0.1.0"
+description = "bujang plugin: Mila cluster configuration"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.entry-points."bujang.plugins"]
+mila = "bujang_mila:plugin"
+
+[tool.setuptools.packages.find]
+include = ["bujang_mila*"]
+
+[tool.setuptools.package-data]
+bujang_mila = ["config/*.yaml", "config/**/*.yaml", "config/**/*.sh", "config/**/*.json", "config/ssh_config"]

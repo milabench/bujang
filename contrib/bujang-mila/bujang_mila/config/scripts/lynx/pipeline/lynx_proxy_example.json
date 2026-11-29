@@ -1,0 +1,41 @@
+{
+  "name": "lynx_proxy_example",
+  "type": "pipeline",
+  "description": "Lynx, compute nodes without internet, through the SOCKS proxy: only Slurm jobs, no ssh step. 1. a small job with \"proxy\": true fetches and installs through an ssh tunnel to the login node; 2. the GPU job (\"proxy\": false) trains offline; 3. a small job collects the results. Lynx does not turn the proxy on by default (clusters.yaml): the compute nodes must be able to ssh to the login node, prefer lynx_offline_example otherwise.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "lynx_prepare_example.sh",
+        "profile": "lynx/cpu/8-cores",
+        "proxy": true,
+        "env": {
+          "REPO_URL": "https://github.com/pytorch/examples.git",
+          "REPO_REF": "main",
+          "PACKAGES": "torch torchvision"
+        }
+      },
+      {
+        "type": "job",
+        "script": "lynx_offline_run_example.sh",
+        "profile": "lynx/b200/1x1xB200",
+        "proxy": false,
+        "env": {
+          "EPOCHS": "1"
+        }
+      },
+      {
+        "type": "job",
+        "script": "lynx_collect_example.sh",
+        "profile": "lynx/cpu/8-cores",
+        "proxy": false,
+        "env": {
+          "KEEP_WORK": "1"
+        }
+      }
+    ]
+  },
+  "job_id": null
+}

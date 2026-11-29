@@ -1,0 +1,177 @@
+# bujang — design
+
+bujang is a Slurm job-management library: job submission and monitoring over SSH,
+pipelines, scheduled jobs, secrets, agent activity, plus the matching React views.
+
+## No deployment: it runs on the researcher's machine
+
+bujang is not a service someone has to host. A researcher runs it **on their own laptop
+or workstation** (`bujang serve`, or embedded in their project's app), and it drives
+the clusters the way they already do by hand: **over SSH, using their own account and
+`~/.ssh/config`**. There is nothing to install on the cluster, no daemon, no
+database server and no admin rights. The only requirement is that the machine can
+`ssh <cluster>` non-interactively, for example with keys, an agent or a ControlMaster
+for MFA clusters.
+
+```
+ researcher laptop                          cluster login node            compute nodes
+ ┌──────────────────────┐   ssh: sbatch,    ┌──────────────────────┐      ┌───────────────┐
+ │ bujang serve + UI    │── squeue, sacct ─▶│ <workdir>/<job id>/  │◀────▶│ job runs in   │
+ │ local cache (mirror) │◀── rsync ─────────│   (shared FS)        │      │ its job folder│
+ └──────────────────────┘                   └──────────────────────┘      └───────────────┘
+```
+
+* **Uniform job layout.** Every job, on every cluster and of every kind (plain sbatch,
+  pipeline step, ssh step), gets the same folder under the configured remote workdir
+  (default `~/scratch/bujang`, per cluster `remote_folder` in the YAML):
+
+  ```
+  <workdir>/<job id>/
+    script.sbatch  cmd.sh           # what was submitted, reproducible as-is
+    prologue.sh  epilogue.sh        # login-node hooks (run with internet access)
+    runner.sh  dm_runner.sh         # ssh steps only: the two halves of the step
+    log.stdout  log.stderr
+    meta/                           # bookkeeping
+      prologue.txt  epilogue.txt    #   written on the cluster by the hooks
+      state  control  dm.status ... #   written on the cluster: ssh step state
+      job_id.txt  cluster.txt       #   written in the local mirror at submission
+      executor.txt                  #   local mirror, ssh steps only ("ssh <host>")
+      info.json  acc.json           #   local mirror: cached scontrol / sacct output
+      agent.json                    #   local mirror: job submitted by an agent
+    output/...                      # the job's results (whatever the script writes)
+  ```
+
+  The local mirror is `<local_cache>/<local_folder>/<job id>/` (default local cache
+  `~/.local/share/bujang`, default workdir `~/scratch/bujang`), next to `.pipelines/<run id>/`,
+  `.agent/activity.jsonl` and the `.sys/` rate-limit files.
+
+  The filesystem is the source of truth: a job is fully described by its folder, so
+  nothing depends on a central database. The optional SQLAlchemy tables only hold
+  scheduled-job definitions and run history.
+* **Results come back to the laptop.** bujang rsyncs the workdir into a local cache
+  periodically (book-keeping), on demand when a job is opened (with rate limiting), and
+  before a remote folder is cleaned up. The researcher keeps logs, accounting and
+  outputs locally after the cluster scratch is purged, and the UI reads from the
+  local mirror instead of hitting the cluster on every request.
+* **Cluster quirks are handled with SSH, not with infrastructure.** Compute nodes
+  without internet get a SOCKS proxy back to the login node, epilogues run on the login
+  node over ssh when the job exits, and data-mover steps coordinate with Slurm jobs
+  through files in the shared job folder.
+* **Multi-cluster by configuration.** Each cluster is an SSH host plus a remote
+  workdir and its profiles (YAML, see below). Switching cluster is a field in the
+  submission, not a new deployment.
+* Hosting bujang inside a shared web app is possible (it is a FastAPI router / Flask
+  adapter), but the default and the design target is one researcher, one machine,
+  their own SSH credentials.
+
+## Packages
+
+It ships as two installable packages from this one repository:
+
+| Package | Path | Install from another repo |
+|---|---|---|
+| Python `bujang` | `bujang/` (package dir), `pyproject.toml` at repo root | `uv add "bujang @ git+https://github.com/milabench/bujang"` or `[tool.uv.sources] bujang = { path = "../bujang", editable = true }` |
+| npm `@bujang/ui` | `ui/` | `"@bujang/ui": "https://github.com/milabench/bujang/releases/download/v0.1.0/bujang-ui-0.1.0.tgz"` (release tarball, `dist/` built) or `"file:../bujang/ui"` for development (`npm install` in `bujang/ui` first) |
+
+Releases: a tag `v<version>` runs `.github/workflows/release.yml`, which attaches
+`bujang-ui-<version>.tgz` and the sdists and wheels of `bujang` and `bujang-mila` to the GitHub
+release. The wheel and the sdist include the built standalone UI (`bujang/cli/serve/static`, built
+by `setup.py` with npm when missing), so `pip install bujang` serves the UI without Node.
+
+## Python layout
+
+```
+bujang/
+  __init__.py        # exports Bujang, BujangConfig, BujangError
+  config.py          # BujangConfig dataclass (+ BujangConfig.from_env())
+  constant.py        # dependency constants (AFTER, AFTER_OK, OR, AND, ...) — no paths
+  server/            # framework-agnostic service layer (no flask, no fastapi imports)
+    service.py       # class Bujang: one method per HTTP route
+    slurm.py, pipeline.py, templates.py, secrets.py, agent.py, scheduled.py, paths.py ...
+    sources.py       # YAML discovery and merge: plugins, user files, explicit config
+    routes.py        # the route table shared by both adapters
+  models.py          # SQLAlchemy models on bujang's own `Base`
+                     # (tables: scheduled_jobs, scheduled_job_runs, ...)
+  fastapi.py         # create_router(bujang, *, prefix="/api/slurm", dependencies=()) -> APIRouter
+  flask.py           # register_flask(bp_or_app, bujang, *, prefix="/api/slurm")
+  cli/
+    serve/           # `bujang serve`: the optional default standalone server —
+                     # create_app() FastAPI app serving the router + bundled UI
+      static/        # built from ui/app
+    dev.py           # `bujang dev`: API with --reload + the UI Vite dev server
+    cleanup.py       # `bujang cleanup`
+    ssh.py           # `bujang ssh show|install|remove|test`
+  sshconfig.py       # managed plugin blocks in ~/.ssh/config
+  sshcheck.py        # connectivity checks of `bujang ssh test`
+  mcp_server.py      # MCP client of the HTTP API, base URL configurable (extra: bujang[mcp])
+  scripts/           # prologue/epilogue/runner shell scripts shipped as package data
+  defaults/          # built-in config source: profiles.yaml, scripts/common/ (examples, docs/EXAMPLES.md)
+```
+
+### Rules
+* `bujang.server` must import neither flask nor fastapi. Both adapters are thin:
+  parse path/query/body -> call `Bujang` method -> return JSON / file.
+* Errors: the service raises `BujangError(status_code, payload)`; adapters turn it into a response.
+* Per-request cluster selection is `with bujang.use_cluster(jr_job_id=..., name=...):`,
+  called by each adapter.
+* **The `/api/slurm/*` HTTP paths, methods and JSON shapes are a stable contract**
+  shared by the Python adapters, the UI and the MCP server.
+* No hard-coded paths: every location (config dirs, remote workdir, local cache,
+  secrets file, ...) is a `BujangConfig` field.
+* Database: `BujangConfig` takes a SQLAlchemy engine or sessionmaker. Hosts add
+  `bujang.models.Base.metadata` to their alembic `target_metadata`; the standalone
+  server can `create_all`.
+* Background jobs (book-keeping, scheduled-job ticker) use an APScheduler scheduler
+  passed in config, or a scheduler bujang creates and starts via `Bujang.start()`.
+* Auth is the host's job: FastAPI `dependencies=`, Flask: register on a protected blueprint.
+* Code, docstrings, comments and docs describe bujang on its own terms: they do not
+  refer to any project the code came from.
+
+## Cluster config: YAML files, plugins, user files
+
+Every piece of cluster configuration (the clusters, the slurm profiles, the per-cluster
+scripts/pipelines) is a **YAML file**. Python code only discovers and merges them.
+
+* **Plugins** are separate distributions that ship YAML (plus optional scripts) and
+  register an entry point in the group `bujang.plugins`:
+  `[project.entry-points."bujang.plugins"] mila = "bujang_mila:plugin"`, where `plugin`
+  returns or describes a `BujangPlugin(name, config_dir, ssh_config=None)` (a directory with
+  `clusters.yaml`, `profiles.yaml`, `scripts/<cluster>/...`; `ssh_config`: the `~/.ssh/config`
+  entries of its clusters, installed by `bujang ssh install`).
+  Users get them through extras: `uv pip install 'bujang[mila]'`, where
+  `mila = ["bujang-mila"]`. In-repo plugins live in `contrib/bujang-<name>/`, each a
+  standalone pyproject; the first one is `contrib/bujang-mila` (Mila clusters). Until
+  those plugins are on an index, the extras point at them with a direct git reference
+  (`bujang-mila @ git+https://github.com/milabench/bujang#subdirectory=contrib/bujang-mila`).
+* **User YAML**: any number of extra files or dirs, given through
+  `BujangConfig(config_paths=[...])`, the env var `BUJANG_CONFIG` (os.pathsep-separated),
+  `bujang serve --config path.yaml` (repeatable), and `~/.config/bujang/*.yaml` if present.
+* **Merge order** (later wins, merged per cluster/profile key): built-in defaults <
+  installed plugins (sorted by name; `BujangConfig.plugins=[...]` / `BUJANG_PLUGINS` can
+  restrict the set, and an empty list disables all of them) < user config dirs/files <
+  explicit config passed in code.
+* `GET /api/slurm/clusters` lists the merged clusters;
+  `GET /api/slurm/config/sources` lists which plugin/file each cluster came from.
+* Scripts: `<root>/<cluster>/*.sh` and `<root>/common/*.sh` (every cluster, searched after the
+  cluster's folder; `common` is reserved, not a cluster name), pipelines in `pipeline/*.json` next
+  to them.
+
+## UI package (`ui/`, npm name `@bujang/ui`)
+
+* Vite library mode: ESM `dist/index.js` + `.d.ts`, and `src/index.ts` under the `development`
+  export condition (HMR in the host's dev server). Peer deps (broad ranges, React 18 +
+  router 6 and React 19 + router 7 are both supported):
+  `react >=18`, `react-dom >=18`, `@chakra-ui/react ^3`, `@tanstack/react-query ^5`,
+  `react-router-dom >=6.22`, `react-icons ^5`, `@monaco-editor/react ^4`, `axios >=1.6`.
+  Only use router APIs common to v6 and v7.
+* Exports: views (`JobsView`, `JobSubmitView`, `JobDetailsView`, `JobLogsView`,
+  `PipelinesView`, `ScheduledJobsView`, `AgentActivityView`), the API client and types,
+  `BujangProvider` (props: `apiBase` default `"/api/slurm"`, optional axios instance,
+  `paths` = URL builders the views use to link to each other, optional `toast` handler),
+  and `bujangRoutes(options)` returning `<Route>`s/route objects with the default URL layout
+  (`/jobs`, `/jobs/submit`, `/jobrunner/:slurmJobId/:jrJobId`, `/joblogs/:slurmJobId/:jrJobId`,
+  `/pipelines`, `/scheduled`, `/agent`) so a host can mount them under any prefix.
+* Shared bits the views need (Tooltip, MonacoEditor, LogDisplay, toaster, constants)
+  live inside the package. The host provides ChakraProvider + QueryClientProvider + Router.
+* `ui/app/` is a minimal standalone app using the package; `npm run build:app` outputs to
+  `bujang/cli/serve/static` for the default server.

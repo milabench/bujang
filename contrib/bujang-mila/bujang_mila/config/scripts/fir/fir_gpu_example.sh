@@ -1,0 +1,96 @@
+#!/bin/bash
+##SBATCH --account=def-<pi>          # per user: remove one '#' and set it if you have several accounts
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --gpus=h100:1
+#SBATCH --cpus-per-task=12
+#SBATCH --mem=281G
+#SBATCH --time=1:00:00
+#
+# Fir (Alliance) - a PyTorch GPU job: DistributedDataParallel on one or several nodes.
+#
+# Shows:
+#   - the #SBATCH defaults for this cluster. The profile picked in the UI is passed to sbatch on
+#     the command line and wins over these lines.
+#   - 4 H100 per node; 1 GPU = 12 cores / 281G (profile fir/gpu/1-gpu), a whole node:
+#     --gpus-per-node=h100:4 --cpus-per-task=48 --mem=0.
+#   - jobs last 1h at least (5 min for tests), 7 days at most.
+#   - compute nodes have internet, but the Alliance wheelhouse (CVMFS) is faster and built for
+#     the cluster: pip install --no-index. $SLURM_TMPDIR is the node's local disk.
+#   - results: ./ is the bujang job folder, output/ comes back to your machine with it.
+#
+# Change: --account (per user), the resources, train.py, the packages in setup_env.
+set -euo pipefail
+
+# --- environment: on each node, a virtualenv on the node's local disk ($SLURM_TMPDIR) built from
+# the Alliance wheelhouse (pip --no-index: wheels built for the cluster, no internet needed) ---
+setup_env() {
+    type module >/dev/null 2>&1 || source /cvmfs/soft.computecanada.ca/config/profile/bash.sh
+    module load StdEnv/2023 python/3.11
+    virtualenv --no-download --quiet "$SLURM_TMPDIR/env"
+    source "$SLURM_TMPDIR/env/bin/activate"
+    pip install --no-index --no-cache-dir --quiet --upgrade pip
+    pip install --no-index --no-cache-dir --quiet torch
+    export XDG_CACHE_HOME="$SLURM_TMPDIR/cache"
+}
+
+# --- the training code: a tiny DDP model on random data, replace it with yours ---
+cat > train.py <<'PY'
+import os, time
+import torch
+import torch.distributed as dist
+
+dist.init_process_group("nccl" if torch.cuda.is_available() else "gloo")
+rank, world = dist.get_rank(), dist.get_world_size()
+local = int(os.environ.get("LOCAL_RANK", 0))
+device = torch.device("cuda", local) if torch.cuda.is_available() else torch.device("cpu")
+if device.type == "cuda":
+    torch.cuda.set_device(device)
+
+model = torch.nn.Sequential(torch.nn.Linear(1024, 4096), torch.nn.ReLU(), torch.nn.Linear(4096, 10)).to(device)
+model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local] if device.type == "cuda" else None)
+opt = torch.optim.SGD(model.parameters(), lr=0.01)
+steps, batch = int(os.environ.get("STEPS", 200)), 256
+
+start = time.time()
+for step in range(steps):
+    x = torch.randn(batch, 1024, device=device)
+    y = torch.randint(0, 10, (batch,), device=device)
+    loss = torch.nn.functional.cross_entropy(model(x), y)
+    opt.zero_grad()
+    loss.backward()
+    opt.step()
+    if rank == 0 and step % 50 == 0:
+        print(f"step {step} loss {loss.item():.3f}", flush=True)
+elapsed = time.time() - start
+
+if rank == 0:
+    os.makedirs("output", exist_ok=True)
+    with open("output/result.txt", "w") as fp:
+        fp.write(f"world_size={world}\ndevice={device.type}\nsteps={steps}\n")
+        fp.write(f"samples_per_s={steps * batch * world / elapsed:.1f}\n")
+    print(open("output/result.txt").read())
+dist.destroy_process_group()
+PY
+
+# --- launch: one torchrun per node, one process per GPU (one per node without GPU) ---
+# torchrun's rendezvous runs on the first node of the job. Port below the range of the
+# bujang SOCKS proxy (20000-39999)
+MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
+export MASTER_ADDR
+export MASTER_PORT=$((15000 + SLURM_JOB_ID % 5000))
+export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
+export PYTHONUNBUFFERED=1
+export -f setup_env
+
+echo "job $SLURM_JOB_ID: $SLURM_JOB_NUM_NODES node(s) $SLURM_JOB_NODELIST, rendezvous $MASTER_ADDR:$MASTER_PORT"
+srun --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --ntasks-per-node=1 bash -c '
+    set -e
+    setup_env
+    NPROC=$(nvidia-smi -L 2>/dev/null | wc -l)
+    [ "$NPROC" -gt 0 ] || NPROC=1
+    echo "$(hostname): $NPROC process(es), $(python -c "import torch; print(torch.__version__)")"
+    torchrun --nnodes="$SLURM_JOB_NUM_NODES" --nproc-per-node="$NPROC" \
+        --rdzv-id="$SLURM_JOB_ID" --rdzv-backend=c10d --rdzv-endpoint="$MASTER_ADDR:$MASTER_PORT" \
+        train.py
+'

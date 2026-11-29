@@ -1,0 +1,80 @@
+# SSH config for the bujang-mila clusters
+#
+# bujang runs everything with `ssh <alias>` from your machine. The aliases below match
+# `ssh:` in clusters.yaml and the ssh executor hosts in nodes/*.yaml.
+#
+# Install it with
+#   bujang ssh install --plugin mila --set MILA_USER=<mila username> --set ALLIANCE_USER=<alliance username>
+#   MILA_USER       your Mila username (also used for Lynx)
+#   ALLIANCE_USER   your Alliance (CCDB) username
+#
+# bujang needs ssh to work without prompts. The clusters with MFA use ControlMaster:
+# run `ssh <alias>` once in a terminal, complete the MFA, and bujang reuses that
+# connection until ControlPersist expires.
+
+# ── Mila ────────────────────────────────────────────────────────────────────
+
+Host mila
+    HostName login.server.mila.quebec
+    Port 2222
+    User MILA_USER
+    IdentityFile ~/.ssh/id_ed25519
+    PreferredAuthentications publickey,keyboard-interactive
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%r@%h:%p
+    ControlPersist 168h
+    ServerAliveInterval 120
+    ServerAliveCountMax 5
+    ConnectTimeout 60
+
+# ── Digital Research Alliance of Canada ─────────────────────────────────────
+
+Host rorqual
+    HostName rorqual.alliancecan.ca
+
+Host fir
+    HostName fir.alliancecan.ca
+
+Host tamia
+    HostName tamia.alliancecan.ca
+
+Host nibi
+    HostName nibi.alliancecan.ca
+
+# Trillium has one login node per sub-cluster
+Host trillium
+    HostName trillium.alliancecan.ca
+
+Host gpu-trillium
+    HostName trillium-gpu.alliancecan.ca
+
+# Trillium data mover (internet access), used by ssh steps; reached through the GPU login node
+Host tri-dm1
+    HostName tri-dm1.scinet.utoronto.ca
+    ProxyJump gpu-trillium
+
+# Shared settings for the Alliance hosts (ssh uses the first value it finds for each option,
+# so the per-host blocks above can override any of these)
+Host rorqual fir tamia nibi trillium gpu-trillium tri-dm1
+    User ALLIANCE_USER
+    IdentityFile ~/.ssh/id_ed25519
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%r@%h:%p
+    ControlPersist 168h
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+
+# ── Lynx ────────────────────────────────────────────────────────────────────
+
+Host lynx
+    # login node lynx1.lynx.stacc.site
+    HostName 132.219.137.82
+    Port 22
+    User MILA_USER
+    IdentityFile ~/.ssh/id_ed25519
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%r@%h:%p
+    ControlPersist 168h
+    ServerAliveInterval 120
+    ServerAliveCountMax 5
+    ConnectTimeout 60

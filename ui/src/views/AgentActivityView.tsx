@@ -1,0 +1,262 @@
+import React, { useMemo, useState } from 'react';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
+import { useBujangPaths } from '../context';
+import type { BujangPaths } from '../paths';
+import {
+    Box,
+    VStack,
+    HStack,
+    Heading,
+    Text,
+    Badge,
+    Spinner,
+    Code,
+    Link,
+    Button,
+} from '@chakra-ui/react';
+import { useQuery } from '@tanstack/react-query';
+import { LuBot, LuChevronDown, LuChevronRight } from 'react-icons/lu';
+import { Tooltip } from '../components/tooltip';
+import { getAgentActivity, getAgentSessions } from '../api';
+import type { AgentEvent, AgentSession, AgentTag } from '../types';
+import { usePageTitle } from '../hooks/usePageTitle';
+
+const POLL_MS = 5_000;
+
+const NOTE_COLORS: Record<string, string> = {
+    plan: 'blue',
+    progress: 'gray',
+    finding: 'green',
+    question: 'purple',
+    warning: 'orange',
+    info: 'gray',
+};
+
+function when(ts: number): string {
+    return new Date(ts * 1000).toLocaleString();
+}
+
+function ago(ts: number): string {
+    const s = Math.max(0, Date.now() / 1000 - ts);
+    if (s < 60) return `${Math.round(s)}s ago`;
+    if (s < 3600) return `${Math.round(s / 60)}m ago`;
+    if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+    return `${Math.round(s / 86400)}d ago`;
+}
+
+function jobLink(paths: BujangPaths, jrJobId: string, jobId?: unknown) {
+    return paths.jobDetails(String(jobId || 0), jrJobId);
+}
+
+/** Badge for the jobs submitted by an agent, its reason on hover */
+export const AgentBadge: React.FC<{ tag?: AgentTag | null }> = ({ tag }) => {
+    const paths = useBujangPaths();
+    if (!tag) return null;
+    return (
+        <Tooltip content={tag.reason ? `${tag.agent}: ${tag.reason}` : tag.agent} showArrow>
+            <RouterLink to={paths.agent(tag.session)}>
+                <Badge colorPalette="purple" variant="subtle" ml={2}>
+                    <LuBot /> {tag.agent}
+                </Badge>
+            </RouterLink>
+        </Tooltip>
+    );
+};
+
+const SessionCard: React.FC<{ s: AgentSession; selected: boolean; onSelect: () => void }> = ({ s, selected, onSelect }) => (
+    <Box
+        as="button"
+        textAlign="left"
+        w="100%"
+        p={3}
+        borderWidth="1px"
+        borderRadius="md"
+        borderColor={selected ? 'var(--color-primary, #3182ce)' : 'var(--color-border)'}
+        bg={selected ? 'var(--color-bg-hover)' : 'transparent'}
+        onClick={onSelect}
+    >
+        <HStack justify="space-between">
+            <Text fontWeight="semibold" color="var(--color-text)">{s.agent}</Text>
+            <Text fontSize="xs" color="var(--color-text-muted)">{ago(s.last)}</Text>
+        </HStack>
+        <Text fontFamily="mono" fontSize="xs" color="var(--color-text-muted)">{s.session}</Text>
+        <HStack gap={1} mt={1} wrap="wrap">
+            <Badge size="sm">{s.calls} calls</Badge>
+            {s.writes > 0 && <Badge size="sm" colorPalette="blue">{s.writes} actions</Badge>}
+            {s.jobs.length > 0 && <Badge size="sm" colorPalette="purple">{s.jobs.length} jobs</Badge>}
+            {s.pipelines.length > 0 && <Badge size="sm" colorPalette="purple">{s.pipelines.length} pipelines</Badge>}
+            {s.errors > 0 && <Badge size="sm" colorPalette="red">{s.errors} errors</Badge>}
+        </HStack>
+        {s.last_note && (
+            <Text fontSize="sm" mt={2} color="var(--color-text)" lineClamp={2}>{s.last_note}</Text>
+        )}
+    </Box>
+);
+
+const ResultLinks: React.FC<{ result?: Record<string, unknown> | null }> = ({ result }) => {
+    const paths = useBujangPaths();
+    if (!result) return null;
+    const jr = result.jr_job_id as string | undefined;
+    const run = result.run_id as string | undefined;
+    return (
+        <>
+            {jr && (
+                <Link asChild color="var(--color-link, #3182ce)" fontFamily="mono" fontSize="sm">
+                    <RouterLink to={jobLink(paths, jr, result.job_id)}>{jr}{result.job_id ? ` (${String(result.job_id)})` : ''}</RouterLink>
+                </Link>
+            )}
+            {run && (
+                <Link asChild color="var(--color-link, #3182ce)" fontFamily="mono" fontSize="sm">
+                    <RouterLink to={paths.pipelines()}>pipeline {run}</RouterLink>
+                </Link>
+            )}
+        </>
+    );
+};
+
+const EventRow: React.FC<{ e: AgentEvent; showSession: boolean }> = ({ e, showSession }) => {
+    const [open, setOpen] = useState(false);
+    const paths = useBujangPaths();
+
+    if (e.kind === 'note') {
+        const color = NOTE_COLORS[e.level || 'info'] || 'gray';
+        return (
+            <Box p={3} borderLeftWidth="4px" borderLeftColor={`${color}.400`} bg="var(--color-bg-stripe)" borderRadius="sm">
+                <HStack gap={2} mb={1}>
+                    <Badge colorPalette={color}>{e.level || 'note'}</Badge>
+                    <Text fontSize="xs" color="var(--color-text-muted)">{when(e.ts)}</Text>
+                    {showSession && <Text fontSize="xs" color="var(--color-text-muted)">{e.agent}</Text>}
+                </HStack>
+                <Text whiteSpace="pre-wrap" color="var(--color-text)">{e.message}</Text>
+                {e.jobs && e.jobs.length > 0 && (
+                    <HStack gap={2} mt={1} wrap="wrap">
+                        {e.jobs.map(j => (
+                            <Link key={j} asChild fontFamily="mono" fontSize="sm" color="var(--color-link, #3182ce)">
+                                <RouterLink to={jobLink(paths, j)}>{j}</RouterLink>
+                            </Link>
+                        ))}
+                    </HStack>
+                )}
+            </Box>
+        );
+    }
+
+    const hasDetail = !!(e.request && Object.keys(e.request).length) || !!e.result;
+    return (
+        <Box px={3} py={2} borderWidth="1px" borderColor="var(--color-border)" borderRadius="sm"
+             opacity={e.write ? 1 : 0.75}>
+            <HStack gap={2} wrap="wrap">
+                {hasDetail ? (
+                    <Button size="xs" variant="ghost" onClick={() => setOpen(!open)} px={1}>
+                        {open ? <LuChevronDown /> : <LuChevronRight />}
+                    </Button>
+                ) : <Box w="24px" />}
+                <Badge colorPalette={!e.ok ? 'red' : e.write ? 'blue' : 'gray'}>{e.tool || e.method}</Badge>
+                <Text fontSize="xs" color="var(--color-text-muted)">{when(e.ts)}</Text>
+                {showSession && <Text fontSize="xs" color="var(--color-text-muted)">{e.agent}</Text>}
+                <Code fontSize="xs">{e.method} {e.path}</Code>
+                <Text fontSize="xs" color={e.ok ? 'var(--color-text-muted)' : 'red.500'}>
+                    {e.status} · {e.duration_ms} ms
+                </Text>
+                <ResultLinks result={e.result} />
+            </HStack>
+            {e.reason && (
+                <Text mt={1} ml="32px" fontSize="sm" color="var(--color-text)" fontStyle="italic">“{e.reason}”</Text>
+            )}
+            {!e.ok && typeof e.result?.error === 'string' && (
+                <Text mt={1} ml="32px" fontSize="sm" color="red.500" whiteSpace="pre-wrap">{e.result.error as string}</Text>
+            )}
+            {open && (
+                <VStack align="stretch" mt={2} ml="32px" gap={2}>
+                    {e.request && Object.entries(e.request).map(([k, v]) => (
+                        <Box key={k}>
+                            <Text fontSize="xs" fontWeight="semibold" color="var(--color-text-muted)">{k}</Text>
+                            <Code display="block" whiteSpace="pre-wrap" p={2} fontSize="xs" maxH="400px" overflow="auto">
+                                {typeof v === 'string' ? v : JSON.stringify(v, null, 2)}
+                            </Code>
+                        </Box>
+                    ))}
+                    {e.result && (
+                        <Box>
+                            <Text fontSize="xs" fontWeight="semibold" color="var(--color-text-muted)">result</Text>
+                            <Code display="block" whiteSpace="pre-wrap" p={2} fontSize="xs">
+                                {JSON.stringify(e.result, null, 2)}
+                            </Code>
+                        </Box>
+                    )}
+                </VStack>
+            )}
+        </Box>
+    );
+};
+
+export const AgentActivityView: React.FC = () => {
+    usePageTitle('Agent Activity');
+    const [params, setParams] = useSearchParams();
+    const session = params.get('session') || '';
+    const [actionsOnly, setActionsOnly] = useState(true);
+
+    const { data: sessions, isLoading: loadingSessions } = useQuery<AgentSession[]>({
+        queryKey: ['agent-sessions'],
+        queryFn: getAgentSessions,
+        refetchInterval: POLL_MS,
+    });
+
+    const { data: events, isLoading: loadingEvents } = useQuery<AgentEvent[]>({
+        queryKey: ['agent-activity', session, actionsOnly],
+        queryFn: () => getAgentActivity({ session, writes: actionsOnly }),
+        refetchInterval: POLL_MS,
+    });
+
+    // most recent first
+    const timeline = useMemo(() => [...(events || [])].reverse(), [events]);
+
+    const select = (sid: string) => {
+        const next = new URLSearchParams(params);
+        if (sid) next.set('session', sid); else next.delete('session');
+        setParams(next);
+    };
+
+    return (
+        <Box p={6}>
+            <HStack mb={4} gap={3}>
+                <LuBot size={24} />
+                <Heading size="lg">Agent Activity</Heading>
+            </HStack>
+            <Text mb={6} color="var(--color-text-muted)">
+                What the agents connected through the bujang MCP server are doing: their notes, the jobs
+                they submitted and why, and every call they made to the API. Refreshes every 5 seconds.
+            </Text>
+
+            <HStack align="start" gap={6}>
+                <VStack w="340px" flexShrink={0} align="stretch" gap={2}>
+                    <Button size="sm" variant={session ? 'outline' : 'solid'} onClick={() => select('')}>
+                        All sessions
+                    </Button>
+                    {loadingSessions && <Spinner />}
+                    {sessions?.map(s => (
+                        <SessionCard key={s.session} s={s} selected={s.session === session} onSelect={() => select(s.session)} />
+                    ))}
+                </VStack>
+
+                <VStack flex={1} align="stretch" gap={2} minW={0}>
+                    <HStack justify="space-between">
+                        <Text fontWeight="semibold" color="var(--color-text)">
+                            {session ? `Session ${session}` : 'All sessions'}
+                        </Text>
+                        <Button size="xs" variant="outline" onClick={() => setActionsOnly(!actionsOnly)}>
+                            {actionsOnly ? 'Show all calls (incl. monitoring)' : 'Notes and actions only'}
+                        </Button>
+                    </HStack>
+                    {loadingEvents && <Spinner />}
+                    {timeline.length === 0 && !loadingEvents && (
+                        <Text fontSize="sm" color="var(--color-text-muted)" fontStyle="italic">Nothing to show.</Text>
+                    )}
+                    {timeline.map(e => <EventRow key={e.id} e={e} showSession={!session} />)}
+                </VStack>
+            </HStack>
+        </Box>
+    );
+};
+
+export default AgentActivityView;

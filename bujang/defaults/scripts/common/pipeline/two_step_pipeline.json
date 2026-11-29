@@ -1,0 +1,23 @@
+{
+  "name": "two_step_pipeline",
+  "type": "pipeline",
+  "description": "Two slurm jobs, the second waits for the first (afterok) and reads what it wrote in the work folder shared by the run ($JR_PIPELINE_ID). Runs with the built-in example-cpu profile on the default cluster: pick one of your profiles (\"<cluster>/<name>\") to run it elsewhere, and set WORK_ROOT in env if ~/scratch does not exist there.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "pipeline_prepare.sh",
+        "profile": "example-cpu",
+        "env": {"MESSAGE": "hello from step 1"}
+      },
+      {
+        "type": "job",
+        "script": "pipeline_use.sh",
+        "profile": "example-cpu"
+      }
+    ]
+  },
+  "job_id": null
+}

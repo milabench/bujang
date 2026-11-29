@@ -1,0 +1,12 @@
+# Built-in profiles, the lowest priority source: a plugin or a user file with the same name wins.
+#
+# example-cpu   one core for 10 minutes on the default cluster, used by the built-in examples
+#               (scripts/common/pipeline/two_step_pipeline.json). Clusters that need an account
+#               or a partition: redefine it in ~/.config/bujang/*.yaml, e.g.
+#                 profiles:
+#                   example-cpu: {cluster: mycluster, args: ["--account=def-me", "--time=0:10:00"]}
+example-cpu:
+- --ntasks=1
+- --cpus-per-task=1
+- --mem=1G
+- --time=0:10:00

@@ -1,0 +1,55 @@
+import React from 'react';
+import { Route } from 'react-router-dom';
+import { defaultRoutePatterns, normalizeBasePath } from './paths';
+import type { BujangView } from './paths';
+import { JobsView } from './views/JobsView';
+import { JobSubmitView } from './views/JobSubmitView';
+import { JobDetailsView } from './views/JobDetails';
+import { JobLogsView } from './views/JobLogs';
+import { PipelinesView } from './views/PipelinesView';
+import { ScheduledJobsView } from './views/ScheduledJobsView';
+import { AgentActivityView } from './views/AgentActivityView';
+
+export interface BujangRoutesOptions {
+    /** Prefix the routes are mounted under, e.g. "/slurm". Must match BujangProvider's basePath. Default "". */
+    basePath?: string;
+    /** Only mount these views (default: all). */
+    views?: BujangView[];
+}
+
+/** A plain route object, usable with <Route>, useRoutes() or createBrowserRouter(). */
+export interface BujangRouteObject {
+    id: BujangView;
+    path: string;
+    element: React.ReactElement;
+}
+
+const elements: Record<BujangView, () => React.ReactElement> = {
+    jobs: () => <JobsView />,
+    submitJob: () => <JobSubmitView />,
+    jobDetails: () => <JobDetailsView />,
+    jobLogs: () => <JobLogsView />,
+    pipelines: () => <PipelinesView />,
+    scheduled: () => <ScheduledJobsView />,
+    agent: () => <AgentActivityView />,
+};
+
+/**
+ * Route objects for the default bujang URL layout under `basePath`:
+ * /jobs, /jobs/submit, /jobrunner/:slurmJobId/:jrJobId, /joblogs/:slurmJobId/:jrJobId,
+ * /pipelines, /scheduled, /agent.
+ */
+export function bujangRoutes(options: BujangRoutesOptions = {}): BujangRouteObject[] {
+    const base = normalizeBasePath(options.basePath);
+    const views = options.views ?? (Object.keys(defaultRoutePatterns) as BujangView[]);
+    return views.map((id) => ({
+        id,
+        path: `${base}${defaultRoutePatterns[id]}`,
+        element: elements[id](),
+    }));
+}
+
+/** The same routes as <Route> elements, to drop inside a host's <Routes>. */
+export function bujangRouteElements(options: BujangRoutesOptions = {}): React.ReactElement[] {
+    return bujangRoutes(options).map((r) => <Route key={r.id} path={r.path} element={r.element} />);
+}

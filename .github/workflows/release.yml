@@ -1,0 +1,69 @@
+name: release
+
+# Push a tag v<version> (the version of pyproject.toml, bujang/__init__.py, contrib/bujang-mila and
+# ui/package.json): builds every package and attaches them to a GitHub release of the tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Versions match the tag
+        run: python .github/scripts/check_version.py "$GITHUB_REF_NAME"
+
+      - name: UI library -> bujang-ui-<version>.tgz
+        working-directory: ui
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm pack
+          ls -l bujang-ui-*.tgz
+
+      - name: Standalone UI (bujang/cli/serve/static, shipped in the wheel and the sdist)
+        working-directory: ui
+        run: npm run build:app
+
+      - name: Tests
+        run: |
+          uv sync --all-extras
+          uv run pytest
+
+      - name: Python packages (sdist + wheel)
+        run: |
+          rm -rf dist
+          uv build
+          uv build contrib/bujang-mila -o dist
+          ls -l dist
+
+      - name: The wheel built from the sdist needs no Node
+        run: |
+          mkdir -p /tmp/sdist /tmp/nonpm && tar xzf dist/bujang-*.tar.gz -C /tmp/sdist
+          # an npm that fails: the build must not call it
+          printf '#!/bin/sh\necho "npm must not run" >&2\nexit 1\n' > /tmp/nonpm/npm && chmod +x /tmp/nonpm/npm
+          PATH=/tmp/nonpm:$PATH uv build --wheel /tmp/sdist/bujang-* -o /tmp/sdist/out
+          unzip -l /tmp/sdist/out/*.whl | grep -q bujang/cli/serve/static/index.html
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "bujang $GITHUB_REF_NAME" \
+            --generate-notes \
+            dist/*.whl dist/*.tar.gz ui/bujang-ui-*.tgz

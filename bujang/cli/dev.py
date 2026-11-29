@@ -1,0 +1,161 @@
+"""`bujang dev`: the API with auto-reload and the UI Vite dev server (HMR), from a source checkout."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from argklass.command import Command, newparser
+
+PACKAGE_DIR = Path(__file__).resolve().parent.parent
+UI_DIR = PACKAGE_DIR.parent / "ui"
+
+
+def _pump(stream, prefix, out):
+    """Copy the lines of a child's output, prefixed"""
+    for line in iter(stream.readline, ""):
+        out.write(f"{prefix} {line}")
+        out.flush()
+    stream.close()
+
+
+def api_command(host, port):
+    return [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "bujang.cli.serve.app:create_app",
+        "--factory",
+        "--reload",
+        "--reload-dir",
+        str(PACKAGE_DIR),
+        "--host",
+        host,
+        "--port",
+        str(port),
+    ]
+
+
+def ui_command(npm, host, ui_port):
+    return [npm, "run", "dev", "--", "--host", host, "--port", str(ui_port), "--strictPort"]
+
+
+def child_env(config_paths, plugins, host, port):
+    env = dict(os.environ)
+    if config_paths:
+        paths = [os.path.abspath(p) for p in config_paths]
+        if env.get("BUJANG_CONFIG"):
+            paths = env["BUJANG_CONFIG"].split(os.pathsep) + paths
+        env["BUJANG_CONFIG"] = os.pathsep.join(paths)
+    if plugins is not None:
+        env["BUJANG_PLUGINS"] = plugins
+    env["BUJANG_API"] = f"http://{host}:{port}"
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
+def _stop(procs, timeout=10):
+    for proc in procs:
+        if proc.poll() is None:
+            try:
+                proc.send_signal(signal.SIGINT)
+            except OSError:
+                pass
+    deadline = time.time() + timeout
+    for proc in procs:
+        try:
+            proc.wait(max(0.1, deadline - time.time()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def run_dev(host="127.0.0.1", port=8000, ui_port=5173, config_paths=(), plugins=None, ui_dir=UI_DIR, out=None):
+    """Run both children until Ctrl-C or one of them exits; returns the exit code"""
+    out = out or sys.stdout
+    ui_dir = Path(ui_dir)
+    if not (ui_dir / "package.json").is_file():
+        print(
+            f"bujang dev needs a source checkout of bujang: no UI found at {ui_dir}.\n"
+            "Clone the repository and install it in editable mode, or use `bujang serve`.",
+            file=sys.stderr,
+        )
+        return 2
+
+    npm = shutil.which("npm")
+    if npm is None:
+        print("bujang dev needs npm (Node.js) to run the UI dev server", file=sys.stderr)
+        return 2
+
+    env = child_env(config_paths, plugins, host, port)
+
+    if not (ui_dir / "node_modules").is_dir():
+        print("[ui] node_modules missing, running npm install", file=out)
+        result = subprocess.run([npm, "install"], cwd=ui_dir, env=env)
+        if result.returncode != 0:
+            print("[ui] npm install failed", file=sys.stderr)
+            return result.returncode or 1
+
+    children = [
+        ("[api]", api_command(host, port), None),
+        ("[ui]", ui_command(npm, host, ui_port), ui_dir),
+    ]
+    procs = []
+    threads = []
+    try:
+        for prefix, cmd, cwd in children:
+            proc = subprocess.Popen(
+                cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+            )
+            procs.append(proc)
+            if proc.stdout is not None:
+                thread = threading.Thread(target=_pump, args=(proc.stdout, prefix, out), daemon=True)
+                thread.start()
+                threads.append(thread)
+
+        print(f"bujang dev: API on http://{host}:{port}, open the UI at http://{host}:{ui_port}", file=out)
+        out.flush()
+
+        while True:
+            for (prefix, _, _), proc in zip(children, procs, strict=True):
+                code = proc.poll()
+                if code is not None:
+                    print(f"{prefix} exited with code {code}, stopping", file=sys.stderr)
+                    _stop(procs)
+                    return code or 1
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        _stop(procs)
+        return 0
+    finally:
+        _stop(procs)
+        for thread in threads:
+            thread.join(timeout=1)
+
+
+class Dev(Command):
+    """Development: the API with auto-reload and the UI dev server with hot reload."""
+
+    name: str = "dev"
+
+    @staticmethod
+    def arguments(subparsers):
+        parser = newparser(subparsers, Dev)
+        parser.add_argument("--host", type=str, default="127.0.0.1", help="interface to listen on (127.0.0.1)")
+        parser.add_argument("--port", type=int, default=8000, help="API port (8000)")
+        parser.add_argument("--ui-port", type=int, default=5173, help="UI dev server port (5173)")
+        parser.add_argument("--config", action="append", default=[], help="YAML file or config directory, repeatable")
+        parser.add_argument("--plugins", type=str, default=None, help="comma separated plugins to load (all)")
+
+    @staticmethod
+    def execute(args):
+        return run_dev(args.host, args.port, args.ui_port, args.config, args.plugins)
+
+
+COMMANDS = [Dev]

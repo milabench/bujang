@@ -1,0 +1,79 @@
+# Mila and Alliance clusters for bujang.
+#
+#   ssh            ssh config host name (~/.ssh/config)
+#   remote_folder  where bujang stores its job folders on the cluster
+#   local_folder   relative to the bujang local cache
+#   proxy          give compute nodes internet through an ssh SOCKS proxy to the login node
+#   login_host     hostname compute nodes use to ssh back to the login node
+#                  (default: $SLURM_SUBMIT_HOST)
+#   nodes          node definitions file, relative to this folder
+mila:
+  ssh: mila
+  remote_folder: ~/scratch/jobrunner
+  local_folder: .
+  proxy: false
+  nodes: nodes/mila.yaml
+
+rorqual:
+  ssh: rorqual
+  login: rorqual.alliancecan.ca
+  remote_folder: ~/links/scratch/jobrunner
+  local_folder: .
+  # compute nodes have no internet access, tunnel through the login node
+  proxy: true
+  nodes: nodes/rorqual.yaml
+
+fir:
+  ssh: fir
+  login: fir.alliancecan.ca
+  remote_folder: ~/scratch/jobrunner
+  local_folder: .
+  # compute nodes have full internet access
+  proxy: false
+  nodes: nodes/fir.yaml
+
+tamia:
+  ssh: tamia
+  login: tamia.alliancecan.ca
+  remote_folder: ~/scratch/jobrunner   # TODO: confirm the scratch path, the wiki does not state it
+  local_folder: .
+  # compute nodes have no internet access, tunnel through the login node
+  proxy: true
+  nodes: nodes/tamia.yaml
+
+# Trillium has one login node per sub-cluster, so it is two clusters for bujang
+trillium:
+  ssh: trillium
+  login: trillium.alliancecan.ca
+  remote_folder: ~/links/scratch/jobrunner
+  local_folder: .
+  # compute nodes have no internet access, tunnel through the login node
+  proxy: true
+  nodes: nodes/trillium.yaml
+
+trillium-gpu:
+  ssh: gpu-trillium          # ~/.ssh/config host alias
+  login: trillium-gpu.alliancecan.ca
+  remote_folder: ~/links/scratch/jobrunner
+  local_folder: .
+  proxy: true
+  nodes: nodes/trillium-gpu.yaml
+
+nibi:
+  ssh: nibi
+  login: nibi.alliancecan.ca
+  remote_folder: ~/links/scratch/jobrunner
+  local_folder: .
+  # compute nodes have full internet access
+  proxy: false
+  nodes: nodes/nibi.yaml
+
+lynx:
+  ssh: lynx
+  login: lynx1.lynx.stacc.site
+  remote_folder: ~/myscratch/jobrunner   # = $SCRATCH/jobrunner, temporary: $SCRATCH overridden in ~/.bashrc on lynx
+  local_folder: .
+  # compute nodes have no internet; the lynx scripts run fully offline (everything is installed /
+  # prepared on the login node), so no SOCKS tunnel to the login node
+  proxy: false
+  nodes: nodes/lynx.yaml

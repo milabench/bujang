@@ -14,7 +14,7 @@ import {
     Spinner,
     Alert,
     IconButton,
-    Checkbox,
+    Group,
     NativeSelect,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
@@ -28,6 +28,7 @@ import {
     LuCircleCheck,
     LuTriangleAlert,
     LuClock,
+    LuTimer,
 } from 'react-icons/lu';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -410,16 +411,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                         </HStack>
 
                         <HStack gap={3}>
-                            <Checkbox.Root
-                                size="sm"
-                                checked={autoRefresh}
-                                onCheckedChange={(e) => toggleAutoRefresh(!!e.checked)}
-                                title="Refresh the jobs every 30 seconds"
-                            >
-                                <Checkbox.HiddenInput />
-                                <Checkbox.Control />
-                                <Checkbox.Label color="var(--color-text)" fontSize="sm" whiteSpace="nowrap">Auto refresh (30s)</Checkbox.Label>
-                            </Checkbox.Root>
                             <Button
                                 onClick={() => navigate(paths.submitJob())}
                                 size="sm"
@@ -432,27 +423,53 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                 Submit New Job
                             </Button>
 
-                            {sync && (
-                                <Text
-                                    fontSize="xs"
-                                    color="var(--color-text-muted)"
-                                    whiteSpace="nowrap"
-                                    title={sync.interval ? `The server syncs the clusters with active jobs every ${sync.interval}s` : undefined}
-                                >
-                                    synced {ago(sync.last ?? sync.scanned, now)}
-                                </Text>
-                            )}
-                            <Button
-                                variant="outline"
-                                onClick={() => refresh.mutate()}
-                                title="rsync the clusters with active jobs now"
-                                loading={refresh.isPending || activeJobsLoading || persistedJobsLoading || clusterStatusLoading}
-                                size="sm"
-                                fontWeight="medium"
-                            >
-                                <LuRefreshCw style={{ marginRight: '4px', fontSize: '16px' }} />
-                                Refresh
-                            </Button>
+                            {/* Refresh and its auto refresh toggle as one control; the sync time hangs below it
+                                (absolute: it does not move the buttons) */}
+                            <Box position="relative">
+                                <Group attached>
+                                    <Button
+                                        variant="outline"
+                                        onClick={() => refresh.mutate()}
+                                        title="rsync the clusters with active jobs now"
+                                        loading={refresh.isPending || activeJobsLoading || persistedJobsLoading || clusterStatusLoading}
+                                        size="sm"
+                                        fontWeight="medium"
+                                    >
+                                        <LuRefreshCw style={{ marginRight: '4px', fontSize: '16px' }} />
+                                        Refresh
+                                    </Button>
+                                    <Button
+                                        variant={autoRefresh ? 'solid' : 'outline'}
+                                        bg={autoRefresh ? 'var(--color-primary)' : undefined}
+                                        color={autoRefresh ? 'var(--color-primary-text)' : 'var(--color-text-muted)'}
+                                        _hover={autoRefresh ? { bg: 'var(--color-primary-hover)' } : undefined}
+                                        onClick={() => toggleAutoRefresh(!autoRefresh)}
+                                        aria-pressed={autoRefresh}
+                                        aria-label="Auto refresh every 30 seconds"
+                                        title={autoRefresh ? 'Auto refresh is on (every 30s): click to stop' : 'Refresh the jobs every 30 seconds'}
+                                        size="sm"
+                                        px={2}
+                                        fontWeight="medium"
+                                    >
+                                        <LuTimer style={{ fontSize: '16px' }} />
+                                        30s
+                                    </Button>
+                                </Group>
+                                {sync && (
+                                    <Text
+                                        position="absolute"
+                                        top="100%"
+                                        right={0}
+                                        mt={0.5}
+                                        fontSize="xs"
+                                        color="var(--color-text-muted)"
+                                        whiteSpace="nowrap"
+                                        title={sync.interval ? `The server syncs the clusters with active jobs every ${sync.interval}s` : undefined}
+                                    >
+                                        synced {ago(sync.last ?? sync.scanned, now)}
+                                    </Text>
+                                )}
+                            </Box>
                         </HStack>
                     </HStack>
                 </Box>

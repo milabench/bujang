@@ -351,6 +351,10 @@ export interface PipelineRunSummary {
 /** A step of a run with its current state (sacct/squeue state, HELD, or the ssh step state) */
 export interface PipelineRunStep extends PipelineJob {
     step?: string;
+    /** the value of the sweep variable of its parallel group (what tells it apart from its siblings) */
+    sweep?: string;
+    /** the env variable `sweep` is the value of */
+    sweep_key?: string;
     after?: string[];
     held?: boolean;
     state?: string;
@@ -366,6 +370,8 @@ export interface PipelineRunStatus {
     state?: 'running' | 'failing' | 'failed' | 'completed' | 'unknown';
     steps?: PipelineRunStep[];
     log?: string;
+    /** the definition the run was started with (the saved pipeline may have changed since) */
+    definition?: PipelineNode | null;
 }
 
 export interface PipelineSequential {
@@ -378,6 +384,8 @@ export interface PipelineParallel {
     type: 'parallel';
     name: string;
     jobs: PipelineNode[];
+    /** display only: the env variable that tells the children apart (e.g. ARGS), shown instead of their script */
+    sweep?: string;
 }
 
 export interface Pipeline {

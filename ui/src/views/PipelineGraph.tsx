@@ -12,7 +12,30 @@ export interface GraphStep {
     /** what the step sets (its "env"): tells apart the steps of one script */
     env?: Record<string, string>;
     after: string[];
+    /** the sweep variable of its parallel group (nearest one) and its value: what tells it apart from its siblings */
+    sweepKey?: string;
+    sweep?: string;
 }
+
+/**
+ * The sweep variable of a parallel group: its `sweep`, else the env variable every job of the group sets,
+ * each to another value (the first one in the order of the first job; the server guesses the same way)
+ */
+export const groupSweepKey = (group: PipelineNode): string | undefined => {
+    if (group.type !== 'parallel') return undefined;
+    if (group.sweep) return group.sweep;
+    const jobs = group.jobs.filter((child) => child.type === 'job');
+    if (jobs.length < 2 || jobs.length !== group.jobs.length) return undefined;
+    const envs = jobs.map((job) => (job.type === 'job' && job.env) || {});
+    return Object.keys(envs[0]).find((key) => {
+        const values = envs.map((env) => env[key]);
+        return values.every(Boolean) && new Set(values).size === values.length;
+    });
+};
+
+/** The value of the sweep variable `key` for a job, undefined when the job does not set it */
+export const sweepValue = (env: Record<string, string> | undefined, key: string | undefined): string | undefined =>
+    key && env && env[key] !== undefined && env[key] !== '' ? env[key] : undefined;
 
 // Pipeline.step_links on the server: "<index>.<script stem or group name>", unsafe characters as _
 const label = (node: PipelineNode, index: number): string => {
@@ -38,10 +61,14 @@ export function pipelineSteps(root: PipelineNode): { steps: GraphStep[]; root: G
     const steps: GraphStep[] = [];
     let counter = 0;
 
-    const walk = (node: PipelineNode, path: string[], deps: string[], group: Group | null): string[] => {
+    const walk = (node: PipelineNode, path: string[], deps: string[], group: Group | null, sweepKey?: string): string[] => {
         if (node.type === 'job') {
             const id = `s${counter++}`;
-            steps.push({ id, step: path.join('/'), script: node.script, profile: node.profile, env: node.env, after: deps });
+            const sweep = sweepValue(node.env, sweepKey);
+            steps.push({
+                id, step: path.join('/'), script: node.script, profile: node.profile, env: node.env, after: deps,
+                ...(sweep ? { sweepKey, sweep } : {}),
+            });
             group?.steps.push(id);
             return [id];
         }
@@ -50,11 +77,12 @@ export function pipelineSteps(root: PipelineNode): { steps: GraphStep[]; root: G
         const children = node.jobs || [];
         if (node.type === 'sequential') {
             let current = deps;
-            children.forEach((child, i) => { current = walk(child, [...path, label(child, i)], current, sub); });
+            children.forEach((child, i) => { current = walk(child, [...path, label(child, i)], current, sub, sweepKey); });
             return current;
         }
+        const key = groupSweepKey(node) || sweepKey;
         if (children.length === 0) return deps;
-        return children.flatMap((child, i) => walk(child, [...path, label(child, i)], deps, sub));
+        return children.flatMap((child, i) => walk(child, [...path, label(child, i)], deps, sub, key));
     };
 
     if (root.type === 'job') {
@@ -68,12 +96,18 @@ export function pipelineSteps(root: PipelineNode): { steps: GraphStep[]; root: G
         let current: string[] = [];
         children.forEach((child, i) => { current = walk(child, [label(child, i)], current, top); });
     } else {
-        children.forEach((child, i) => walk(child, [label(child, i)], [], top));
+        children.forEach((child, i) => walk(child, [label(child, i)], [], top, groupSweepKey(root)));
     }
     return { steps, root: top };
 }
 
-const STATE_CLASS: Record<string, string> = {
+/** Above this many steps the mermaid graph is unreadable: it is not drawn */
+export const MAX_GRAPH_STEPS = 10;
+
+/** Whether the graph of `root` is small enough to draw (at most MAX_GRAPH_STEPS steps) */
+export const graphIsDrawable = (root: PipelineNode): boolean => pipelineSteps(root).steps.length <= MAX_GRAPH_STEPS;
+
+const STATE_CLASS:Record<string, string> = {
     COMPLETED: 'done',
     RUNNING: 'running', COMPLETING: 'running', CONFIGURING: 'running',
     PENDING: 'waiting', HELD: 'waiting', STARTING: 'waiting', SUBMITTED: 'waiting', REQUEUED: 'waiting',
@@ -93,8 +127,9 @@ export function pipelineMermaid(root: PipelineNode, states: Record<string, strin
     const node = (id: string, indent: string) => {
         const s = byId.get(id)!;
         const state = states[s.step];
-        const env = Object.entries(s.env ?? {}).map(([k, v]) => `${k}=${v}`).join(' ');
-        const parts = [s.script, s.profile, env.length > 60 ? `${env.slice(0, 57)}...` : env, state].filter(Boolean) as string[];
+        // under a sweep: the swept value names the step, the rest of its env stays below
+        const env = Object.entries(s.env ?? {}).filter(([k]) => k !== s.sweepKey).map(([k, v]) => `${k}=${v}`).join(' ');
+        const parts = [s.sweep ?? s.script, s.profile, env.length > 60 ? `${env.slice(0, 57)}...` : env, state].filter(Boolean) as string[];
         lines.push(`${indent}${id}["${parts.map(escape).join('<br/>')}"]`);
     };
     const group = (g: Group, indent: string, boxed: boolean) => {

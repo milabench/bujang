@@ -396,9 +396,12 @@ class Sequential(JobNode):
 
 
 class Parallel(JobNode):
-    def __init__(self, *jobs, name="P"):
+    def __init__(self, *jobs, name="P", sweep=None):
         self.name = name
         self.jobs = jobs
+        # display only: the env variable that tells the children apart (ARGS, ...),
+        # the UI names each job of the group by its value instead of its script
+        self.sweep = sweep
 
     def output_dir(self, root):
         return os.path.join(root, self.name)
@@ -414,4 +417,7 @@ class Parallel(JobNode):
         return out
 
     def __json__(self):
-        return {"type": "parallel", "name": self.name, "jobs": [job.__json__() for job in self.jobs]}
+        data = {"type": "parallel", "name": self.name, "jobs": [job.__json__() for job in self.jobs]}
+        if self.sweep:
+            data["sweep"] = self.sweep
+        return data

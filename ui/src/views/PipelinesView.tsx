@@ -38,7 +38,7 @@ import type {
     PipelineRunSummary,
     PipelineRunStatus
 } from '../types';
-import { PipelineGraph } from './PipelineGraph';
+import { PipelineGraph, graphIsDrawable } from './PipelineGraph';
 import { PipelineBuilder } from './PipelineEditor';
 import type { PipelineTemplateFileData } from './PipelineEditor';
 import { usePageTitle } from '../hooks/usePageTitle';
@@ -95,6 +95,9 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
         },
     });
 
+    // the sweep variables of the steps: one column with their values, named after the variable when there is one
+    const sweepKeys = [...new Set((run?.steps ?? []).map((step) => step.sweep_key).filter(Boolean) as string[])];
+
     const logRef = React.useRef<HTMLPreElement | null>(null);
     React.useEffect(() => {
         // follow the end of the log
@@ -149,6 +152,11 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                     <Table.Header bg="var(--color-bg-header)">
                         <Table.Row>
                             <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Step</Table.ColumnHeader>
+                            {sweepKeys.length > 0 && (
+                                <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)" fontFamily="mono">
+                                    {sweepKeys.length === 1 ? sweepKeys[0] : 'Sweep'}
+                                </Table.ColumnHeader>
+                            )}
                             <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Runs on</Table.ColumnHeader>
                             <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Waits on</Table.ColumnHeader>
                             <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">State</Table.ColumnHeader>
@@ -161,6 +169,13 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                 <Table.Cell fontFamily="mono" fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">
                                     <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{step.step}</JobLogsLink>
                                 </Table.Cell>
+                                {sweepKeys.length > 0 && (
+                                    <Table.Cell fontFamily="mono" fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">
+                                        {step.sweep
+                                            ? <>{step.sweep}{sweepKeys.length > 1 && <Text as="span" color="var(--color-text-muted)"> ({step.sweep_key})</Text>}</>
+                                            : <Text as="span" color="var(--color-text-muted)">-</Text>}
+                                    </Table.Cell>
+                                )}
                                 <Table.Cell fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">
                                     {step.executor === 'ssh' ? `ssh ${step.host}` : `slurm ${step.slurm_jobid ?? '-'}`}
                                     <Text as="span" color="var(--color-text-muted)"> ({step.profile})</Text>
@@ -448,6 +463,9 @@ export const PipelineDetailsView: React.FC = () => {
         return out;
     }, [shownRun]);
 
+    // the graph of the run shown is the definition it was started with (the pipeline may have changed since)
+    const graphDefinition = shownRun?.definition ?? pipeline?.definition;
+
     const selectRun = (runId: string) => setParams({ run: runId });
 
     return (
@@ -490,20 +508,22 @@ export const PipelineDetailsView: React.FC = () => {
                     </Alert.Root>
                 )}
 
-                {(pipeline?.definition || isLoading) && (
+                {(graphDefinition ? graphIsDrawable(graphDefinition) : isLoading) && (
                     <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
                         <Card.Header pb={0}>
                             <HStack>
                                 <Heading size="md" color="var(--color-text)">Graph</Heading>
                                 <Spacer />
                                 {shownRunId && Object.keys(states).length > 0 && (
-                                    <Text fontSize="xs" color="var(--color-text-muted)">step states of run {shownRunId}</Text>
+                                    <Text fontSize="xs" color="var(--color-text-muted)">
+                                        {shownRun?.definition ? 'definition and step states' : 'step states'} of run {shownRunId}
+                                    </Text>
                                 )}
                             </HStack>
                         </Card.Header>
                         <Card.Body>
-                            {pipeline?.definition
-                                ? <PipelineGraph definition={pipeline.definition} states={states} />
+                            {graphDefinition
+                                ? <PipelineGraph definition={graphDefinition} states={states} />
                                 : <Text color="var(--color-text-muted)">Loading...</Text>}
                         </Card.Body>
                     </Card.Root>

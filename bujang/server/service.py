@@ -2634,6 +2634,8 @@ class Bujang:
         with open(path) as fp:
             run = json.load(fp)
         response["name"] = run.get("name")
+        # the definition the run was started with: the saved pipeline may have changed since
+        response["definition"] = run.get("definition")
 
         # a few seconds of cache: several viewers poll the same run
         cached = self._pipeline_status_cache.get(run_id)
@@ -2767,11 +2769,32 @@ def _is_run_folder(path):
     return os.path.exists(os.path.join(path, "pipeline.json"))
 
 
-def _run_steps(node):
-    """The jobs of a run (pipeline.json definition), in order"""
+def _guess_sweep(group):
+    """The sweep of a parallel group without one: the env variable every job of the group sets, each
+    to another value (the first one in the order of the first job), None when there is none"""
+    jobs = [job for job in group.get("jobs", []) if job.get("type") == "job"]
+    if len(jobs) < 2 or len(jobs) != len(group.get("jobs", [])):
+        return None
+    envs = [job.get("env") or {} for job in jobs]
+    for key in envs[0]:
+        values = [env.get(key) for env in envs]
+        if all(values) and len(set(values)) == len(values):
+            return key
+    return None
+
+
+def _run_steps(node, sweep=None):
+    """The jobs of a run (pipeline.json definition), in order.
+
+    Under a parallel group with a `sweep` key (the nearest one wins), a job gets `sweep`: the value of
+    that env variable, what tells it apart from the other jobs of the group.
+    """
     if node.get("type") == "job":
-        return [node]
-    return [job for child in node.get("jobs", []) for job in _run_steps(child)]
+        value = (node.get("env") or {}).get(sweep) if sweep else None
+        return [{**node, "sweep": value, "sweep_key": sweep}] if value else [node]
+    if node.get("type") == "parallel":
+        sweep = node.get("sweep") or _guess_sweep(node) or sweep
+    return [job for child in node.get("jobs", []) for job in _run_steps(child, sweep)]
 
 
 def to_reply(result) -> Reply:

@@ -22,6 +22,7 @@ import { getSlurmTemplateContent, saveSlurmProfile, saveSlurmTemplate } from '..
 import type { ApiError, PipelineNode, PipelineTemplatePayload, SlurmProfile } from '../types';
 import { MonacoEditor } from '../components/MonacoEditor';
 import { toaster } from '../toast';
+import { groupSweepKey, sweepValue } from './PipelineGraph';
 
 /**
  * A pipeline file (`{ type: 'pipeline', name, description, definition, job_id }`); the older
@@ -171,10 +172,14 @@ const TreeRows: React.FC<{
     root: PipelineNode;
     hover: Hover;
     onHover: (hover: Hover) => void;
-}> = ({ node, path, marker, selected, onSelect, onType, onDelete, onAdd, root, hover, onHover }) => {
+    /** the sweep variable of the nearest parallel group above: its value names a job */
+    sweepKey?: string;
+}> = ({ node, path, marker, selected, onSelect, onType, onDelete, onAdd, root, hover, onHover, sweepKey }) => {
     const depth = path.length;
     const isSelected = samePath(selected, path);
-    const name = nodeName(node);
+    const swept = node.type === 'job' ? sweepValue(node.env, sweepKey) : undefined;
+    const name = swept ?? nodeName(node);
+    const childSweep = groupSweepKey(node) || sweepKey;
     const tint = hoverTint(hover, path, root);
     const deleting = hover?.mode === 'delete' && !!tint;
     return (
@@ -209,6 +214,9 @@ const TreeRows: React.FC<{
                     textDecoration={deleting ? 'line-through' : undefined}
                 >
                     {name || 'no script'}
+                    {swept && node.type === 'job' && node.script && (
+                        <Text as="span" color="var(--color-text-muted)"> · {scriptStem(node.script)}</Text>
+                    )}
                 </Text>
                 {depth > 0 && (
                     <IconButton
@@ -242,6 +250,7 @@ const TreeRows: React.FC<{
                             root={root}
                             hover={hover}
                             onHover={onHover}
+                            sweepKey={childSweep}
                         />
                     ))}
                     <Box
@@ -568,6 +577,26 @@ const GroupPane: React.FC<{
             <Field.Label fontSize="xs">{group.type === 'sequential' ? 'Sequential' : 'Parallel'} group name</Field.Label>
             <Input size="sm" value={group.name} onChange={(e) => onChange({ ...group, name: e.target.value })} />
         </Field.Root>
+        {group.type === 'parallel' && (
+            <Field.Root>
+                <Field.Label fontSize="xs">Sweep variable (optional)</Field.Label>
+                <Input
+                    size="sm"
+                    fontFamily="mono"
+                    placeholder="ARGS"
+                    value={group.sweep ?? ''}
+                    onChange={(e) => {
+                        const sweep = e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '');
+                        const { sweep: _old, ...rest } = group;
+                        onChange(sweep ? { ...rest, sweep } : rest);
+                    }}
+                />
+                <Field.HelperText fontSize="xs">
+                    The env variable that tells its steps apart: the steps are shown by its value instead of their script.
+                    Empty: the variable every step sets to another value, if there is one{groupSweepKey(group) && !group.sweep ? ` (${groupSweepKey(group)})` : ''}.
+                </Field.HelperText>
+            </Field.Root>
+        )}
         <Text fontSize="sm" color="var(--color-text-muted)">
             {group.type === 'sequential'
                 ? 'Its steps run one after the other: each waits for the previous one to succeed (afterok).'

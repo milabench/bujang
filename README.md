@@ -139,10 +139,11 @@ Your own: subclass `Organizer`, give it a folder `name` and a `paths(job)` metho
 import time
 from bujang.organizer import Organizer
 
+
 class ByMonth(Organizer):
     name = "months"
 
-    def paths(self, job):          # job: JobInfo (id, path, kind, cluster, meta(), argument(), steps)
+    def paths(self, job):  # job: JobInfo (id, path, kind, cluster, meta(), argument(), steps)
         return [f"{time.strftime('%Y-%m', time.localtime(job.created))}/{job.id}"]
 ```
 
@@ -479,10 +480,10 @@ logger, message, module, func, line, the `extra=` fields, the traceback in `exc`
 ```python
 from bujang.logs import setup_jsonl, read_jsonl
 
-setup_jsonl("~/logs/bujang.jsonl")                  # the `bujang` logger, INFO and above
-setup_jsonl(logger="", level="DEBUG")                # any logger (here the root one), to stderr
+setup_jsonl("~/logs/bujang.jsonl")  # the `bujang` logger, INFO and above
+setup_jsonl(logger="", level="DEBUG")  # any logger (here the root one), to stderr
 logging.getLogger("bujang").info("submitted", extra={"job_id": 4242})
-records = read_jsonl("~/logs/bujang.jsonl")          # list of dicts
+records = read_jsonl("~/logs/bujang.jsonl")  # list of dicts
 ```
 
 ## MCP server

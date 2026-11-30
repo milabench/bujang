@@ -306,7 +306,6 @@ def _expand(pattern: str, job: dict) -> str:
     return re.sub(r"%(?:\d*)([jxuNAa%])", lambda m: values[m.group(1)], pattern)
 
 
-
 #
 # Output: JSON (squeue / scontrol job entries, sacct entries), text formats
 #
@@ -479,8 +478,6 @@ def _option_values(argv, short, long_):
     return out
 
 
-
-
 _SACCT_DEFAULT = ["JobID", "JobName", "Partition", "Account", "AllocCPUS", "State", "ExitCode"]
 
 
@@ -509,8 +506,6 @@ def _sacct_field(job, name) -> str:
         "timelimit": _limit(job),
         "cluster": CLUSTER,
     }.get(name.lower(), "")
-
-
 
 
 def _scontrol_text(job) -> str:
@@ -829,7 +824,6 @@ class FakeSlurm:
                 _kill_soon(job["pid"])
         return ""
 
-
     def scontrol(self, argv: list[str]) -> str:
         args = [a for a in argv if a not in ("--json", "-o", "--oneliner", "-d", "--details")]
         as_json = "--json" in argv
@@ -864,7 +858,6 @@ class FakeSlurm:
             return f"Slurmctld(primary) at {socket.gethostname()} is UP\n"
         raise SlurmError(f"scontrol: {command} is not supported by the fake slurm")
 
-
     def squeue(self, argv: list[str]) -> str:
         ids = _ids(_option_values(argv, "j", "jobs"))
         states = {s.upper() for s in _ids(_option_values(argv, "t", "states"))}
@@ -897,7 +890,6 @@ class FakeSlurm:
         lines.extend(_format(j, fmt, _squeue_field) for j in jobs)
         return "\n".join(lines) + ("\n" if lines else "")
 
-
     def sacct(self, argv: list[str]) -> str:
         ids = _ids(_option_values(argv, "j", "jobs"))
         jobs = self.all_jobs()
@@ -926,14 +918,12 @@ class FakeSlurm:
             lines.extend(" ".join(v.ljust(w) for v, w in zip(r, widths)) for r in rows)
         return "\n".join(lines) + ("\n" if lines else "")
 
-
     def sinfo(self, argv: list[str]) -> str:
         busy = sum(1 for j in self.all_jobs() if j["state"] == RUNNING)
         line = f"{PARTITION}*    up   infinite      1   {'mix' if busy else 'idle'} {socket.gethostname()}"
         if "-h" in argv or "--noheader" in argv:
             return line + "\n"
         return "PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST\n" + line + "\n"
-
 
     #
     # The scheduler: start the jobs, watch them, record how they ended

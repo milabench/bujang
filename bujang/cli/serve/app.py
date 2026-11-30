@@ -13,9 +13,9 @@ from fastapi.staticfiles import StaticFiles
 
 from ... import __version__
 from ...config import BujangConfig
+from ...fastapi import create_router
 from ...server.fakeslurm_api import PREFIX as FAKE_SLURM_PREFIX
 from ...server.fakeslurm_api import create_fakeslurm_router
-from ...fastapi import create_router
 from ...server.service import Bujang
 
 _BUNDLED_STATIC = Path(__file__).parent / "static"

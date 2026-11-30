@@ -1,4 +1,5 @@
 """`sweep` on a parallel group: kept through the run file, each job of the group gets its value"""
+
 from bujang.server.pipeline import JobNode, Parallel
 from bujang.server.service import _guess_sweep, _run_steps
 

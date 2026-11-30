@@ -31,11 +31,11 @@ import yaml
 
 from ..config import BujangConfig
 from ..errors import BujangError
-from .fakeslurm_api import FakeSlurmServer
 from . import slurm as S
 from .agent import AgentLog, read_tag
 from .cache import SimpleCache
 from .commands import CommandRunner
+from .fakeslurm_api import FakeSlurmServer
 from .organize import JOBS, PIPELINE_KIND, Organize, load_organizers, migrate, write_run_meta
 from .paths import safe_path
 from .pipeline import JobNode, Pipeline, Scheduler

@@ -42,6 +42,7 @@ Your own: subclass `Organizer`, give it a folder `name` and a `paths(job)` metho
 import time
 from bujang.organizer import Organizer
 
+
 class ByMonth(Organizer):
     name = "months"
 

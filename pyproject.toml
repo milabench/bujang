@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bujang"
-version = "0.1.4"
+version = "0.1.5"
 description = "Slurm job management (jobs, pipelines, scheduled jobs, agent activity) as a reusable library"
 readme = "README.md"
 license = "MIT"
@@ -21,6 +21,11 @@ dependencies = [
     "uvicorn[standard]",
     "mcp>=2",
 ]
+
+[project.urls]
+Homepage = "https://github.com/milabench/bujang"
+Documentation = "https://bujang.readthedocs.io"
+Source = "https://github.com/milabench/bujang"
 
 [project.optional-dependencies]
 # the server is installed by default; these stay so `bujang[fastapi]` / `bujang[server]` /

@@ -1,0 +1,43 @@
+site_name: bujang
+site_description: Slurm job management that runs on your laptop
+site_url: https://bujang.readthedocs.io/
+repo_url: https://github.com/milabench/bujang
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: {icon: material/brightness-7, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: {icon: material/brightness-4, name: Light mode}
+
+plugins:
+  - search
+  - include-markdown
+
+markdown_extensions:
+  - admonition
+  - toc: {permalink: true}
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+exclude_docs: |
+  requirements.txt
+  *.dia
+
+nav:
+  - Overview: index.md
+  - Usage: USAGE.md
+  - Configuration: CONFIGURATION.md
+  - Job scripts: SCRIPTS.md
+  - Job folder: JOB_FOLDER.md
+  - Examples: EXAMPLES.md
+  - Embedding: EMBEDDING.md
+  - Design: DESIGN.md
+  - Development: DEVELOPMENT.md

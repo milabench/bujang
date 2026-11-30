@@ -9,3 +9,4 @@ dist/
 bujang/cli/serve/static/
 *.tgz
 .vscode/
+site/

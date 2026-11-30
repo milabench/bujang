@@ -13,6 +13,8 @@ database server and no admin rights. The only requirement is that the machine ca
 `ssh <cluster>` non-interactively, for example with keys, an agent or a ControlMaster
 for MFA clusters.
 
+![bujang architecture](bujang.png)
+
 ```
  researcher laptop                          cluster login node            compute nodes
  ┌──────────────────────┐   ssh: sbatch,    ┌──────────────────────┐      ┌───────────────┐

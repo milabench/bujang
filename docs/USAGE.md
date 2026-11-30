@@ -17,7 +17,7 @@ bujang and its plugins are on PyPI. From git, or a source checkout, see
 The wheel and the sdist ship the built UI (`bujang/cli/serve/static`). Building from a git
 checkout runs `npm ci && npm run build:app` in `ui/` when it is missing (setup.py), and fails with
 a clear message without npm. Editable installs (`uv sync`) skip that step. The React views are the
-npm package `@milabench/bujang`, see [ui/README.md](../ui/README.md):
+npm package `@milabench/bujang`, see [ui/README.md](https://github.com/milabench/bujang/blob/main/ui/README.md):
 
 ```jsonc
 "@milabench/bujang": "^0.1.1"

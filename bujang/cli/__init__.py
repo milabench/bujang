@@ -16,11 +16,12 @@ def discover_commands() -> dict:
     from .organize import COMMANDS as organize
     from .secret import COMMANDS as secret
     from .serve import COMMANDS as serve
+    from .service import COMMANDS as service
     from .slurm import COMMANDS as slurm
     from .ssh import COMMANDS as ssh
 
     commands = {}
-    for group in (init, serve, dev, ssh, secret, cleanup, organize, slurm):
+    for group in (init, serve, service, dev, ssh, secret, cleanup, organize, slurm):
         for cls in group if isinstance(group, list) else [group]:
             commands[cls.name] = cls()
     return commands

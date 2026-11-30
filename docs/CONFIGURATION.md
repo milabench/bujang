@@ -80,3 +80,14 @@ bujang slurm squeue
 bujang slurm shims ~/bin/fakeslurm --url http://127.0.0.1:8000/api/fakeslurm   # forward to a server
 bujang slurm serve --port 8001 --shims ~/bin/fakeslurm   # the fake Slurm server alone, and its shims
 ```
+
+To keep them running, `bujang service` installs them as systemd user services (enabled and started;
+`--print` shows the unit, `--uninstall` removes it). The unit gets the PATH and the non-secret
+`BUJANG_*` variables of the shell it was installed from; `loginctl enable-linger $USER` keeps it
+running after logout.
+
+```bash
+bujang service serve --fake-slurm              # bujang.service: `bujang serve` with the given options
+bujang service slurm --add-to-path             # bujang-fakeslurm.service on :8001, its shims, and PATH in ~/.bashrc
+journalctl --user -u bujang-fakeslurm -f
+```

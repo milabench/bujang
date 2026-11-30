@@ -243,6 +243,8 @@ export interface SlurmJobAccounting {
 
 export interface PersitedJobInfo {
     name: string;
+    /** JR_JOB_LABEL of the script (or the label given at submission), resolved: meta/label.txt */
+    label?: string | null;
     cluster?: string;
     creation_time: string;
     last_modified: string;
@@ -340,6 +342,8 @@ export interface PipelineJob {
     env?: Record<string, string>;
     // slurm steps: SOCKS proxy to the login node, unset: the cluster's `proxy` setting
     proxy?: boolean;
+    /** label template ("train lr={LR}"): names the job, wins over its group's and the script's JR_JOB_LABEL */
+    label?: string;
     job_id?: string;
     slurm_jobid?: string;
     // set once the pipeline is submitted
@@ -401,6 +405,8 @@ export interface PipelineSequential {
     type: 'sequential';
     name: string;
     jobs: PipelineNode[];
+    /** label template of the jobs under it, resolved with each job's arguments */
+    label?: string;
 }
 
 export interface PipelineParallel {
@@ -409,6 +415,8 @@ export interface PipelineParallel {
     jobs: PipelineNode[];
     /** display only: the env variable that tells the children apart (e.g. ARGS), shown instead of their script */
     sweep?: string;
+    /** label template of the jobs under it, resolved with each job's arguments */
+    label?: string;
 }
 
 export interface Pipeline {

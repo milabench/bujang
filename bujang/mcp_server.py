@@ -425,6 +425,7 @@ def submit_job(
     job_name: str | None = None,
     env: dict[str, str] | None = None,
     experiment: str | None = None,
+    label: str | None = None,
 ) -> dict:
     """Submit one sbatch job.
 
@@ -434,6 +435,9 @@ def submit_job(
     `reason`: why this job, shown in the UI next to it.
     `experiment`: a name grouping related jobs and pipeline runs (the same for every job of one
     investigation); they are listed together in the local cache, experiments/<experiment>/.
+    `label`: what the job is, shown in place of its id and used as the prefix of the id
+    ("train lr={LR} bs={BATCH_SIZE}": `{NAME}` is the value of the script argument / env NAME). Without
+    it, the script's `export JR_JOB_LABEL=...` line, if any.
     """
     _require_write(reason)
     _require_cluster(cluster)
@@ -473,6 +477,8 @@ def submit_job(
         body["job_name"] = job_name
     if experiment:
         body["experiment"] = experiment
+    if label:
+        body["label"] = label
 
     result = _post("/submit", "submit_job", reason, body)
     result["cluster"] = cluster
@@ -521,6 +527,8 @@ def run_pipeline(
 
     Returns a run id right away, the jobs are submitted in the background: follow with pipeline_status.
     `experiment`: a name grouping related jobs and runs (see submit_job), given to every job of the run.
+    A node of the definition can have a `label` ("train lr={LR}", see submit_job): on a job it names that
+    job, on a parallel / sequential group it names every job under it (resolved with each job's env).
     """
     _require_write(reason)
     if (name is None) == (definition is None):
@@ -602,6 +610,7 @@ def list_recent_jobs(limit: int = 20, agent_only: bool = False) -> list[dict]:
         out.append(
             {
                 "jr_job_id": j.get("name"),
+                "label": j.get("label"),
                 "job_id": info.get("job_id") or acc.get("job_id"),
                 "cluster": j.get("cluster"),
                 "state": state[0] if isinstance(state, list) else state,

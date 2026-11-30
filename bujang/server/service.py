@@ -47,7 +47,7 @@ from .fakeslurm_api import FakeSlurmServer
 from .janitor import Janitor
 from .organize import JOBS, PIPELINE_KIND, Organize, load_organizers, migrate, write_run_meta
 from .paths import safe_path
-from .pipeline import JobNode, Pipeline, Scheduler
+from .pipeline import JobNode, Pipeline, Scheduler, label_slug, resolve_label
 from .routes import ROUTES, Reply, RequestInfo, Route
 from .scheduled import ScheduledJobs
 from .secrets import SECRET_NAME, SecretStore, create_default_store, mask_value, resolve_secrets
@@ -84,6 +84,8 @@ _TIMER_SLACK = 2.0
 
 # <job folder>/input/: the files attached at submission ($JR_INPUT_DIR in the job)
 INPUT_DIR = "input"
+# meta/label.txt: the label of a job (JR_JOB_LABEL of its script, or the label given at submission)
+LABEL_FILE = "label.txt"
 
 # sacct state -> step state; held jobs are PENDING with reason JobHeldUser
 _FINAL_STATES = {
@@ -100,6 +102,10 @@ _FINAL_STATES = {
 }
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
+# a Slurm job id as job_id.txt has it (123, 123_4 for an array task)
+_SLURM_ID = re.compile(r"\d+(_\d+)?")
+# job ids per batched sacct call of the job listing
+ACC_BATCH = 200
 
 
 @dataclass
@@ -175,7 +181,10 @@ class Bujang:
         )
         # the background sync (start()) keeps the index fresh, without it the requests scan jobs/
         self._syncing = False
-        self._acc_updates: set[str] = set()
+        # sacct of the listed jobs that are not over: the clusters being asked, when each was last asked
+        self._acc_guard = threading.Lock()
+        self._acc_running: set[str] = set()
+        self._acc_refreshed: dict[str, float] = {}
         # _throttled: key -> (time, result), one lock per key
         self._throttle: dict = {}
         self._throttle_locks: dict = {}
@@ -475,6 +484,7 @@ class Bujang:
             "meta/acc.json",
             "meta/state",
             "meta/agent.json",
+            f"meta/{LABEL_FILE}",
             f"meta/{GROUPS_FILE}",
             f"meta/{IMPORTANT_FILE}",
         ):
@@ -523,6 +533,7 @@ class Bujang:
             "cluster": text("cluster.txt") or (None if kind != "job" else self.default_cluster_name),
             "slurm_id": text("job_id.txt") or (str(info.get("job_id")) if info.get("job_id") else None),
             "experiment": text("experiment.txt"),
+            "label": text(LABEL_FILE),
             "settled": kind != "job" or self._is_job_settled(folder, jr_job_id),
             "created": stat.st_ctime,
             "modified": stat.st_mtime,
@@ -1248,6 +1259,17 @@ class Bujang:
             log.warning("bujang: cannot save %s/script.sh", meta_dir)
 
     @staticmethod
+    def _save_label(meta_dir, label):
+        """meta/label.txt: the resolved JR_JOB_LABEL of the script"""
+        if not label:
+            return
+        try:
+            with open(os.path.join(meta_dir, LABEL_FILE), "w") as fp:
+                fp.write(label + "\n")
+        except OSError:
+            log.warning("bujang: cannot save %s/%s", meta_dir, LABEL_FILE)
+
+    @staticmethod
     def _save_experiment(meta_dir, experiment):
         """meta/experiment.txt: the experiment given at submission (experiments/<experiment>/)"""
         if not experiment:
@@ -1456,9 +1478,11 @@ class Bujang:
             return {"error": f"Unknown cluster: {cluster_name}"}
 
         with self.use_cluster(cluster_ctx):
-            jr_job_id = S.generate_unique_job_name(data)
-            job_name = data.get("job_name", jr_job_id)
-            script_content = data.get("script", "")
+            # JR_JOB_LABEL: the label of the job, and the prefix of its id and Slurm name
+            script_content, label = resolve_label(data.get("script", ""), data.get("label"))
+            prefix = label_slug(label)
+            jr_job_id = S.generate_unique_job_name({"job_name": prefix} if prefix else data)
+            job_name = prefix or data.get("job_name", jr_job_id)
             remote_dir = f"{self.remote_folder()}/{jr_job_id}"
             remote_script = f"{remote_dir}/script.sbatch"
 
@@ -1579,6 +1603,7 @@ class Bujang:
                     mf.write(cluster_name)
                 self._save_submitted_script(meta_dir, script_content)
                 self._save_experiment(meta_dir, data.get("experiment"))
+                self._save_label(meta_dir, label)
                 self._organize_job(jr_job_id)
 
                 return {
@@ -1669,11 +1694,13 @@ class Bujang:
             return {"error": "An ssh job needs a host"}
 
         with self.use_cluster(cluster_ctx):
-            jr_job_id = data.get("jr_job_id") or S.generate_unique_job_name(data)
+            script_content, label = resolve_label(data.get("script", ""), data.get("label"))
+            prefix = label_slug(label)
+            jr_job_id = data.get("jr_job_id") or S.generate_unique_job_name({"job_name": prefix} if prefix else data)
             remote_dir = f"{self.remote_folder()}/{jr_job_id}"
 
             try:
-                resolved_script = resolve_secrets(data.get("script", ""), self.secret_store)
+                resolved_script = resolve_secrets(script_content, self.secret_store)
                 prologue = resolve_secrets(
                     data.get("prologue") or self._default_script("prologue.sh"), self.secret_store
                 )
@@ -1751,8 +1778,9 @@ class Bujang:
                 mf.write(cluster_name)
             with open(os.path.join(meta_dir, "executor.txt"), "w") as mf:
                 mf.write(f"ssh {host}")
-            self._save_submitted_script(meta_dir, data.get("script", ""))
+            self._save_submitted_script(meta_dir, script_content)
             self._save_experiment(meta_dir, data.get("experiment"))
+            self._save_label(meta_dir, label)
             self._organize_job(jr_job_id)
 
             return {
@@ -1933,14 +1961,18 @@ class Bujang:
             self.ensure_index()
             now = time.time()
             jobs = []
+            pending: dict[str, list[tuple[str, str]]] = {}
             for row in self.state.jobs(kind="job", limit=limit):
                 info = row["info"] or {}
                 acc = row["acc"] or {}
                 if row["slurm_id"] and not S.is_acc_terminal(acc):
-                    self._queue_acc_update(row["jr_job_id"], row["slurm_id"], row["cluster"])
+                    cluster = row["cluster"] or self.default_cluster_name
+                    pending.setdefault(cluster, []).append((row["jr_job_id"], row["slurm_id"]))
                 jobs.append(
                     {
                         "name": row["jr_job_id"],
+                        # JR_JOB_LABEL of the script, resolved at submission (meta/label.txt)
+                        "label": row["label"],
                         "cluster": row["cluster"],
                         "creation_time": row["created"],
                         "last_modified": row["modified"],
@@ -1955,28 +1987,74 @@ class Bujang:
                         "groups": row["groups"] or [],
                     }
                 )
+            self._queue_acc_updates(pending)
             return jobs
         except Exception as e:
             traceback.print_exc()
             return {"error": str(e)}, 500
 
-    def _queue_acc_update(self, jr_job_id, slurm_id, cluster_name):
-        """sacct of a job that is not over, in a thread (it writes meta/acc.json, which is indexed)"""
-        if jr_job_id in self._acc_updates:
-            return
-        self._acc_updates.add(jr_job_id)
-        cluster = self.clusters.get(cluster_name) or self.default_cluster
+    def _queue_acc_updates(self, pending: dict[str, list[tuple[str, str]]]):
+        """sacct of the listed jobs that are not over (cluster -> [(jr_job_id, slurm id)]): one batched
+        call per cluster, in a thread, at most once per min_refresh_interval per cluster. The jobs whose
+        accounting changed are reindexed, so the next listing shows their state."""
+        gap = float(self.config.min_refresh_interval or 0)
+        now = time.time()
+        for cluster_name, jobs in pending.items():
+            with self._acc_guard:
+                if cluster_name in self._acc_running or now - self._acc_refreshed.get(cluster_name, 0) < gap:
+                    continue
+                self._acc_running.add(cluster_name)
+            threading.Thread(target=self._refresh_acc, args=(cluster_name, jobs), daemon=True).start()
 
-        def update():
-            try:
-                with self.use_cluster(cluster):
-                    self.fetch_latest_job_acc_cached(jr_job_id, slurm_id)
-            except Exception:
-                log.debug("acc of %s: update failed", jr_job_id, exc_info=True)
-            finally:
-                self._acc_updates.discard(jr_job_id)
+    def _refresh_acc(self, cluster_name, jobs):
+        try:
+            cluster = self.clusters.get(cluster_name)
+            # no connection, no call (a cluster that needs a login waits for Connect)
+            if cluster is None or not self.cluster_connection(cluster).get("ok"):
+                return
+            jobs = [(jr, str(sid)) for jr, sid in jobs if _SLURM_ID.fullmatch(str(sid))]
+            changed = []
+            with self.use_cluster(cluster):
+                for start in range(0, len(jobs), ACC_BATCH):
+                    chunk = jobs[start : start + ACC_BATCH]
+                    ids = ",".join(sorted({sid for _, sid in chunk}))
+                    result = self.remote_command(
+                        self.ssh_host(), f"sacct --json -j {ids}", timeout=60, name="sacct listed jobs"
+                    )
+                    if not result["success"]:
+                        break
+                    try:
+                        entries = json.loads(result["stdout"]).get("jobs") or []
+                    except (ValueError, AttributeError):
+                        break
+                    # a requeued job has several entries: the last one is the current one
+                    by_id = {str(entry.get("job_id")): entry for entry in entries if isinstance(entry, dict)}
+                    for jr, sid in chunk:
+                        data = by_id.get(sid)
+                        if data and self.belongs_to_job(jr, data) and self._write_acc(jr, data):
+                            changed.append(jr)
+            if changed:
+                self.index_jobs(changed)
+        except Exception:
+            log.debug("acc of the jobs of %s: update failed", cluster_name, exc_info=True)
+        finally:
+            with self._acc_guard:
+                self._acc_running.discard(cluster_name)
+                self._acc_refreshed[cluster_name] = time.time()
 
-        threading.Thread(target=update, daemon=True).start()
+    def _write_acc(self, jr_job_id, data) -> bool:
+        """meta/acc.json of a job, when it changed"""
+        path = self.safe_job_path(jr_job_id, "meta", "acc.json")
+        try:
+            with open(path) as fp:
+                if json.load(fp) == data:
+                    return False
+        except (OSError, ValueError):
+            pass
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fp:
+            json.dump(data, fp)
+        return True
 
     def all_jobs(self):
         """Get list of all slurm jobs"""
@@ -2224,6 +2302,9 @@ class Bujang:
             os.makedirs(meta_dir, exist_ok=True)
             with open(os.path.join(meta_dir, "cluster.txt"), "w") as mf:
                 mf.write(self.current_cluster().name)
+            old_label = os.path.join(old_local_dir, "meta", LABEL_FILE)
+            if os.path.exists(old_label):
+                shutil.copyfile(old_label, os.path.join(meta_dir, LABEL_FILE))
             if job_id:
                 with open(os.path.join(meta_dir, "job_id.txt"), "w") as mf:
                     mf.write(job_id)

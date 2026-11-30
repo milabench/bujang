@@ -128,6 +128,64 @@ def set_arguments(script, values):
     return script, others
 
 
+LABEL_VAR = "JR_JOB_LABEL"
+_ARGUMENTS_RE = re.compile(
+    r"^[ \t]*export[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*([^$\n\r]*?)[ \t]*\r?$", re.MULTILINE
+)
+_LABEL_FIELD_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+LABEL_MAX = 200
+SLUG_MAX = 60
+
+
+def script_arguments(script) -> dict[str, str]:
+    """The arguments of `script` (`export NAME=CONSTANT` lines, see `_argument_re`) read as the UI does
+    (parseExportVariables, docs/SCRIPTS.md): trimmed, one pair of outer quotes removed, nothing else
+    unquoted. The last line of a name wins, as in the shell."""
+    out = {}
+    for name, raw in _ARGUMENTS_RE.findall(script or ""):
+        value = raw.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[name] = value
+    return out
+
+
+def resolve_label(script, template=None) -> tuple[str, str | None]:
+    """The label of a job: `template` (given at submission, or by the pipeline node), else the script's
+    `export JR_JOB_LABEL="train lr={LR}"` argument; `{NAME}` is replaced by the value of the argument NAME
+    (an unknown name is kept as is). Returns the script with JR_JOB_LABEL set to the resolved label (the
+    line replaced, or added after the header), so $JR_JOB_LABEL is the label in the job, and the label
+    (None without one)."""
+    args = script_arguments(script)
+    template = template or args.get(LABEL_VAR)
+    if not template:
+        return script, None
+    label = _LABEL_FIELD_RE.sub(lambda m: args.get(m.group(1), m.group(0)), str(template))
+    label = " ".join(label.split())[:LABEL_MAX]
+    if not label:
+        return script, None
+    script, missing = set_arguments(script, {LABEL_VAR: label})
+    if missing:
+        script = _after_header(script, f"export {LABEL_VAR}={shlex.quote(label)}\n")
+    return script, label
+
+
+def inherit_labels(node, label=None):
+    """Give the jobs under a node the `label` of their nearest group (parallel / sequential) that has
+    one; a job's own label wins. Group labels are templates too, resolved with each job's arguments."""
+    own = getattr(node, "label", None)
+    if isinstance(node, Job):
+        node.parent_label = label
+        return
+    for child in getattr(node, "jobs", ()):
+        inherit_labels(child, own or label)
+
+
+def label_slug(label) -> str:
+    """The label as a job id prefix: letters, digits, `.`, `_` and `-` only"""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", label or "").strip("-.")[:SLUG_MAX].rstrip("-.")
+
+
 class JobNode:
     def gen(self, scheduler, pipeline, deps):
         """Submit the jobs of this node after `deps`, returns what the next node has to wait for"""
@@ -181,6 +239,8 @@ class Pipeline:
         # filled while scheduling
         self.ssh_steps: list[SshStep] = []
         self.submitted: list[Dep] = []
+        # the label of a group reaches its jobs
+        inherit_labels(self.definition)
 
     def output_dir(self, root):
         return os.path.join(root, self.name)
@@ -284,6 +344,10 @@ class Job(JobNode):
         # slurm steps: SOCKS proxy to the login node (internet on the compute node).
         # None: the cluster's `proxy` setting
         self.proxy = extra.get("proxy")
+        # label template of the job ("train lr={LR}"), else the one of its nearest group (inherit_labels),
+        # else the script's JR_JOB_LABEL
+        self.label = extra.get("label")
+        self.parent_label = None
 
     def output_dir(self, root):
         return os.path.join(root, self.job_id)
@@ -306,7 +370,10 @@ class Job(JobNode):
 
         log = scheduler.pipeline_log(self.cluster, pipeline.job_id)
         script = _with_pipeline_env(scheduler.script(self.script), pipeline, self, log)
-        job_name = f"{pipeline.name}.{os.path.splitext(self.script)[0]}"
+        # the label, resolved with the arguments of this step (its env applied): the submission
+        # finds it in the script, it also names the job folder
+        script, label = resolve_label(script, self.label or self.parent_label)
+        job_name = label_slug(label) or f"{pipeline.name}.{os.path.splitext(self.script)[0]}"
 
         if self.executor == "ssh":
             hosts = profile.get("hosts") or []
@@ -374,14 +441,17 @@ class Job(JobNode):
             "held": self.held,
             "env": self.env,
             **({"proxy": self.proxy} if self.proxy is not None else {}),
+            **({"label": self.label} if self.label else {}),
         }
 
 
 class Sequential(JobNode):
-    def __init__(self, *jobs, name="S"):
+    def __init__(self, *jobs, name="S", label=None):
         self.name = name
         self.job_id = None
         self.jobs = jobs
+        # label template of the jobs under it (inherit_labels)
+        self.label = label
 
     def output_dir(self, root):
         return os.path.join(root, self.name)
@@ -392,13 +462,18 @@ class Sequential(JobNode):
         return deps
 
     def __json__(self):
-        return {"type": "sequential", "name": self.name, "jobs": [job.__json__() for job in self.jobs]}
+        data = {"type": "sequential", "name": self.name, "jobs": [job.__json__() for job in self.jobs]}
+        if self.label:
+            data["label"] = self.label
+        return data
 
 
 class Parallel(JobNode):
-    def __init__(self, *jobs, name="P", sweep=None):
+    def __init__(self, *jobs, name="P", sweep=None, label=None):
         self.name = name
         self.jobs = jobs
+        # label template of the jobs under it (inherit_labels)
+        self.label = label
         # display only: the env variable that tells the children apart (ARGS, ...),
         # the UI names each job of the group by its value instead of its script
         self.sweep = sweep
@@ -420,4 +495,6 @@ class Parallel(JobNode):
         data = {"type": "parallel", "name": self.name, "jobs": [job.__json__() for job in self.jobs]}
         if self.sweep:
             data["sweep"] = self.sweep
+        if self.label:
+            data["label"] = self.label
         return data

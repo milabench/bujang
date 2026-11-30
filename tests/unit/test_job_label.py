@@ -1,0 +1,144 @@
+"""The label of a job: JR_JOB_LABEL of its script, the `label` given at submission, or the one of its
+pipeline group; resolved with the script arguments at submission."""
+
+import json
+import os
+
+from bujang.server.pipeline import JobNode, label_slug, resolve_label, script_arguments
+
+SCRIPT = """#!/bin/bash
+#SBATCH -N 1
+# learning rate
+export LR=0.01
+export BATCH_SIZE="64"
+export DATA=$HOME/data
+export JR_JOB_LABEL="train lr={LR} bs={BATCH_SIZE} {DATA} {NOPE}"
+# {START}
+echo "$JR_JOB_LABEL"
+"""
+
+
+def test_script_arguments():
+    args = script_arguments(SCRIPT)
+    # constants only, one pair of outer quotes removed
+    assert args["LR"] == "0.01" and args["BATCH_SIZE"] == "64"
+    assert "DATA" not in args
+    # as the UI reads them: a trailing comment is part of the value
+    assert script_arguments("export A='x' # c\nexport B=\"run #1\"\n") == {"A": "'x' # c", "B": "run #1"}
+
+
+def test_resolve_label_from_the_script():
+    script, label = resolve_label(SCRIPT)
+    # a derived or unknown name is kept as is
+    assert label == "train lr=0.01 bs=64 {DATA} {NOPE}"
+    # the job sees the resolved label
+    assert "export JR_JOB_LABEL='train lr=0.01 bs=64 {DATA} {NOPE}'" in script
+    # resolving again changes nothing (rerun)
+    assert resolve_label(script) == (script, label)
+
+
+def test_resolve_label_given():
+    script, label = resolve_label(SCRIPT, "lr {LR}")
+    assert label == "lr 0.01" and "export JR_JOB_LABEL='lr 0.01'" in script
+    # no JR_JOB_LABEL line: added after the #SBATCH header
+    script, label = resolve_label("#!/bin/bash\n#SBATCH -N 1\nexport LR=1\n", "run\n{LR}")
+    assert label == "run 1"
+    assert script.splitlines()[2] == "export JR_JOB_LABEL='run 1'"
+
+
+def test_no_label():
+    assert resolve_label("echo\n") == ("echo\n", None)
+    assert resolve_label("export JR_JOB_LABEL=\n")[1] is None
+
+
+def test_label_slug():
+    assert label_slug("train lr=0.01 bs=64") == "train-lr-0.01-bs-64"
+    assert label_slug("a/b;c=d") == "a-b-c-d"
+    assert label_slug("--") == ""
+    assert len(label_slug("x" * 500)) == 60
+
+
+def test_group_labels_reach_their_jobs():
+    node = JobNode.from_json(
+        {
+            "type": "pipeline",
+            "name": "p",
+            "definition": {
+                "type": "parallel",
+                "label": "train {LR}",
+                "jobs": [
+                    {"type": "job", "script": "a.sh", "profile": "x"},
+                    {
+                        "type": "sequential",
+                        "label": "seq {LR}",
+                        "jobs": [{"type": "job", "script": "b.sh", "profile": "x", "label": "own"}],
+                    },
+                ],
+            },
+        }
+    )
+    a, seq = node.definition.jobs
+    b = seq.jobs[0]
+    assert a.parent_label == "train {LR}"
+    assert (b.label, b.parent_label) == ("own", "seq {LR}")
+    # kept in pipeline.json
+    assert node.definition.__json__()["label"] == "train {LR}"
+    assert b.__json__()["label"] == "own"
+
+
+def test_submit_names_the_job(bujang, runner):
+    result = bujang.submit_slurm({"cluster": "alpha", "script": SCRIPT, "job_name": "ignored"})
+    jr = result["jr_job_id"]
+    assert jr.startswith("train-lr-0.01-bs-64-DATA-NOPE_")
+    uploads = {path.rsplit("/", 1)[1]: text for path, text in runner.uploads}
+    assert "--job-name=train-lr-0.01-bs-64-DATA-NOPE " in uploads["cmd.sh"]
+    assert "export JR_JOB_LABEL='train lr=0.01 bs=64 {DATA} {NOPE}'" in uploads["script.sbatch"]
+
+    meta = os.path.join(bujang.jobs_folder, jr, "meta")
+    assert open(os.path.join(meta, "label.txt")).read() == "train lr=0.01 bs=64 {DATA} {NOPE}\n"
+    bujang.index_jobs(ids=[jr])
+    listed = {j["name"]: j for j in bujang.persisted_limited()}
+    assert listed[jr]["label"] == "train lr=0.01 bs=64 {DATA} {NOPE}"
+
+
+def test_submit_with_a_label(bujang, runner):
+    result = bujang.submit_slurm({"cluster": "alpha", "script": SCRIPT, "label": "given {BATCH_SIZE}"})
+    assert result["jr_job_id"].startswith("given-64_")
+
+
+def test_submit_without_a_label(bujang, runner):
+    result = bujang.submit_slurm({"cluster": "alpha", "script": "echo\n", "job_name": "plain"})
+    jr = result["jr_job_id"]
+    assert jr.startswith("plain_")
+    assert not os.path.exists(os.path.join(bujang.jobs_folder, jr, "meta", "label.txt"))
+
+
+def test_ssh_step_label(bujang, runner):
+    result = bujang.submit_ssh({"cluster": "alpha", "host": "dm1", "script": SCRIPT})
+    assert result["jr_job_id"].startswith("train-lr-0.01")
+    meta = os.path.join(bujang.jobs_folder, result["jr_job_id"], "meta")
+    assert open(os.path.join(meta, "label.txt")).read().startswith("train lr=0.01")
+
+
+def test_pipeline_sweep_labels(bujang, runner):
+    definition = {
+        "type": "pipeline",
+        "name": "pipe",
+        "definition": {
+            "type": "parallel",
+            "name": "sweep",
+            "label": "run lr={LR}",
+            "jobs": [
+                {"type": "job", "script": "run.sh", "profile": "one-gpu", "env": {"LR": "0.1"}},
+                {"type": "job", "script": "run.sh", "profile": "one-gpu", "env": {"LR": "0.2"}},
+            ],
+        },
+    }
+    result = bujang.run_pipeline_definition(definition, wait=True)
+    run_id = result["run_id"]
+    assert bujang._pipeline_submissions[run_id]["status"] == "submitted", bujang._pipeline_submissions[run_id]
+    run = json.load(open(os.path.join(bujang.run_folder(run_id), "pipeline.json")))
+    ids = [s["job_id"] for s in run["definition"]["jobs"]]
+    assert ids[0].startswith("run-lr-0.1_") and ids[1].startswith("run-lr-0.2_")
+    labels = [open(os.path.join(bujang.jobs_folder, jr, "meta", "label.txt")).read().strip() for jr in ids]
+    assert labels == ["run lr=0.1", "run lr=0.2"]

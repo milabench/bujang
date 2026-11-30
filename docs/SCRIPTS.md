@@ -51,6 +51,41 @@ On submit the UI writes the value back, in double quotes if it has spaces or she
 pipeline step's `env` replaces the value of an argument the same way (single quotes), and a name that is
 not an argument of the script is exported before it.
 
+## Naming a job
+
+A job id (`train_ab12cd34`) says little, least of all in a sweep where every step runs the same
+script. Give the job a label: an argument `JR_JOB_LABEL` whose `{NAME}` fields are the values of the
+other arguments.
+
+```bash
+# ---- Arguments
+export LR=0.01
+export BATCH_SIZE=64
+export JR_JOB_LABEL="train lr={LR} bs={BATCH_SIZE}"
+
+# {START}
+```
+
+bujang resolves it when the job is submitted, after the form values or the step's `env` are written
+into the script, so each step of a sweep gets its own label (`train lr=0.1 bs=32`):
+
+* the job list shows the label in place of the Slurm name, and it is kept in `meta/label.txt`;
+* the job id and the Slurm `--job-name` start with it, made safe for a folder name
+  (`train-lr-0.01-bs-64_ab12cd34`, letters, digits, `.`, `_` and `-`, at most 60 characters);
+* the line is rewritten with the resolved value, so `$JR_JOB_LABEL` is the label in the job too.
+
+A `{NAME}` that is not a constant argument (unknown, or derived with a `$`) is left as is. Use `{NAME}`,
+not `$NAME`: a value with a `$` is not an argument and would not be read. The label is one line of at
+most 200 characters. A rerun keeps the label of the job it reruns.
+
+The label can also come from outside the script, and then wins over its `JR_JOB_LABEL` line (the line
+is added after the `#SBATCH` header when the script has none):
+
+* `label` in `POST /api/slurm/submit`, or the `label` argument of the MCP tool `submit_job`;
+* `label` on a node of a pipeline (see [Pipeline JSON](EXAMPLES.md#pipeline-json)): on a job it names
+  that job, on a `parallel` / `sequential` group every job under it, resolved with each job's own
+  arguments. The nearest label wins: the job's, then its closest group's, then the script's.
+
 ## Environment of a job
 
 bujang exports these in the job (in the `# {START}` block of a Slurm job, at the top of the runner of
@@ -63,6 +98,7 @@ an ssh step), next to Slurm's own `SLURM_*`:
 | `JR_INPUT_DIR` | `$JR_JOB_DIR/input` | **read** the files attached at submission |
 | `JR_OUTPUT_DIR` | `$JR_JOB_DIR/output` (created) | **write** the results: they come back to this machine with the job folder, and the job page serves them (reports, plots, JSONL data) |
 | `JR_PIPELINE_ID`, `JR_PIPELINE_NAME`, `JR_PIPELINE_STEP`, `JR_PIPELINE_LOG` | pipeline steps only | share a work folder between the steps of a run, write to the run's log |
+| `JR_JOB_LABEL` | the label of the job, resolved (jobs with a label only, see [Naming a job](#naming-a-job)) | tell the runs of a sweep apart in your own logs and outputs |
 
 Files attached at submission (the **Attached files** card of the submit page, or `files` in
 `POST /api/slurm/submit`: `[{"name": "data/train.csv", "content": "<base64>"}]`, sub folders allowed,

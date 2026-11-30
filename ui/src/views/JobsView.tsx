@@ -695,7 +695,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
 
                                                 // Use accounting data when available, fallback to info object
                                                 const jobId = acc?.job_id?.toString() || job.job_id || '-';
-                                                const jobName = acc?.name || job.name || job.job_name || 'Persisted Job';
+                                                const jobName = persistedJobInfo.label || acc?.name || job.name || job.job_name || 'Persisted Job';
                                                 const jobStatus = acc?.state?.current?.[0] || job.job_state?.[0] || 'PENDING';
                                                 const partition = acc?.partition || job.partition || 'N/A';
                                                 const user = acc?.user || job.user_name || job.user || 'N/A';

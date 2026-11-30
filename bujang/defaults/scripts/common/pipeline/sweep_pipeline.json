@@ -14,6 +14,7 @@
       {
         "type": "parallel",
         "name": "sweep",
+        "label": "train lr={LR} bs={BATCH_SIZE}",
         "jobs": [
           {
             "type": "job",
@@ -50,6 +51,7 @@
                 "type": "job",
                 "script": "sweep_eval.sh",
                 "profile": "example-cpu",
+                "label": "eval lr={LR} bs={BATCH_SIZE}",
                 "env": {
                   "LR": "0.001",
                   "BATCH_SIZE": "128"

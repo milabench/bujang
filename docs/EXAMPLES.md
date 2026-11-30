@@ -127,9 +127,11 @@ steps set `"proxy": false`: they need no internet.
   "definition": {
     "type": "sequential",           // or "parallel": the next node waits for every branch
     "name": "main",
+    "label": "main {KEY}",          // optional, on any node: names the jobs under it (see below)
     "jobs": [
       {"type": "job", "script": "prepare.sh", "profile": "<cluster>/<node>/<profile>",
        "env": {"KEY": "value"},      // sets the argument KEY of the script, or exports it before
+       "label": "prepare {KEY}",    // the label of this job, wins over its group's
        "proxy": true},               // slurm steps: SOCKS proxy to the login node
       {"type": "job", "script": "run.sh", "profile": "<cluster>/<node>/<profile>"}
     ]
@@ -138,3 +140,8 @@ steps set `"proxy": false`: they need no internet.
 ```
 
 The steps of a run share `$JR_PIPELINE_ID` (and `$JR_PIPELINE_NAME`, `$JR_PIPELINE_STEP`).
+
+`label` names a job (see [Naming a job](SCRIPTS.md#naming-a-job)): `{KEY}` is the value of the
+argument or `env` KEY of each job, so a label on a `parallel` sweep group gives every branch its own
+(`train lr={LR}` -> `train lr=0.1`, `train lr=0.01`). The job's own label wins over its group's, which
+wins over the script's `JR_JOB_LABEL`.

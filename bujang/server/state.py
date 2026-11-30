@@ -57,7 +57,7 @@ from sqlalchemy.engine import Connection, Engine
 
 FILENAME = "state.db"
 # bump when the jobs / links tables change: they are dropped and rebuilt from the folders
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 
 STATE_METADATA = MetaData()
 
@@ -139,6 +139,7 @@ jobs_table = Table(
     Column("cluster", Text),
     Column("slurm_id", Text),
     Column("experiment", Text),
+    Column("label", Text),
     Column("settled", Integer, nullable=False, server_default="0"),
     Column("created", Float),
     Column("modified", Float),

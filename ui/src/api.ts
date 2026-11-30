@@ -361,6 +361,8 @@ export const saveSlurmProfile = async (request: {
 export const submitSlurmJob = async (request: {
     script: string;
     job_name?: string;
+    /** label template ("train lr={LR}"), else the script's JR_JOB_LABEL */
+    label?: string;
     cluster?: string;
     sbatch_args?: string[];
     script_args?: Record<string, string>;

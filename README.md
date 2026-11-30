@@ -12,8 +12,6 @@ bujang init && bujang serve      # http://127.0.0.1:8000: UI + API + MCP endpoin
 The only requirement: `ssh <cluster>` works without a prompt (keys, an agent, or a
 ControlMaster for clusters with MFA).
 
-![bujang architecture: the laptop runs bujang (MCP server, local job folder, dashboard) and drives the cluster's login and compute nodes over ssh](https://raw.githubusercontent.com/milabench/bujang/main/docs/bujang.png)
-
 ## Why use it
 
 * **No more ad hoc ssh + bash scripts.** Submit, monitor, cancel and rerun jobs from one UI,

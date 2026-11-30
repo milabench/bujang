@@ -31,6 +31,7 @@ import yaml
 
 from ..config import BujangConfig
 from ..errors import BujangError
+from .fakeslurm_api import FakeSlurmServer
 from . import slurm as S
 from .agent import AgentLog, read_tag
 from .cache import SimpleCache
@@ -50,6 +51,9 @@ from .templates import Templates
 from .update import UpdateService
 
 log = logging.getLogger("bujang")
+
+# <local_cache>/fakeslurm.db: the jobs of the fake slurm of the `local` clusters
+FAKE_SLURM_FILE = "fakeslurm.db"
 
 # A pipeline run is a job folder of the local cache (meta/kind.txt: pipeline), placed by the
 # organizers like any job, with a relative link to each step:
@@ -156,6 +160,10 @@ class Bujang:
         )
         self.cache = config.cache if config.cache is not None else SimpleCache()
         self.runner: CommandRunner = config.runner or CommandRunner()
+        # the fake slurm of the `local` clusters: its jobs in fakeslurm.db, its API served next to
+        # the bujang API (create_app); the shims of the local shell forward to it
+        self.fake_slurm = FakeSlurmServer(os.path.join(self.local_cache, FAKE_SLURM_FILE))
+        self.fake_slurm_url: str | None = os.environ.get("BUJANG_FAKE_SLURM_URL") or None
         self._setup_local_clusters()
         self.scripts_dir = config.scripts_dir
         self.templates = Templates(
@@ -233,6 +241,7 @@ class Bujang:
         sources, plugins = collect_sources(self.config.plugins, self.config.config_paths, self.config.user_config_dir)
         self.config_sources = MergedConfig.merge(sources + self._explicit_sources(), plugins)
         self.clusters = S.clusters_from_dict(self.config_sources.clusters, None, self.config.workdir)
+        self._setup_local_clusters()
         if self.default_cluster_name not in self.clusters:
             self.default_cluster_name = self.config.default_cluster or next(iter(self.clusters), None)
 
@@ -283,6 +292,8 @@ class Bujang:
         return self
 
     def stop(self):
+        # the jobs of the fake slurm go on: the next server watches them
+        self.fake_slurm.stop()
         # closed connections: SQLite folds state.db-wal back into state.db and removes it
         self.state.close_all()
         if self._owns_scheduler and self.scheduler is not None:
@@ -379,7 +390,7 @@ class Bujang:
         return self.current_cluster().remote_folder
 
     def _setup_local_clusters(self):
-        """`ssh: local` clusters run on the fake slurm: its jobs in state.db, and by default
+        """`ssh: local` clusters run on the fake slurm: its jobs in fakeslurm.db, and by default
         their "remote" job folders in <local_cache>/.cluster (rsynced to jobs/ like any cluster)"""
         local = [c for c in self.clusters.values() if c.is_local]
         if not local:
@@ -387,8 +398,23 @@ class Bujang:
         for cluster in local:
             if not (self.config_sources.clusters.get(cluster.name) or {}).get("remote_folder"):
                 cluster.remote_folder = os.path.join(self.local_cache, ".cluster")
+        if not self._fake_slurm_ready:
+            self._fake_slurm_ready = True
+            # the fake slurm kept its jobs in state.db before: moved, their ids go on
+            try:
+                self.fake_slurm.slurm.import_jobs(self.state.path)
+            except Exception:
+                log.exception("bujang: could not move the fake slurm jobs of state.db to fakeslurm.db")
         if hasattr(self.runner, "configure_local"):
-            self.runner.configure_local(self.state.path)
+            self.runner.configure_local(self.fake_slurm_url)
+
+    _fake_slurm_ready = False
+
+    def serve_fake_slurm(self, url: str):
+        """The fake slurm API is served at `url` (create_app mounts it): where the shims send the
+        commands of the local clusters"""
+        self.fake_slurm_url = url.rstrip("/")
+        self._setup_local_clusters()
 
     #
     # The index of jobs/ (state.db `jobs`): what the listings read instead of the folders

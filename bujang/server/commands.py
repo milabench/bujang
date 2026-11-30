@@ -43,17 +43,15 @@ class CommandRunner:
     def __init__(self):
         self.local_env: dict[str, str] = {}
 
-    def configure_local(self, database: str):
-        """The fake slurm of the `local` clusters: its jobs in the SQLite file `database` (the local
-        cache's state.db), its commands (sbatch, squeue, ...) first in PATH"""
-        from .. import fakeslurm
+    def configure_local(self, url: str | None):
+        """The fake slurm of the `local` clusters: its commands (sbatch, squeue, ...) first in PATH,
+        shims that forward to the fake slurm API at `url` (bujang.server.fakeslurm_api)"""
+        from .. import fakeslurm_shim
 
-        database = os.path.abspath(os.path.expanduser(database))
-        bin_dir = fakeslurm.write_shims(state=database)
-        self.local_env = {
-            "BUJANG_FAKE_SLURM_DB": database,
-            "PATH": bin_dir + os.pathsep + os.environ.get("PATH", ""),
-        }
+        bin_dir = fakeslurm_shim.write_shims()
+        self.local_env = {"PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")}
+        if url:
+            self.local_env["BUJANG_FAKE_SLURM_URL"] = url
 
     def _local_shell(self, command: str, timeout: float) -> dict:
         # what ssh does: the words of `command` joined with spaces, run by the (here local) shell

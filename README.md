@@ -188,20 +188,33 @@ profiles:
   local-cpu: {cluster: here, args: ["--time=1:00:00"]}
 ```
 
-The fake Slurm (`bujang/fakeslurm.py`, standard library only) has `sbatch`, `squeue`, `sacct`,
+The fake Slurm (`bujang/server/fakeslurm.py`) has `sbatch`, `squeue`, `sacct`,
 `scontrol` (show job, hold, release), `scancel` and `sinfo`, with the options bujang and most
 scripts use: `#SBATCH` lines, `--dependency` (afterok, afterany, afternotok, after), `--hold`,
 `--time` (TIMEOUT), `--wrap`, `--parsable`, `--wait`, output patterns, and the `--json`, `-o` and
 `-P` outputs. Resources are recorded, not enforced: a job starts as soon as its dependencies allow.
-No job arrays, no srun / salloc. Each `sbatch` starts a detached process that waits for the job's
-turn, runs it with `bash` and records how it ended; there is no daemon. Its state is a folder
-(the `slurm_jobs` table of `<job folder>/state.db` for a local cluster, `$BUJANG_FAKE_SLURM_DB`
-by hand).
+No job arrays, no srun / salloc. The job runs with the folder and environment of its `sbatch`.
+
+The server does all the work: it keeps the jobs in a database of their own (`<job folder>/fakeslurm.db`
+for a local cluster, `$BUJANG_FAKE_SLURM_DB` for `bujang slurm serve`), and a scheduler thread starts
+them when their dependencies allow, runs them with `bash`, enforces their time limit and records how
+they ended. The jobs run in sessions of their own: they survive a restart of the server, which then
+finds them again (pid, and the exit code each job writes in the spool folder next to the database).
+
+The fake Slurm is a server: `bujang serve --fake-slurm` (or `BUJANG_SERVE_FAKE_SLURM=1`) serves it
+next to the bujang API, at `/api/fakeslurm/<command>` (off by default), and `bujang slurm serve`
+serves it alone. `bujang/server/fakeslurm_api.py` has a FastAPI router and a Flask blueprint for other hosts. The
+`sbatch`, `squeue`, ... of the local cluster are shims (`bujang/fakeslurm_shim.py`, standard library
+only) that only send their command line to it and print the answer, so a local cluster needs the
+server running. It is not part of the bujang API: the UI and the MCP tools use
+the regular routes, which reach the fake Slurm through the shims like they reach a real cluster.
+`sbatch --wrap` runs any command as the server's user: keep the server on 127.0.0.1.
 
 ```bash
-bujang slurm sbatch --wrap 'echo hi'      # the same commands by hand ($BUJANG_FAKE_SLURM_DB)
+bujang slurm sbatch --wrap 'echo hi'      # the commands by hand, sent to $BUJANG_FAKE_SLURM_URL
 bujang slurm squeue
-bujang slurm shims ~/bin/fakeslurm        # sbatch, squeue, ... scripts: put the folder first in PATH
+bujang slurm shims ~/bin/fakeslurm --url http://127.0.0.1:8000/api/fakeslurm   # forward to a server
+bujang slurm serve --port 8001 --shims ~/bin/fakeslurm   # the fake Slurm server alone, and its shims
 ```
 
 ## SSH setup (`bujang ssh`)

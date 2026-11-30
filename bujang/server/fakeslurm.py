@@ -1,0 +1,1153 @@
+"""The fake slurm server: a Slurm that runs the jobs on this machine.
+
+For tests, and for the `local` clusters of bujang (``ssh: local`` in the cluster config): bujang
+drives it like a real cluster, the jobs run here. ``FakeSlurm`` does all the work: it keeps the jobs
+in a SQLite database of its own (``<local cache>/fakeslurm.db`` for bujang), runs the commands
+(sbatch, squeue, sacct, scontrol, scancel, sinfo) and, in a scheduler thread, starts the jobs when
+their dependencies and hold allow it, watches them, enforces their time limit and records how they
+ended. The sbatch, squeue, ... of the local shell are shims (bujang.fakeslurm_shim) that send the
+command line to the fake slurm API (bujang.server.fakeslurm_api), which calls ``FakeSlurm.execute``.
+
+A job is ``sh -c 'bash <script> <args>; echo $? > <rc file>'`` in a session of its own: when the
+server restarts, the new one finds the running jobs by their pid and their exit code in the rc file;
+the pending ones are in the database.
+
+Supported: the options bujang and most scripts use (#SBATCH lines too), ``--dependency`` (afterok,
+afterany, afternotok, after; ``,`` = and), ``--hold`` / ``scontrol release``, ``--time`` (TIMEOUT),
+``--wrap``, ``--parsable``, ``--wait``, output patterns (%j %x %u %N %%), the ``--json`` output of
+squeue / sacct / scontrol and their ``-o`` / ``-P`` / ``-h`` forms. The job gets the environment and
+folder of the caller of sbatch (--export=ALL). Resources are recorded, not enforced: every job starts
+as soon as it may. Not supported: job arrays, srun / salloc.
+"""
+
+from __future__ import annotations
+
+import getpass
+import json
+import logging
+import os
+import re
+import shlex
+import signal
+import socket
+import sqlite3
+import subprocess
+import threading
+import time
+from contextlib import contextmanager
+
+log = logging.getLogger("bujang")
+
+COMMANDS = ("sbatch", "squeue", "sacct", "scontrol", "scancel", "sinfo")
+PARTITION = "local"
+CLUSTER = "local"
+
+PENDING, RUNNING = "PENDING", "RUNNING"
+FINAL = {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY"}
+POLL = float(os.environ.get("BUJANG_FAKE_SLURM_POLL", "0.5"))
+# a job RUNNING without a pid for longer (its server died while starting it) failed
+_START_GRACE = 30.0
+
+# the job: its script and arguments, its exit code written to the rc file (kept when the server dies)
+_JOB_SHELL = 'rc=$1; shift; bash "$@"; code=$?; echo $code > "$rc"; exit $code'
+
+
+class SlurmError(Exception):
+    """An error a slurm command reports on stderr (exit code 1)"""
+
+
+class NeedsStdin(SlurmError):
+    """sbatch without a script on its command line, and no standard input given: the script is on
+    the standard input of the caller (``sbatch < job.sh``), the shim sends it"""
+
+
+def default_database() -> str:
+    """$BUJANG_FAKE_SLURM_DB, else ~/.local/share/bujang/fakeslurm.db"""
+    path = os.environ.get("BUJANG_FAKE_SLURM_DB")
+    if not path:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        path = os.path.join(base, "bujang", "fakeslurm.db")
+    return os.path.abspath(os.path.expanduser(path))
+
+
+def _alive(pid) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # a zombie (exited, not reaped yet) is not running
+    try:
+        with open(f"/proc/{int(pid)}/stat") as fp:
+            return fp.read().rpartition(")")[2].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
+def _kill(pgid, grace=5.0):
+    """SIGTERM the job's process group, SIGKILL after `grace` seconds"""
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    end = time.time() + grace
+    while time.time() < end:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _kill_soon(pgid):
+    """_kill without waiting: the scheduler records the end"""
+    threading.Thread(target=_kill, args=(pgid,), daemon=True, name=f"fakeslurm-kill-{pgid}").start()
+
+
+def _ids(values) -> list[str]:
+    out = []
+    for value in values:
+        out.extend(v for v in re.split(r"[,\s]+", str(value)) if v)
+    return out
+
+
+def _active(job) -> bool:
+    """The scheduler looks at the job: waiting, running, or its process not reaped yet"""
+    return job["state"] in (PENDING, RUNNING) or (bool(job.get("pid")) and job.get("exit_code") is None)
+
+
+#
+# Argument parsing
+#
+_SBATCH_VALUES = {
+    "J": "job-name",
+    "o": "output",
+    "e": "error",
+    "d": "dependency",
+    "t": "time",
+    "p": "partition",
+    "N": "nodes",
+    "n": "ntasks",
+    "c": "cpus-per-task",
+    "A": "account",
+    "D": "chdir",
+    "a": "array",
+    "q": "qos",
+    "C": "constraint",
+    "w": "nodelist",
+    "x": "exclude",
+    "G": "gpus",
+}
+_SBATCH_LONG_VALUES = {
+    "job-name",
+    "output",
+    "error",
+    "dependency",
+    "time",
+    "partition",
+    "nodes",
+    "ntasks",
+    "cpus-per-task",
+    "mem",
+    "mem-per-cpu",
+    "mem-per-gpu",
+    "gres",
+    "gpus",
+    "gpus-per-task",
+    "gpus-per-node",
+    "account",
+    "chdir",
+    "array",
+    "export",
+    "mail-type",
+    "mail-user",
+    "qos",
+    "constraint",
+    "nodelist",
+    "exclude",
+    "signal",
+    "open-mode",
+    "tmp",
+    "ntasks-per-node",
+    "reservation",
+    "begin",
+    "deadline",
+    "wckey",
+    "comment",
+    "wrap",
+    "time-min",
+    "cpus-per-gpu",
+    "licenses",
+    "distribution",
+    "input",
+}
+_SBATCH_FLAGS = {"H": "hold", "W": "wait"}
+
+
+def parse_sbatch(argv: list[str]) -> tuple[dict, list[str]]:
+    """({option: value or True}, [script, args...]) of an sbatch command line"""
+    opts: dict = {}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            return opts, argv[i + 1 :]
+        if arg.startswith("--"):
+            name, eq, value = arg[2:].partition("=")
+            if eq:
+                opts[name] = value
+            elif name in _SBATCH_LONG_VALUES and i + 1 < len(argv):
+                i += 1
+                opts[name] = argv[i]
+            else:
+                opts[name] = True
+        elif arg.startswith("-") and len(arg) > 1:
+            letter, rest = arg[1], arg[2:]
+            if letter in _SBATCH_VALUES:
+                if rest:
+                    opts[_SBATCH_VALUES[letter]] = rest.lstrip("=")
+                elif i + 1 < len(argv):
+                    i += 1
+                    opts[_SBATCH_VALUES[letter]] = argv[i]
+            elif letter in _SBATCH_FLAGS:
+                opts[_SBATCH_FLAGS[letter]] = True
+            else:
+                opts[letter] = rest or True
+        else:
+            return opts, argv[i:]
+        i += 1
+    return opts, []
+
+
+def script_directives(text: str) -> list[str]:
+    """The #SBATCH options of a script (before its first command)"""
+    out = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#!"):
+            continue
+        if stripped.startswith("#SBATCH"):
+            out.extend(shlex.split(stripped[len("#SBATCH") :], comments=False))
+        elif stripped.startswith("#"):
+            continue
+        else:
+            break
+    return out
+
+
+def parse_time(value) -> int | None:
+    """Slurm time -> seconds: M, M:S, H:M:S, D-H, D-H:M, D-H:M:S; None for unlimited / unset.
+
+    Slurm rounds a limit up to the minute, the fake one keeps the seconds (short limits in tests); the
+    outputs report minutes like slurm.
+    """
+    if value in (None, True, "", "UNLIMITED", "infinite", "INFINITE"):
+        return None
+    value = str(value)
+    days = 0
+    if "-" in value:
+        d, value = value.split("-", 1)
+        days = int(d)
+        parts = [int(p) for p in value.split(":")]
+        hours, minutes, seconds = (parts + [0, 0])[:3]
+    else:
+        parts = [int(p) for p in value.split(":")]
+        if len(parts) == 1:
+            hours, minutes, seconds = 0, parts[0], 0
+        elif len(parts) == 2:
+            hours, minutes, seconds = 0, parts[0], parts[1]
+        else:
+            hours, minutes, seconds = parts[:3]
+    return max(((days * 24 + hours) * 60 + minutes) * 60 + seconds, 1)
+
+
+def _minutes(seconds):
+    return None if seconds is None else -(-int(seconds) // 60)
+
+
+def parse_dependency(value) -> list[tuple[str, int]]:
+    """ "afterok:1:2,afterany:3" -> [("afterok", 1), ("afterok", 2), ("afterany", 3)]"""
+    deps = []
+    if not value or value is True:
+        return deps
+    if "?" in value:
+        raise SlurmError("Job dependency problem: '?' (any of) is not supported by the fake slurm")
+    for part in str(value).split(","):
+        kind, _, ids = part.partition(":")
+        if kind == "singleton":
+            continue
+        if kind not in ("after", "afterok", "afterany", "afternotok") or not ids:
+            raise SlurmError(f"Job dependency problem: {part}")
+        for job_id in ids.split(":"):
+            job_id = job_id.split("+")[0].split("_")[0]
+            if not job_id.isdigit():
+                raise SlurmError(f"Job dependency problem: {part}")
+            deps.append((kind, int(job_id)))
+    return deps
+
+
+def _expand(pattern: str, job: dict) -> str:
+    values = {
+        "j": str(job["job_id"]),
+        "x": job["name"],
+        "u": job["user"],
+        "N": job["batch_host"] or "localhost",
+        "A": str(job["job_id"]),
+        "a": "0",
+        "%": "%",
+    }
+    return re.sub(r"%(?:\d*)([jxuNAa%])", lambda m: values[m.group(1)], pattern)
+
+
+
+#
+# Output: JSON (squeue / scontrol job entries, sacct entries), text formats
+#
+def _number(value, infinite=False):
+    if value is None:
+        return {"set": False, "infinite": infinite, "number": 0}
+    return {"set": True, "infinite": False, "number": int(value)}
+
+
+def _meta():
+    return {"plugin": {"type": "openapi/fakeslurm", "name": "bujang fake slurm"}, "Slurm": {"cluster": CLUSTER}}
+
+
+def _elapsed(job) -> int:
+    if not job.get("start_time"):
+        return 0
+    return int((job.get("end_time") or time.time()) - job["start_time"])
+
+
+def _exit(job):
+    rc = job.get("exit_code")
+    status = ["PENDING"] if rc is None else (["SUCCESS"] if rc == 0 else ["ERROR"])
+    if job.get("signal"):
+        status = ["SIGNALED"]
+    return {
+        "status": status,
+        "return_code": _number(rc),
+        "signal": {
+            "id": _number(job.get("signal")),
+            "name": signal.Signals(job["signal"]).name if job.get("signal") else "",
+        },
+    }
+
+
+def job_json(job) -> dict:
+    """A job entry of `squeue --json` / `scontrol show job --json`"""
+    return {
+        "job_id": job["job_id"],
+        "name": job["name"],
+        "user_name": job["user"],
+        "account": job["account"],
+        "partition": job["partition"],
+        "cluster": CLUSTER,
+        "comment": job["comment"],
+        "job_state": [job["state"]],
+        "state_reason": job["reason"],
+        "state_description": "",
+        "batch_host": job.get("batch_host") or "",
+        "nodes": job.get("batch_host") or "",
+        "node_count": _number(1),
+        "current_working_directory": job["cwd"],
+        "standard_output": os.path.join(job["cwd"], _expand(job["output"], job)),
+        "standard_error": os.path.join(job["cwd"], _expand(job.get("error") or job["output"], job)),
+        "command": job.get("script_path") or "",
+        "dependency": job.get("dependency_text") or "",
+        "submit_time": _number(job["submit_time"]),
+        "start_time": _number(job.get("start_time")),
+        "end_time": _number(job.get("end_time")),
+        "time_limit": _number(_minutes(job.get("time_limit")), infinite=job.get("time_limit") is None),
+        "hold": job["held"],
+        "exit_code": _exit(job),
+        "tasks": _number(int(job["options"].get("ntasks", 1)) if str(job["options"].get("ntasks", 1)).isdigit() else 1),
+        "cpus_per_task": _number(
+            int(job["options"]["cpus-per-task"]) if str(job["options"].get("cpus-per-task", "")).isdigit() else None
+        ),
+        "memory_per_node": _number(None),
+    }
+
+
+def acc_json(job) -> dict:
+    """A job entry of `sacct --json`"""
+    return {
+        "job_id": job["job_id"],
+        "name": job["name"],
+        "user": job["user"],
+        "account": job["account"],
+        "partition": job["partition"],
+        "cluster": CLUSTER,
+        "comment": {"job": job["comment"], "administrator": "", "system": ""},
+        "state": {"current": [job["state"]], "reason": job["reason"]},
+        "exit_code": _exit(job),
+        "derived_exit_code": _exit(job),
+        "nodes": job.get("batch_host") or "None assigned",
+        "working_directory": job["cwd"],
+        "time": {
+            "elapsed": _elapsed(job),
+            "submission": int(job["submit_time"]),
+            "eligible": int(job["submit_time"]),
+            "start": int(job["start_time"] or 0),
+            "end": int(job["end_time"] or 0),
+            "limit": _number(_minutes(job.get("time_limit")), infinite=job.get("time_limit") is None),
+        },
+        "steps": [],
+    }
+
+
+def _hms(seconds: int) -> str:
+    days, rest = divmod(int(seconds), 86400)
+    h, rest = divmod(rest, 3600)
+    m, s = divmod(rest, 60)
+    return f"{days}-{h:02d}:{m:02d}:{s:02d}" if days else f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _iso(ts) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ts)) if ts else "Unknown"
+
+
+def _limit(job) -> str:
+    return "UNLIMITED" if job.get("time_limit") is None else _hms(_minutes(job["time_limit"]) * 60)
+
+
+_COMPACT = {
+    "PENDING": "PD",
+    "RUNNING": "R",
+    "COMPLETED": "CD",
+    "FAILED": "F",
+    "CANCELLED": "CA",
+    "TIMEOUT": "TO",
+    "NODE_FAIL": "NF",
+    "OUT_OF_MEMORY": "OOM",
+}
+
+
+def _squeue_field(job, code) -> str:
+    reason = job["reason"] if job["state"] == PENDING else (job.get("batch_host") or "")
+    return {
+        "i": str(job["job_id"]),
+        "A": str(job["job_id"]),
+        "j": job["name"],
+        "T": job["state"],
+        "t": _COMPACT.get(job["state"], job["state"]),
+        "r": job["reason"],
+        "u": job["user"],
+        "P": job["partition"],
+        "a": job["account"],
+        "M": _hms(_elapsed(job)),
+        "l": _limit(job),
+        "D": "1",
+        "R": f"({reason})" if job["state"] == PENDING else reason,
+        "N": job.get("batch_host") or "",
+        "k": job["comment"],
+        "Z": job["cwd"],
+        "V": _iso(job["submit_time"]),
+        "S": _iso(job.get("start_time")),
+        "e": _iso(job.get("end_time")),
+        "C": "1",
+        "E": job.get("dependency_text") or "",
+        "%": "%",
+    }.get(code, "")
+
+
+def _format(job, fmt: str, field) -> str:
+    return re.sub(r"%[.\-]?\d*([A-Za-z%])", lambda m: field(job, m.group(1)), fmt)
+
+
+def _option_values(argv, short, long_):
+    """Values of -x V / -xV / --long=V / --long V"""
+    out, i = [], 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in (f"-{short}", f"--{long_}") and i + 1 < len(argv):
+            out.append(argv[i + 1])
+            i += 2
+            continue
+        if arg.startswith(f"--{long_}="):
+            out.append(arg.split("=", 1)[1])
+        elif short and arg.startswith(f"-{short}") and len(arg) > 2 and not arg.startswith("--"):
+            out.append(arg[2:])
+        i += 1
+    return out
+
+
+
+
+_SACCT_DEFAULT = ["JobID", "JobName", "Partition", "Account", "AllocCPUS", "State", "ExitCode"]
+
+
+def _sacct_field(job, name) -> str:
+    rc = job.get("exit_code")
+    return {
+        "jobid": str(job["job_id"]),
+        "jobidraw": str(job["job_id"]),
+        "jobname": job["name"],
+        "partition": job["partition"],
+        "account": job["account"],
+        "alloccpus": "1",
+        "state": job["state"] + (" by 0" if job["state"] == "CANCELLED" else ""),
+        "reason": job["reason"],
+        "exitcode": f"{rc if rc is not None else 0}:{job.get('signal') or 0}",
+        "elapsed": _hms(_elapsed(job)),
+        "elapsedraw": str(_elapsed(job)),
+        "start": _iso(job.get("start_time")),
+        "end": _iso(job.get("end_time")),
+        "submit": _iso(job["submit_time"]),
+        "user": job["user"],
+        "nodelist": job.get("batch_host") or "None assigned",
+        "nnodes": "1",
+        "comment": job["comment"],
+        "workdir": job["cwd"],
+        "timelimit": _limit(job),
+        "cluster": CLUSTER,
+    }.get(name.lower(), "")
+
+
+
+
+def _scontrol_text(job) -> str:
+    return " ".join(
+        f"{k}={v}"
+        for k, v in [
+            ("JobId", job["job_id"]),
+            ("JobName", job["name"]),
+            ("UserId", job["user"]),
+            ("JobState", job["state"]),
+            ("Reason", job["reason"]),
+            ("Dependency", job.get("dependency_text") or "(null)"),
+            ("Comment", job["comment"] or "(null)"),
+            ("Partition", job["partition"]),
+            ("BatchHost", job.get("batch_host") or "(null)"),
+            ("WorkDir", job["cwd"]),
+            ("StdOut", os.path.join(job["cwd"], _expand(job["output"], job))),
+            ("TimeLimit", _limit(job)),
+            ("SubmitTime", _iso(job["submit_time"])),
+            ("StartTime", _iso(job.get("start_time"))),
+            ("EndTime", _iso(job.get("end_time"))),
+            ("ExitCode", f"{job.get('exit_code') or 0}:{job.get('signal') or 0}"),
+        ]
+    )
+
+
+#
+# The fake slurm: the jobs of one database
+#
+class FakeSlurm:
+    """The jobs of the SQLite file `database`: the commands (``execute``) and the scheduler
+    (``start`` / ``stop``, or ``tick`` by hand). Several processes may share a database: the state
+    changes are transactions, a job started by another process is watched by its pid and rc file."""
+
+    def __init__(self, database: str | None = None, poll: float | None = None):
+        self.database = os.path.abspath(os.path.expanduser(database or default_database()))
+        self.spool = os.path.splitext(self.database)[0] + ".spool"
+        self.poll = POLL if poll is None else poll
+        os.makedirs(os.path.dirname(self.database), exist_ok=True)
+        self._local = threading.local()
+        self._procs: dict[int, subprocess.Popen] = {}
+        self._wake = threading.Event()
+        self._stopping = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    #
+    # State: the table slurm_jobs (job_id, active, the JSON of the job)
+    #
+    def _db(self) -> sqlite3.Connection:
+        db = getattr(self._local, "db", None)
+        if db is None:
+            db = sqlite3.connect(self.database, timeout=30, isolation_level=None)
+            db.execute("PRAGMA busy_timeout=30000")
+            if not self._ready:
+                self._setup(db)
+            self._local.db = db
+        return db
+
+    _ready = False
+
+    def _setup(self, db):
+        """WAL and the schema, once per process (the threads would race on a fresh file)"""
+        with self._lock:
+            if self._ready:
+                return
+            if os.path.getsize(self.database) == 0:
+                # the jobs keep the environment of their caller
+                os.chmod(self.database, 0o600)
+            # changing the journal mode does not wait on the busy timeout: other processes may hold the file
+            for _ in range(100):
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    time.sleep(0.05)
+            with self._locked_on(db):
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS slurm_jobs"
+                    " (job_id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)"
+                )
+                columns = {row[1] for row in db.execute("PRAGMA table_info(slurm_jobs)")}
+                if "active" not in columns:
+                    db.execute("ALTER TABLE slurm_jobs ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+                db.execute("CREATE INDEX IF NOT EXISTS slurm_jobs_active ON slurm_jobs (active)")
+            self._ready = True
+
+    def close(self):
+        db = getattr(self._local, "db", None)
+        if db is not None:
+            db.close()
+            self._local.db = None
+
+    @contextmanager
+    def _locked(self):
+        """A write transaction: one writer at a time, across threads and processes"""
+        with self._locked_on(self._db()) as db:
+            yield db
+
+    @staticmethod
+    @contextmanager
+    def _locked_on(db):
+        if db.in_transaction:
+            yield db
+            return
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            yield db
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        db.execute("COMMIT")
+
+    def load(self, job_id) -> dict | None:
+        try:
+            row = self._db().execute("SELECT data FROM slurm_jobs WHERE job_id = ?", (int(job_id),)).fetchone()
+        except (ValueError, TypeError):
+            return None
+        job = json.loads(row[0]) if row else None
+        return job if job and job.get("state") else None
+
+    def save(self, job: dict):
+        with self._locked() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO slurm_jobs (job_id, active, data) VALUES (?, ?, ?)",
+                (int(job["job_id"]), int(_active(job)), json.dumps(job)),
+            )
+
+    def update(self, job_id, **changes) -> dict | None:
+        with self._locked():
+            job = self.load(job_id)
+            if job is None:
+                return None
+            job.update(changes)
+            self.save(job)
+            return job
+
+    def all_jobs(self) -> list[dict]:
+        """Every job, oldest first"""
+        rows = self._db().execute("SELECT data FROM slurm_jobs ORDER BY job_id").fetchall()
+        return [job for job in (json.loads(r[0]) for r in rows) if job.get("state")]
+
+    def find(self, ids) -> list[dict]:
+        wanted = {str(i) for i in ids}
+        return [j for j in self.all_jobs() if str(j["job_id"]) in wanted]
+
+    def _active_jobs(self) -> list[dict]:
+        rows = self._db().execute("SELECT data FROM slurm_jobs WHERE active = 1 ORDER BY job_id").fetchall()
+        return [job for job in (json.loads(r[0]) for r in rows) if job.get("state")]
+
+    def import_jobs(self, source: str) -> int:
+        """Move the jobs of the slurm_jobs table of another database `source` here, with their ids:
+        new jobs go on from the last one. The table of `source` is dropped."""
+        if not os.path.exists(source) or os.path.abspath(source) == self.database:
+            return 0
+        src = sqlite3.connect(source, timeout=30, isolation_level=None)
+        try:
+            src.execute("PRAGMA busy_timeout=30000")
+            if not src.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slurm_jobs'").fetchone():
+                return 0
+            rows = src.execute("SELECT job_id, data FROM slurm_jobs").fetchall()
+            with self._locked() as db:
+                for job_id, data in rows:
+                    job = json.loads(data)
+                    db.execute(
+                        "INSERT OR IGNORE INTO slurm_jobs (job_id, active, data) VALUES (?, ?, ?)",
+                        (job_id, int(bool(job.get("state")) and _active(job)), data),
+                    )
+            src.execute("DROP TABLE slurm_jobs")
+            return len(rows)
+        finally:
+            src.close()
+
+    #
+    # Commands
+    #
+    def execute(
+        self,
+        command: str,
+        args: list[str],
+        *,
+        stdin: str | None = None,
+        cwd: str | None = None,
+        env: dict | None = None,
+        ask_stdin: bool = False,
+    ) -> tuple[int, str, str]:
+        """Run one slurm command: (exit code, stdout, stderr).
+
+        `stdin`: the standard input of the caller (the script of ``sbatch`` without one on its command
+        line), None when not sent: with `ask_stdin`, NeedsStdin is raised when sbatch needs it.
+        `cwd` / `env`: the directory and environment of the caller (the job's, for sbatch).
+        """
+        try:
+            if command == "sbatch":
+                out = self.sbatch(list(args), stdin, cwd=cwd, env=env)
+            elif command in ("squeue", "sacct", "scontrol", "scancel", "sinfo"):
+                out = getattr(self, command)(list(args))
+            else:
+                return 2, "", f"fakeslurm: unknown command {command}\n"
+        except NeedsStdin:
+            if ask_stdin:
+                raise
+            return 1, "", f"{command}: error: Batch job submission failed: no script\n"
+        except SlurmError as exc:
+            return 1, "", f"{command}: error: {exc}\n"
+        return 0, out, ""
+
+    def sbatch(self, argv: list[str], stdin: str | None = None, cwd: str | None = None, env: dict | None = None) -> str:
+        """`cwd`: the directory sbatch is called from; `env`: the environment of the caller, the job's
+        (slurm's default --export=ALL). Both default to the server's."""
+        opts, rest = parse_sbatch(argv)
+        if "array" in opts:
+            raise SlurmError("--array: job arrays are not supported by the fake slurm")
+
+        caller_cwd = os.path.abspath(os.path.expanduser(cwd or os.getcwd()))
+        chdir = opts.get("chdir")
+        cwd = os.path.join(caller_cwd, os.path.expanduser(chdir)) if isinstance(chdir, str) else caller_cwd
+        cwd = os.path.abspath(cwd)
+        if opts.get("wrap") not in (None, True):
+            text = f"#!/bin/bash\n{opts['wrap']}\n"
+            script_path, script_args = None, []
+        elif rest:
+            script_path = os.path.abspath(os.path.join(caller_cwd, os.path.expanduser(rest[0])))
+            script_args = rest[1:]
+            try:
+                with open(script_path) as fp:
+                    text = fp.read()
+            except OSError as exc:
+                raise SlurmError(f"Unable to open file {rest[0]}: {exc.strerror}") from None
+        elif stdin is None:
+            raise NeedsStdin("Batch job submission failed: no script")
+        elif stdin:
+            text, script_path, script_args = stdin, None, []
+        else:
+            raise SlurmError("Batch job submission failed: no script")
+
+        # #SBATCH lines, the command line wins
+        from_script, _ = parse_sbatch(script_directives(text))
+        opts = {**from_script, **opts}
+        deps = parse_dependency(opts.get("dependency"))
+        limit = parse_time(opts.get("time"))
+
+        def text_option(name, default=None):
+            value = opts.get(name)
+            return value if isinstance(value, str) else default
+
+        with self._locked() as db:
+            for _, dep in deps:
+                if self.load(dep) is None:
+                    raise SlurmError("Batch job submission failed: Job dependency problem")
+            job_id = db.execute("INSERT INTO slurm_jobs (active, data) VALUES (1, '{}')").lastrowid
+            job = {
+                "job_id": job_id,
+                "name": text_option("job-name") or os.path.basename(script_path or "wrap"),
+                "user": getpass.getuser(),
+                "partition": text_option("partition", PARTITION),
+                "account": text_option("account", "local"),
+                "comment": text_option("comment", "").strip('"'),
+                "cwd": cwd,
+                # the script as it was submitted (slurm keeps a copy too: later edits do not change the job)
+                "script_text": text,
+                "script_path": script_path,
+                "args": script_args,
+                "environment": dict(os.environ if env is None else env),
+                "output": text_option("output", "slurm-%j.out"),
+                "error": text_option("error"),
+                "open_mode": text_option("open-mode", "truncate"),
+                "dependency": [list(d) for d in deps],
+                "dependency_text": text_option("dependency", ""),
+                "held": bool(opts.get("hold")),
+                "time_limit": limit,
+                "options": {k: v for k, v in opts.items() if k not in ("wrap",)},
+                "state": PENDING,
+                "reason": "JobHeldUser" if opts.get("hold") else ("Dependency" if deps else "None"),
+                "submit_time": time.time(),
+                "start_time": None,
+                "end_time": None,
+                "exit_code": None,
+                "signal": None,
+                "batch_host": None,
+                "pid": None,
+                "submit_host": socket.gethostname(),
+            }
+            self.save(job)
+        self._wake.set()
+
+        if opts.get("wait"):
+            while True:
+                job = self.load(job_id)
+                if job["state"] in FINAL and (job.get("exit_code") is not None or not job.get("pid")):
+                    if job["state"] != "COMPLETED":
+                        raise SlurmError(f"Job {job_id} ended with {job['state']}, exit code {job.get('exit_code')}")
+                    break
+                if self._thread is None:
+                    self.tick()
+                time.sleep(self.poll)
+        return f"{job_id}\n" if opts.get("parsable") else f"Submitted batch job {job_id}\n"
+
+    def scancel(self, argv: list[str]) -> str:
+        ids = [a for a in argv if not a.startswith("-")]
+        if not ids:
+            raise SlurmError("No job identification provided")
+        for job_id in _ids(ids):
+            if not job_id.isdigit():
+                raise SlurmError(f"Invalid job id specified: {job_id}")
+            with self._locked():
+                job = self.load(job_id)
+                if job is None:
+                    raise SlurmError(f"Kill job error on job id {job_id}: Invalid job id specified")
+                if job["state"] in FINAL:
+                    continue
+                was_running = job["state"] == RUNNING
+                job.update(state="CANCELLED", reason="None", end_time=time.time())
+                self.save(job)
+            if was_running and job.get("pid"):
+                _kill_soon(job["pid"])
+        return ""
+
+
+    def scontrol(self, argv: list[str]) -> str:
+        args = [a for a in argv if a not in ("--json", "-o", "--oneliner", "-d", "--details")]
+        as_json = "--json" in argv
+        if not args:
+            raise SlurmError("scontrol: no command")
+        command = args[0].lower()
+        if command in ("release", "hold", "uhold"):
+            ids = _ids(args[1:])
+            if not ids:
+                raise SlurmError(f"scontrol {command}: no job id")
+            for job_id in ids:
+                with self._locked():
+                    job = self.load(job_id) if job_id.isdigit() else None
+                    if job is None:
+                        raise SlurmError(f"Invalid job id specified for job {job_id}")
+                    if job["state"] != PENDING:
+                        raise SlurmError(f"Job {job_id} is not pending: {job['state']}")
+                    held = command != "release"
+                    reason = "JobHeldUser" if held else ("Dependency" if job["dependency"] else "None")
+                    job.update(held=held, reason=reason)
+                    self.save(job)
+            return ""
+        if command == "show" and len(args) >= 2 and args[1].lower() in ("job", "jobs"):
+            ids = _ids(args[2:])
+            jobs = self.find(ids) if ids else [j for j in self.all_jobs() if j["state"] in (PENDING, RUNNING)]
+            if ids and not jobs:
+                raise SlurmError("slurm_load_jobs error: Invalid job id specified")
+            if as_json:
+                return json.dumps({"jobs": [job_json(j) for j in jobs], "meta": _meta()}, indent=1) + "\n"
+            return "\n".join(_scontrol_text(j) for j in jobs) + "\n"
+        if command == "ping":
+            return f"Slurmctld(primary) at {socket.gethostname()} is UP\n"
+        raise SlurmError(f"scontrol: {command} is not supported by the fake slurm")
+
+
+    def squeue(self, argv: list[str]) -> str:
+        ids = _ids(_option_values(argv, "j", "jobs"))
+        states = {s.upper() for s in _ids(_option_values(argv, "t", "states"))}
+        jobs = [j for j in self.all_jobs() if j["state"] in (PENDING, RUNNING)]
+        if ids:
+            jobs = [j for j in jobs if str(j["job_id"]) in ids]
+        if states and "ALL" not in states:
+            jobs = [j for j in jobs if j["state"] in states or _COMPACT.get(j["state"]) in states]
+        if "--json" in argv:
+            return json.dumps({"jobs": [job_json(j) for j in jobs], "meta": _meta()}, indent=1) + "\n"
+        formats = _option_values(argv, "o", "format")
+        fmt = formats[-1] if formats else "%.18i %.9P %.8j %.8u %.2t %.10M %.6D %R"
+        no_header = "-h" in argv or "--noheader" in argv
+        lines = []
+        if not no_header:
+            header = {
+                "i": "JOBID",
+                "P": "PARTITION",
+                "j": "NAME",
+                "u": "USER",
+                "t": "ST",
+                "T": "STATE",
+                "M": "TIME",
+                "D": "NODES",
+                "R": "NODELIST(REASON)",
+                "r": "REASON",
+                "l": "TIME_LIMIT",
+            }
+            lines.append(_format({}, fmt, lambda _, c: header.get(c, c.upper())))
+        lines.extend(_format(j, fmt, _squeue_field) for j in jobs)
+        return "\n".join(lines) + ("\n" if lines else "")
+
+
+    def sacct(self, argv: list[str]) -> str:
+        ids = _ids(_option_values(argv, "j", "jobs"))
+        jobs = self.all_jobs()
+        if ids:
+            jobs = [j for j in jobs if str(j["job_id"]) in {i.split(".")[0].split("_")[0] for i in ids}]
+        if "--json" in argv:
+            return json.dumps({"jobs": [acc_json(j) for j in jobs], "meta": _meta()}, indent=1) + "\n"
+        fields = []
+        for value in _option_values(argv, "o", "format"):
+            fields.extend(f.split("%")[0] for f in value.split(",") if f)
+        fields = fields or _SACCT_DEFAULT
+        parsable = any(a in argv for a in ("-P", "--parsable2", "-p", "--parsable"))
+        no_header = any(a in argv for a in ("-n", "--noheader"))
+        trailing = "|" if any(a in argv for a in ("-p", "--parsable")) else ""
+        rows = [[_sacct_field(j, f) for f in fields] for j in jobs]
+        lines = []
+        if parsable:
+            if not no_header:
+                lines.append("|".join(fields) + trailing)
+            lines.extend("|".join(r) + trailing for r in rows)
+        else:
+            widths = [max([len(f)] + [len(r[k]) for r in rows]) for k, f in enumerate(fields)]
+            if not no_header:
+                lines.append(" ".join(f.ljust(w) for f, w in zip(fields, widths)))
+                lines.append(" ".join("-" * w for w in widths))
+            lines.extend(" ".join(v.ljust(w) for v, w in zip(r, widths)) for r in rows)
+        return "\n".join(lines) + ("\n" if lines else "")
+
+
+    def sinfo(self, argv: list[str]) -> str:
+        busy = sum(1 for j in self.all_jobs() if j["state"] == RUNNING)
+        line = f"{PARTITION}*    up   infinite      1   {'mix' if busy else 'idle'} {socket.gethostname()}"
+        if "-h" in argv or "--noheader" in argv:
+            return line + "\n"
+        return "PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST\n" + line + "\n"
+
+
+    #
+    # The scheduler: start the jobs, watch them, record how they ended
+    #
+    def start(self):
+        """Start the scheduler thread (once)"""
+        with self._lock:
+            if self._thread is not None:
+                return
+            self._stopping.clear()
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="fakeslurm-scheduler")
+            self._thread.start()
+
+    def stop(self, timeout: float = 5):
+        """Stop the scheduler thread; the running jobs go on, a next server watches them"""
+        with self._lock:
+            thread, self._thread = self._thread, None
+        if thread is not None:
+            self._stopping.set()
+            self._wake.set()
+            thread.join(timeout)
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None
+
+    def _loop(self):
+        try:
+            while not self._stopping.is_set():
+                try:
+                    self.tick()
+                except Exception:
+                    log.exception("fakeslurm: the scheduler failed a round")
+                self._wake.wait(self.poll)
+                self._wake.clear()
+        finally:
+            self.close()
+
+    def tick(self):
+        """One round of the scheduler"""
+        for job in self._active_jobs():
+            if job["state"] == PENDING:
+                self._consider(job)
+            else:
+                self._watch(job)
+
+    def _dependencies_state(self, job) -> tuple[bool, bool]:
+        """(ready, never): the dependencies allow the job to start / can no longer be satisfied"""
+        for kind, dep_id in job.get("dependency") or []:
+            dep = self.load(dep_id)
+            state = dep["state"] if dep else "COMPLETED"
+            if kind == "after":
+                if state == PENDING:
+                    return False, False
+            elif state not in FINAL:
+                return False, False
+            elif kind == "afterok" and state != "COMPLETED":
+                return False, True
+            elif kind == "afternotok" and state == "COMPLETED":
+                return False, True
+        return True, False
+
+    def _consider(self, job):
+        """A pending job: start it when its dependencies and hold allow it"""
+        if job["held"]:
+            return
+        ready, never = self._dependencies_state(job)
+        if never:
+            self.update(job["job_id"], state="CANCELLED", reason="DependencyNeverSatisfied", end_time=time.time())
+        elif not ready:
+            if job["reason"] != "Dependency":
+                self.update(job["job_id"], reason="Dependency")
+        else:
+            self._launch(job["job_id"])
+
+    def _files(self, job_id) -> tuple[str, str]:
+        """(script, rc file) of a job, in the spool folder"""
+        return os.path.join(self.spool, f"{job_id}.sh"), os.path.join(self.spool, f"{job_id}.rc")
+
+    def _launch(self, job_id: int):
+        host = socket.gethostname()
+        with self._locked():
+            job = self.load(job_id)
+            if job is None or job["state"] != PENDING or job["held"]:
+                return
+            job.update(state=RUNNING, reason="None", start_time=time.time(), batch_host=host)
+            self.save(job)
+
+        out = os.path.join(job["cwd"], _expand(job["output"], job))
+        err = os.path.join(job["cwd"], _expand(job["error"], job)) if job.get("error") else out
+        mode = "a" if job.get("open_mode") == "append" else "w"
+        env = dict(job.get("environment") or os.environ)
+        env.update(
+            SLURM_JOB_ID=str(job_id),
+            SLURM_JOBID=str(job_id),
+            SLURM_JOB_NAME=job["name"],
+            SLURM_JOB_USER=job["user"],
+            SLURM_JOB_PARTITION=job["partition"],
+            SLURM_JOB_ACCOUNT=job["account"],
+            SLURM_SUBMIT_DIR=job["cwd"],
+            SLURM_SUBMIT_HOST=job["submit_host"],
+            SLURM_CLUSTER_NAME=CLUSTER,
+            SLURM_JOB_NODELIST=host,
+            SLURM_NODELIST=host,
+            SLURMD_NODENAME=host,
+            SLURM_JOB_NUM_NODES="1",
+            SLURM_NNODES="1",
+            SLURM_NTASKS=str(job["options"].get("ntasks", 1)),
+            SLURM_CPUS_ON_NODE=str(os.cpu_count() or 1),
+        )
+        if job["time_limit"] is not None:
+            env["SLURM_JOB_END_TIME"] = str(int(job["start_time"] + job["time_limit"]))
+
+        script, rc_file = self._files(job_id)
+        try:
+            os.makedirs(self.spool, exist_ok=True)
+            with open(script, "w") as fp:
+                fp.write(job["script_text"])
+            if os.path.exists(rc_file):
+                os.unlink(rc_file)
+            os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+            os.makedirs(os.path.dirname(err) or ".", exist_ok=True)
+            with open(out, mode) as fout:
+                ferr = fout if err == out else open(err, mode)
+                try:
+                    proc = subprocess.Popen(
+                        ["sh", "-c", _JOB_SHELL, "fakeslurm-job", rc_file, script, *job["args"]],
+                        cwd=job["cwd"],
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=fout,
+                        stderr=ferr,
+                        start_new_session=True,
+                    )
+                finally:
+                    if ferr is not fout:
+                        ferr.close()
+        except OSError as exc:
+            log.warning("fakeslurm: could not start job %s: %s", job_id, exc)
+            self.update(job_id, state="FAILED", reason="LaunchFailed", end_time=time.time(), exit_code=1)
+            self._cleanup(job_id)
+            return
+        self._procs[job_id] = proc
+        self.update(job_id, pid=proc.pid)
+
+    def _watch(self, job):
+        """A started job: its end, its time limit"""
+        job_id = job["job_id"]
+        proc = self._procs.get(job_id)
+        if proc is not None:
+            rc = proc.poll()
+            if rc is not None:
+                del self._procs[job_id]
+                self._finish(job_id, rc)
+                return
+        elif not job.get("pid"):
+            # started by a server that died before recording the pid
+            if time.time() - (job.get("start_time") or 0) > _START_GRACE:
+                self._finish(job_id, None)
+            return
+        elif not _alive(job["pid"]):
+            # started by another server: its exit code is in the rc file
+            self._finish(job_id, self._read_rc(job_id))
+            return
+
+        limit = job.get("time_limit")
+        if job["state"] == RUNNING and limit is not None and time.time() > job["start_time"] + limit:
+            if not job.get("timed_out"):
+                self.update(job_id, timed_out=True)
+                _kill_soon(job["pid"])
+
+    def _read_rc(self, job_id) -> int | None:
+        try:
+            with open(self._files(job_id)[1]) as fp:
+                return int(fp.read().strip())
+        except (OSError, ValueError):
+            return None
+
+    def _finish(self, job_id, rc: int | None):
+        """Record the end of a job: `rc` the exit status (negative: killed by that signal), None unknown"""
+        with self._locked():
+            job = self.load(job_id)
+            if job is None:
+                return
+            signum = None
+            if rc is None:
+                if job["state"] not in FINAL:
+                    job.update(state="NODE_FAIL", reason="NodeDown")
+                exit_code = 1
+            else:
+                if rc < 0:
+                    signum, exit_code = -rc, 128 - rc
+                else:
+                    exit_code = rc
+                    # `$?` of the shell for a script killed by a signal
+                    if rc > 128 and rc - 128 < signal.NSIG:
+                        signum = rc - 128
+                if job["state"] in FINAL:
+                    pass
+                elif job.get("timed_out"):
+                    job.update(state="TIMEOUT", reason="TimeLimit")
+                else:
+                    job.update(
+                        state="COMPLETED" if rc == 0 else "FAILED", reason="None" if rc == 0 else "NonZeroExitCode"
+                    )
+            if not job.get("end_time") or job["state"] != "CANCELLED":
+                job["end_time"] = time.time()
+            job.update(exit_code=exit_code, signal=signum)
+            self.save(job)
+        self._cleanup(job_id)
+
+    def _cleanup(self, job_id):
+        for path in self._files(job_id):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass

@@ -1,4 +1,4 @@
-"""bujang.fakeslurm: the jobs run on this machine; and a `local` cluster driven by bujang."""
+"""bujang.server.fakeslurm: the jobs run on this machine, its API and shims; a `local` cluster driven by bujang."""
 
 from __future__ import annotations
 
@@ -6,13 +6,18 @@ import json
 import os
 import shutil
 import signal
+import socket
+import sqlite3
 import subprocess
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from bujang import fakeslurm as F
+from bujang import fakeslurm_shim
+from bujang.server import fakeslurm as F
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 
@@ -29,107 +34,131 @@ def slurm(tmp_path, monkeypatch):
     return work
 
 
-def _submit(*argv) -> int:
-    out = F.sbatch(list(argv))
+@pytest.fixture
+def fs(tmp_path, slurm):
+    """A fake slurm on $BUJANG_FAKE_SLURM_DB, its scheduler running"""
+    fake = F.FakeSlurm()
+    fake.start()
+    yield fake
+    fake.stop()
+
+
+def _submit(fs, *argv) -> int:
+    out = fs.sbatch(list(argv))
     return int(out.split()[-1])
 
 
-def _wait(job_id, states=F.FINAL, timeout=20.0) -> dict:
+def _wait(fs, job_id, states=F.FINAL, timeout=20.0) -> dict:
     end = time.time() + timeout
     while time.time() < end:
-        job = F.load(job_id)
-        if job and job["state"] in states:
+        job = fs.load(job_id)
+        # a final state with its end recorded (the scheduler records the exit code of a cancelled job)
+        if job and job["state"] in states and (states is not F.FINAL or job["exit_code"] is not None or not job["pid"]):
             return job
         time.sleep(0.05)
-    raise AssertionError(f"job {job_id} still {F.load(job_id)['state']}")
+    raise AssertionError(f"job {job_id} still {fs.load(job_id)['state']}")
 
 
-def test_sbatch_runs_the_script(slurm):
+def test_sbatch_runs_the_script(fs, slurm):
     (slurm / "job.sh").write_text(
         "#!/bin/bash\n#SBATCH --job-name=first\n#SBATCH --output=logs/out-%x-%j.log\n#SBATCH --comment=jr_job_id=abc\n"
         'echo "$SLURM_JOB_ID $SLURM_JOB_NAME $1 $(pwd)"\necho oops >&2\n'
     )
-    job_id = _submit("job.sh", "arg1")
-    job = _wait(job_id)
+    job_id = _submit(fs, "job.sh", "arg1")
+    job = _wait(fs, job_id)
     assert job["state"] == "COMPLETED" and job["exit_code"] == 0 and job["comment"] == "jr_job_id=abc"
     log = (slurm / "logs" / f"out-first-{job_id}.log").read_text()
     assert log == f"{job_id} first arg1 {slurm}\noops\n"
 
     # the command line wins over #SBATCH
-    other = _submit("--job-name=cli", "--error=err.log", "job.sh")
-    _wait(other)
-    assert F.load(other)["name"] == "cli" and (slurm / "err.log").read_text() == "oops\n"
-    assert F.sbatch(["--parsable", "--wrap", "true"]).strip().isdigit()
+    other = _submit(fs, "--job-name=cli", "--error=err.log", "job.sh")
+    _wait(fs, other)
+    assert fs.load(other)["name"] == "cli" and (slurm / "err.log").read_text() == "oops\n"
+    assert fs.sbatch(["--parsable", "--wrap", "true"]).strip().isdigit()
 
 
-def test_dependencies(slurm):
-    ok = _submit("--wrap", "sleep 0.3")
-    bad = _submit(f"--dependency=afterok:{ok}", "--wrap", "exit 3")
-    never = _submit(f"--dependency=afterok:{bad}", "--wrap", "echo never")
-    anyway = _submit(f"--dependency=afterany:{bad}", "--wrap", "echo anyway")
-    rescue = _submit(f"--dependency=afternotok:{bad}", "--wrap", "echo rescue")
+def test_dependencies(fs, slurm):
+    ok = _submit(fs, "--wrap", "sleep 0.3")
+    bad = _submit(fs, f"--dependency=afterok:{ok}", "--wrap", "exit 3")
+    never = _submit(fs, f"--dependency=afterok:{bad}", "--wrap", "echo never")
+    anyway = _submit(fs, f"--dependency=afterany:{bad}", "--wrap", "echo anyway")
+    rescue = _submit(fs, f"--dependency=afternotok:{bad}", "--wrap", "echo rescue")
 
-    assert F.load(bad)["state"] == "PENDING" and F.load(bad)["reason"] == "Dependency"
-    assert _wait(bad)["state"] == "FAILED" and F.load(bad)["exit_code"] == 3
-    assert F.load(bad)["start_time"] >= F.load(ok)["end_time"]
-    assert _wait(never) | {} and F.load(never)["state"] == "CANCELLED"
-    assert F.load(never)["reason"] == "DependencyNeverSatisfied" and F.load(never)["start_time"] is None
-    assert _wait(anyway)["state"] == "COMPLETED" and _wait(rescue)["state"] == "COMPLETED"
+    assert fs.load(bad)["state"] == "PENDING" and fs.load(bad)["reason"] == "Dependency"
+    assert _wait(fs, bad)["state"] == "FAILED" and fs.load(bad)["exit_code"] == 3
+    assert fs.load(bad)["start_time"] >= fs.load(ok)["end_time"]
+    assert _wait(fs, never) | {} and fs.load(never)["state"] == "CANCELLED"
+    assert fs.load(never)["reason"] == "DependencyNeverSatisfied" and fs.load(never)["start_time"] is None
+    assert _wait(fs, anyway)["state"] == "COMPLETED" and _wait(fs, rescue)["state"] == "COMPLETED"
 
     with pytest.raises(F.SlurmError, match="dependency"):
-        F.sbatch(["--dependency=afterok:999", "--wrap", "true"])
+        fs.sbatch(["--dependency=afterok:999", "--wrap", "true"])
 
 
-def test_hold_and_release(slurm):
-    job_id = _submit("--hold", "--wrap", "echo released")
+def test_hold_and_release(fs, slurm):
+    job_id = _submit(fs, "--hold", "--wrap", "echo released")
     time.sleep(0.3)
-    assert F.squeue(["-h", "-o", "%i|%T|%r", "-j", str(job_id)]) == f"{job_id}|PENDING|JobHeldUser\n"
-    F.scontrol(["release", str(job_id)])
-    assert _wait(job_id)["state"] == "COMPLETED"
+    assert fs.squeue(["-h", "-o", "%i|%T|%r", "-j", str(job_id)]) == f"{job_id}|PENDING|JobHeldUser\n"
+    fs.scontrol(["release", str(job_id)])
+    assert _wait(fs, job_id)["state"] == "COMPLETED"
     with pytest.raises(F.SlurmError, match="not pending"):
-        F.scontrol(["release", str(job_id)])
+        fs.scontrol(["release", str(job_id)])
 
 
-def test_cancel_and_timeout(slurm):
-    running = _submit("--wrap", "sleep 30")
-    _wait(running, {"RUNNING"})
-    pid = F.load(running)["pid"]
-    F.scancel([str(running)])
-    job = _wait(running)
+def test_cancel_and_timeout(fs, slurm):
+    running = _submit(fs, "--wrap", "sleep 30")
+    _wait(fs, running, {"RUNNING"})
+    pid = fs.load(running)["pid"]
+    fs.scancel([str(running)])
+    job = _wait(fs, running)
     assert job["state"] == "CANCELLED" and job["signal"] == signal.SIGTERM
     with pytest.raises(ProcessLookupError):
         os.killpg(pid, 0)
 
-    pending = _submit("--hold", "--wrap", "true")
-    F.scancel([str(pending)])
-    assert _wait(pending)["state"] == "CANCELLED"
+    pending = _submit(fs, "--hold", "--wrap", "true")
+    fs.scancel([str(pending)])
+    assert _wait(fs, pending)["state"] == "CANCELLED"
 
-    slow = _submit("--time=0:1", "--wrap", "sleep 30")
-    assert _wait(slow, timeout=15)["state"] == "TIMEOUT"
-    assert F.sacct(["-n", "-P", "-o", "JobID,State,Timelimit", "-j", str(slow)]) == f"{slow}|TIMEOUT|00:01:00\n"
-
-
-def test_a_dead_waiter_is_a_node_failure(slurm):
-    job_id = _submit("--hold", "--wrap", "true")
-    waiter = F.load(job_id)["waiter_pid"]
-    os.kill(waiter, signal.SIGKILL)
-    time.sleep(0.3)
-    assert [j["state"] for j in F.all_jobs() if j["job_id"] == job_id] == ["NODE_FAIL"]
+    slow = _submit(fs, "--time=0:1", "--wrap", "sleep 30")
+    assert _wait(fs, slow, timeout=15)["state"] == "TIMEOUT"
+    assert fs.sacct(["-n", "-P", "-o", "JobID,State,Timelimit", "-j", str(slow)]) == f"{slow}|TIMEOUT|00:01:00\n"
 
 
-def test_json_outputs(slurm):
-    job_id = _submit("--comment=jr_job_id=xyz;a=1", "--time=10", "--wrap", "true")
-    _wait(job_id)
-    [acc] = json.loads(F.sacct(["--json", "-j", str(job_id)]))["jobs"]
+def test_a_new_server_takes_the_jobs_over(fs, slurm):
+    running = _submit(fs, "--wrap", "sleep 1; exit 4")
+    _wait(fs, running, {"RUNNING"})
+    fs.stop()
+    fs._procs.clear()  # this server is gone: the job is no child of the next one
+    pending = _submit(fs, "--wrap", "echo later")
+
+    other = F.FakeSlurm()
+    other.start()
+    try:
+        job = _wait(other, running, timeout=10)
+        assert job["state"] == "FAILED" and job["exit_code"] == 4
+        assert _wait(other, pending)["state"] == "COMPLETED"
+        assert (slurm / f"slurm-{pending}.out").read_text() == "later\n"
+        # a job started without its pid recorded (the server died while starting it) failed
+        lost = _submit(other, "--hold", "--wrap", "true")
+        other.update(lost, state="RUNNING", held=False, start_time=time.time() - 3600)
+        assert _wait(other, lost)["state"] == "NODE_FAIL"
+    finally:
+        other.stop()
+
+
+def test_json_outputs(fs, slurm):
+    job_id = _submit(fs, "--comment=jr_job_id=xyz;a=1", "--time=10", "--wrap", "true")
+    _wait(fs, job_id)
+    [acc] = json.loads(fs.sacct(["--json", "-j", str(job_id)]))["jobs"]
     assert acc["state"] == {"current": ["COMPLETED"], "reason": "None"}
     assert acc["comment"]["job"] == "jr_job_id=xyz;a=1" and acc["exit_code"]["return_code"]["number"] == 0
     assert acc["time"]["limit"]["number"] == 10
 
-    [info] = json.loads(F.scontrol(["show", "job", "--json", str(job_id)]))["jobs"]
+    [info] = json.loads(fs.scontrol(["show", "job", "--json", str(job_id)]))["jobs"]
     assert info["job_state"] == ["COMPLETED"] and info["batch_host"] and info["time_limit"]["number"] == 10
     # squeue only lists jobs that are not over
-    assert json.loads(F.squeue(["--json", "-u", "me"]))["jobs"] == []
-    assert F.sinfo(["-h"]).startswith("local*")
+    assert json.loads(fs.squeue(["--json", "-u", "me"]))["jobs"] == []
+    assert fs.sinfo(["-h"]).startswith("local*")
 
     from bujang.server import slurm as S
 
@@ -137,28 +166,162 @@ def test_json_outputs(slurm):
     assert S.is_acc_terminal(acc)
 
 
-def test_errors(slurm):
+def test_errors(fs, slurm):
     with pytest.raises(F.SlurmError, match="arrays"):
-        F.sbatch(["--array=1-3", "--wrap", "true"])
+        fs.sbatch(["--array=1-3", "--wrap", "true"])
     with pytest.raises(F.SlurmError, match="Unable to open"):
-        F.sbatch(["missing.sh"])
+        fs.sbatch(["missing.sh"])
     with pytest.raises(F.SlurmError, match="Invalid job id"):
-        F.scancel(["12345"])
+        fs.scancel(["12345"])
 
 
-def test_shims_and_cli(slurm, tmp_path):
-    bin_dir = F.write_shims(str(tmp_path / "bin"))
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    out = subprocess.run(["sbatch", "--wrap", "echo shim"], env=env, capture_output=True, text=True, check=True)
-    job_id = int(out.stdout.split()[-1])
-    _wait(job_id)
-    assert (slurm / f"slurm-{job_id}.out").read_text() == "shim\n"
-    piped = subprocess.run(["sbatch"], input="#!/bin/bash\necho piped\n", env=env, capture_output=True, text=True)
-    assert piped.returncode == 0, piped.stderr
+@contextmanager
+def _serving(app):
+    """`app` served by uvicorn from a thread: its URL"""
+    uvicorn = pytest.importorskip("uvicorn")
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    end = time.time() + 10
+    while not server.started and time.time() < end:
+        time.sleep(0.01)
+    try:
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(5)
+        sock.close()
 
-    from bujang.cli import main
 
-    assert main(["slurm", "sacct", "-n", "-P", "-o", "State", "-j", str(job_id)]) == 0
+def _fakeslurm_app(server):
+    fastapi = pytest.importorskip("fastapi")
+    from bujang.server.fakeslurm_api import create_fakeslurm_router
+
+    app = fastapi.FastAPI()
+    app.include_router(create_fakeslurm_router(server))
+    return app
+
+
+def test_execute_in_the_callers_folder(fs, slurm, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "job.sh").write_text('#!/bin/bash\necho "$PWD $FROM_CALLER"\n')
+    env = {**os.environ, "FROM_CALLER": "x"}
+    code, out, err = fs.execute("sbatch", ["--parsable", "job.sh"], cwd=str(other), env=env)
+    assert code == 0 and err == ""
+    job_id = int(out)
+    _wait(fs, job_id)
+    assert (other / f"slurm-{job_id}.out").read_text() == f"{other} x\n"
+    assert fs.execute("scancel", ["999"])[0] == 1 and fs.execute("nope", [])[0] == 2
+    assert fs.execute("sbatch", [])[0] == 1
+    with pytest.raises(F.NeedsStdin):
+        fs.execute("sbatch", [], ask_stdin=True)
+
+
+def test_shims_forward_to_the_server(fs, slurm, tmp_path):
+    from bujang.server.fakeslurm_api import FakeSlurmServer
+
+    server = FakeSlurmServer(os.environ["BUJANG_FAKE_SLURM_DB"])
+    with _serving(_fakeslurm_app(server)) as url:
+        bin_dir = fakeslurm_shim.write_shims(str(tmp_path / "bin"), url=f"{url}/api/fakeslurm")
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FROM_SHIM": "env"}
+        # the job runs in the folder and with the environment of the caller, not the server's
+        out = subprocess.run(
+            ["sbatch", "--wrap", "echo shim $FROM_SHIM"], env=env, capture_output=True, text=True, check=True
+        )
+        job_id = int(out.stdout.split()[-1])
+        _wait(fs, job_id)
+        assert (slurm / f"slurm-{job_id}.out").read_text() == "shim env\n"
+        piped = subprocess.run(["sbatch"], input="#!/bin/bash\necho piped\n", env=env, capture_output=True, text=True)
+        assert piped.returncode == 0, piped.stderr
+        listed = subprocess.run(
+            ["sacct", "-n", "-P", "-o", "State", "-j", str(job_id)], env=env, capture_output=True, text=True
+        )
+        assert listed.stdout == "COMPLETED\n"
+        failed = subprocess.run(["scancel", "424242"], env=env, capture_output=True, text=True)
+        assert failed.returncode == 1 and "Invalid job id" in failed.stderr
+        # a pipe left open is not read: sbatch with a script does not wait for it
+        held_open = dict(env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        with subprocess.Popen(["sbatch", "--wrap", "true"], **held_open) as p:
+            assert p.wait(timeout=10) == 0
+
+        from bujang.cli import main
+
+        os.environ["BUJANG_FAKE_SLURM_URL"] = f"{url}/api/fakeslurm"
+        try:
+            assert main(["slurm", "sacct", "-n", "-P", "-o", "State", "-j", str(job_id)]) == 0
+        finally:
+            del os.environ["BUJANG_FAKE_SLURM_URL"]
+
+    # no server: a clear error
+    gone = subprocess.run(["squeue"], env=env, capture_output=True, text=True)
+    assert gone.returncode == 1 and "not reachable" in gone.stderr
+    bare = fakeslurm_shim.write_shims(str(tmp_path / "bare"))
+    assert fakeslurm_shim.DEFAULT_URL in (Path(bare) / "squeue").read_text()
+
+
+def test_the_api(fs, slurm, tmp_path):
+    from bujang.server.fakeslurm_api import FakeSlurmServer, fakeslurm_blueprint
+
+    enabled = [True]
+    server = FakeSlurmServer(str(tmp_path / "api.db"), enabled=lambda: enabled[0])
+    testclient = pytest.importorskip("fastapi.testclient")
+    flask = pytest.importorskip("flask")
+    app = flask.Flask("t")
+    app.register_blueprint(fakeslurm_blueprint(server))
+    clients = [testclient.TestClient(_fakeslurm_app(server)), app.test_client()]
+    for client in clients:
+        reply = client.post("/api/fakeslurm/sbatch", json={"args": ["--parsable", "--wrap", "true"], "cwd": str(slurm)})
+        data = reply.json() if callable(reply.json) else reply.json  # starlette / flask
+        assert reply.status_code == 200 and data["returncode"] == 0 and data["stdout"].strip().isdigit()
+        assert client.post("/api/fakeslurm/rm", json={}).status_code == 404
+        assert client.post("/api/fakeslurm/squeue", json={"args": "-h"}).status_code == 400
+    # its own database, not $BUJANG_FAKE_SLURM_DB
+    assert (tmp_path / "api.db").exists() and fs.all_jobs() == []
+    enabled[0] = False
+    assert all(c.post("/api/fakeslurm/squeue", json={}).status_code == 404 for c in clients)
+    server.stop()
+
+
+def test_standalone_app_and_bujang_serve(fs, slurm, tmp_path):
+    testclient = pytest.importorskip("fastapi.testclient")
+    from bujang.server.fakeslurm_api import create_app
+
+    client = testclient.TestClient(create_app())
+    reply = client.post("/api/fakeslurm/sinfo", json={"args": ["-h"]})
+    assert reply.status_code == 200 and reply.json()["stdout"].startswith("local*")
+
+    from conftest import make_bujang
+
+    from bujang.cli.serve import app as serve_app
+
+    on = serve_app.create_app(
+        bujang=make_bujang(tmp_path / "on"), start=False, mcp=False, mcp_url="http://h:1", fake_slurm=True
+    )
+    assert on.state.bujang.server_info["fake_slurm"]["mounted"]
+    assert on.state.bujang.fake_slurm.database == os.path.join(on.state.bujang.local_cache, "fakeslurm.db")
+    with testclient.TestClient(on) as c:
+        empty = {"returncode": 0, "stdout": "", "stderr": ""}
+        assert c.post("/api/fakeslurm/squeue", json={"args": ["-h"]}).json() == empty
+        assert "/api/fakeslurm/{command}" not in c.get("/openapi.json").json()["paths"]
+    # off by default
+    off = serve_app.create_app(bujang=make_bujang(tmp_path / "off"), start=False, mcp=False)
+    with testclient.TestClient(off) as c:
+        assert c.post("/api/fakeslurm/squeue", json={}).status_code in (404, 405)
+
+
+def test_import_jobs_keeps_the_ids(fs, slurm, tmp_path):
+    old = tmp_path / "state.db"
+    db = sqlite3.connect(old)
+    db.execute("CREATE TABLE slurm_jobs (job_id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
+    db.execute("INSERT INTO slurm_jobs VALUES (41, ?)", (json.dumps({"job_id": 41, "state": "COMPLETED"}),))
+    db.commit()
+    db.close()
+    assert fs.import_jobs(str(old)) == 1 and fs.load(41)["state"] == "COMPLETED"
+    assert _submit(fs, "--hold", "--wrap", "true") == 42
+    assert fs.import_jobs(str(old)) == 0
 
 
 #
@@ -168,7 +331,7 @@ def test_shims_and_cli(slurm, tmp_path):
 def local_bujang(tmp_path, monkeypatch):
     if shutil.which("rsync") is None or shutil.which("scp") is None:
         pytest.skip("needs rsync and scp")
-    monkeypatch.setenv("BUJANG_FAKE_SLURM_POLL", "0.05")
+    monkeypatch.setattr(F, "POLL", 0.05)
     monkeypatch.delenv("BUJANG_FAKE_SLURM_DB", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache-home"))
     from bujang import Bujang, BujangConfig
@@ -189,7 +352,11 @@ def local_bujang(tmp_path, monkeypatch):
             scheduled_jobs=False,
         )
     )
-    return bujang
+    # the fake slurm server the shims of the local shell forward to
+    with _serving(_fakeslurm_app(bujang.fake_slurm)) as url:
+        bujang.serve_fake_slurm(f"{url}/api/fakeslurm")
+        yield bujang
+    bujang.stop()
 
 
 def _sacct_state(bujang, job_id):

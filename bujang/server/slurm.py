@@ -34,7 +34,7 @@ LOCAL = "local"
 @dataclass
 class ClusterContext:
     """A cluster bujang drives. `ssh: local` is this machine: commands run in a local shell and the
-    jobs on the fake slurm (bujang.fakeslurm)"""
+    jobs on the fake slurm (bujang.server.fakeslurm)"""
 
     name: str
     ssh: str

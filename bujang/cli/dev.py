@@ -170,6 +170,10 @@ class Dev(Command):
 
     @staticmethod
     def execute(args):
+        from .serve import warn_if_not_local
+        from .serve.app import _fake_slurm_default
+
+        warn_if_not_local(args.host, fake_slurm=_fake_slurm_default())
         return run_dev(args.host, args.port, args.ui_port, args.config, args.plugins, mcp=not args.no_mcp)
 
 

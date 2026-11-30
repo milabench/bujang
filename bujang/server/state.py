@@ -9,8 +9,8 @@
 * ``activity``: the agent activity log (MCP calls and notes). Not derived from anything: kept
   across index rebuilds.
 
-The fake slurm of the local clusters keeps its own tables in the same file (bujang.fakeslurm).
-One connection per thread, WAL: the server, the CLI commands and the fake slurm share the file.
+The fake slurm of the local clusters has a database of its own (<local_cache>/fakeslurm.db).
+One connection per thread, WAL: the server and the CLI commands share the file.
 """
 
 from __future__ import annotations

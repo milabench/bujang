@@ -244,6 +244,21 @@ export interface PersitedJobInfo {
     acc: SlurmJobAccounting;
     /** Submitted by an agent through the MCP server */
     agent?: AgentTag | null;
+    /** Marked important by the user */
+    important?: boolean;
+    /** The manual groups of the job (groups/<group>/<job id>) */
+    groups?: string[];
+}
+
+/** GET/POST /jobs/<jr>/marks: whether a job is important, its groups, every group, git */
+export interface JobMarks {
+    jr_job_id: string;
+    important: boolean;
+    groups: string[];
+    /** every group known, with its number of jobs */
+    all_groups: Record<string, number>;
+    /** the local cache is in a git repository: the job folder can be committed */
+    git: boolean;
 }
 
 export interface SlurmPartition {
@@ -783,7 +798,7 @@ export interface OrganizerGroups {
     groups: { value: string; jobs: string[] }[];
 }
 
-/** GET /jobs/<jr>/artifacts: the files of the artifact folders of a job (results/, output/) */
+/** GET /jobs/<jr>/artifacts: the files of the artifact folders of a job (output/, runs/, results/) */
 export interface JobArtifacts {
     jr_job_id: string;
     folders: string[];
@@ -791,6 +806,33 @@ export interface JobArtifacts {
     truncated: boolean;
     /** HTML reports run sandboxed: their scripts cannot reach the bujang API */
     sandboxed: boolean;
+}
+
+/** A field of the rows of an event of a JSONL file (dotted name for nested values: gpudata.0.power) */
+export interface JobDataField {
+    name: string;
+    type: 'number' | 'string' | 'boolean' | 'mixed';
+    count: number;
+    min?: number;
+    max?: number;
+    /** distinct values of a string field, null when there are too many */
+    values?: string[] | null;
+}
+
+/** GET /jobs/<jr>/data: the JSONL files of the artifact folders of a job and their schema */
+export interface JobData {
+    jr_job_id: string;
+    folders: string[];
+    files: {
+        path: string;
+        size?: number;
+        mtime?: number;
+        rows?: number;
+        /** per event ("" for the records without an event envelope), its row count and fields */
+        events?: { event: string; count: number; truncated: boolean; fields: JobDataField[] }[];
+        error?: string;
+    }[];
+    truncated: boolean;
 }
 
 /** GET /sync: when the job index was last synced with the clusters (POST /sync adds `synced`) */

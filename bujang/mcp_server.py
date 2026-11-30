@@ -207,7 +207,7 @@ INSTRUCTIONS = (
     "before submitting, and your findings once jobs finish. Every action that changes something needs a "
     "`reason`. Prefer existing templates and profiles (`list_templates`, `list_profiles`) over handwritten "
     "scripts. Jobs take minutes to hours: use `wait_for_job` or check back with `job_status` instead of "
-    "polling in a tight loop."
+    "polling in a tight loop. Set the experiment fields at submit time to group jobs together"
 )
 
 

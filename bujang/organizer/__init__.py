@@ -7,6 +7,7 @@ organizer maps a job to zero or more paths inside its own folder, and bujang kee
     jobs/train_ab12/                         the job
     clusters/mila/train_ab12        -> ../../jobs/train_ab12
     experiments/lr-sweep/train_ab12 -> ../../jobs/train_ab12
+    groups/baselines/train_ab12     -> ../../jobs/train_ab12  (chosen by the user)
 
 A pipeline run is a job too (``jobs/<run id>/``: pipeline.json and a link to each step), placed by
 the organizers like any other job.
@@ -30,15 +31,17 @@ point into ``jobs/``: other files in an organizer folder are left alone.
 from .base import PIPELINE_KIND, JobInfo, Organizer, safe_segment
 from .clusters import ClustersOrganizer
 from .experiments import ExperimentsOrganizer
+from .groups import GroupsOrganizer
 
 # the organizers bujang ships, by the name the `organizers` setting uses
-BUILTIN = {"clusters": ClustersOrganizer, "experiments": ExperimentsOrganizer}
+BUILTIN = {"clusters": ClustersOrganizer, "experiments": ExperimentsOrganizer, "groups": GroupsOrganizer}
 
 __all__ = [
     "BUILTIN",
     "PIPELINE_KIND",
     "ClustersOrganizer",
     "ExperimentsOrganizer",
+    "GroupsOrganizer",
     "JobInfo",
     "Organizer",
     "safe_segment",

@@ -260,7 +260,8 @@ class Organize:
         return out
 
     def add(self, job_id: str) -> int:
-        """Links of one job (a new submission), nothing removed; returns the links made"""
+        """Links of one job (a new submission, a change of its groups): the missing ones made, the
+        ones it no longer has removed (known from state.db); returns the links made"""
         jobs = self.jobs()
         job = jobs.get(job_id)
         if job is None:
@@ -268,6 +269,17 @@ class Organize:
         made = 0
         for organizer in self.organizers:
             wanted = self._wanted(organizer, [job])
+            if self.state is not None:
+                root = self.folder(organizer)
+                for rel in self.state.job_links(organizer.name, job_id):
+                    link = _inside(root, rel)
+                    if link is None or link in wanted or not os.path.islink(link) or not self._ours(link):
+                        continue
+                    try:
+                        os.unlink(link)
+                        self._prune(root, os.path.dirname(link))
+                    except OSError as exc:
+                        log.warning("organizer %s: cannot remove %s: %s", organizer.name, link, exc)
             for link, target in wanted.items():
                 try:
                     made += self._link(link, target)
@@ -275,6 +287,16 @@ class Organize:
                     log.warning("organizer %s: cannot link %s: %s", organizer.name, link, exc)
             self._record(organizer, wanted, [job_id])
         return made
+
+    @staticmethod
+    def _prune(root: str, folder: str):
+        """The folders left empty under root, from `folder` up"""
+        while folder != root and folder.startswith(root + os.sep):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                return
+            folder = os.path.dirname(folder)
 
     def sync(self, dry_run: bool = False) -> dict[str, dict[str, list[str]]]:
         """Every organizer folder in line with the jobs: missing links made, stale ones removed.

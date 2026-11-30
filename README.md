@@ -163,9 +163,10 @@ bujang starts.
 
 ## Reports and artifacts
 
-The server delivers the files a job writes in `results/` and `output/` of its job folder (the
+A job writes its results in `output/` of its job folder (the early sync lands there too). The server
+delivers the files of `output/`, and of `runs/` and `results/` for older job folders (the
 `artifact_dirs` setting): HTML reports, plots, metrics. The job page lists them, reports first; a
-report opens in a new tab at `/api/slurm/jobs/<job id>/artifacts/results/report.html`, so its
+report opens in a new tab at `/api/slurm/jobs/<job id>/artifacts/output/report.html`, so its
 relative links (`img/loss.png`, `plot.js`) load next to it. Nothing else of the job folder is
 delivered (its `script.sbatch` holds the resolved secrets), nor links out of these folders.
 
@@ -173,6 +174,26 @@ Reports run sandboxed (`Content-Security-Policy: sandbox allow-scripts ...`): th
 an origin of their own and cannot call the bujang API, so a report cannot submit or cancel jobs.
 They also cannot `fetch()` files next to them: embed the data (most plotting libraries do), or
 set `artifact_sandbox: false` for reports you trust.
+
+### JSONL data and plots
+
+The JSONL files of these folders (`*.jsonl`, `*.ndjson`, `*.data`) feed the
+**Overview** tab of the job logs page, which plots them with Vega-Lite (what Altair produces):
+
+* `GET /api/slurm/jobs/<job id>/data`: the files, each with its events and fields (type, count,
+  min / max or the distinct values), cached until the file changes.
+* `GET /api/slurm/jobs/<job id>/data/rows?files=output/*.data&event=data&fields=rate,test&limit=50000`:
+  the rows as a JSON array, each with `_file` and `_name` (the file name without its suffix).
+  `files` takes comma separated paths or glob patterns, all files when absent; `require=rate` keeps
+  only the rows that have these fields (the others do not count in `limit`).
+
+An event record `{"event": "data", "data": {...}}` becomes the row `{"event": "data", ...}`;
+nested values keep their nesting, so a field reads `gpudata.0.power`. The rows URL is a data source
+for Altair as is:
+
+```python
+alt.Chart(alt.Data(url=".../api/slurm/jobs/<job id>/data/rows?event=data", format=alt.DataFormat(type="json")))
+```
 
 ## Local cluster and fake Slurm (`bujang slurm`)
 

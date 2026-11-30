@@ -70,6 +70,9 @@
     "directory": "ui"
   },
   "dependencies": {
-    "mermaid": "^11.17.2"
+    "mermaid": "^11.17.2",
+    "vega": "^5.33.1",
+    "vega-embed": "^6.29.0",
+    "vega-lite": "^5.23.0"
   }
 }

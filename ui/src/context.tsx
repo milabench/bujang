@@ -7,12 +7,6 @@ import { setBujangToastHandler } from './toast';
 import type { BujangToastHandler } from './toast';
 import { BujangToaster } from './components/toaster';
 
-/** Result of the optional host "push job data" action shown on the job logs page. */
-export interface PushJobDataResult {
-    status: string;
-    [key: string]: unknown;
-}
-
 export interface BujangProviderProps {
     /** Prefix of the bujang HTTP routes. Default "/api/slurm". */
     apiBase?: string;
@@ -31,11 +25,6 @@ export interface BujangProviderProps {
     /** Force the Monaco editor theme. Default follows the `dark` class / data-theme on <html>. */
     colorMode?: 'light' | 'dark';
     /**
-     * Optional host action rendered as a "Push Data" button on the job logs page
-     * (e.g. to push job results to a database).
-     */
-    pushJobData?: (jrJobId: string) => Promise<PushJobDataResult>;
-    /**
      * URL of the MCP endpoint shown on the Agent Activity page (e.g. when the host serves it on
      * its own port). Default: what the server reports, else `<origin>/mcp` when it mounts it.
      */
@@ -49,7 +38,6 @@ export interface BujangContextValue {
     usePageTitle?: (title: string) => void;
     titleSuffix: string;
     colorMode?: 'light' | 'dark';
-    pushJobData?: (jrJobId: string) => Promise<PushJobDataResult>;
     mcpUrl?: string;
 }
 
@@ -70,7 +58,6 @@ export function BujangProvider({
     usePageTitle,
     titleSuffix = 'bujang',
     colorMode,
-    pushJobData,
     mcpUrl,
     children,
 }: BujangProviderProps): React.ReactElement {
@@ -93,9 +80,8 @@ export function BujangProvider({
         usePageTitle,
         titleSuffix,
         colorMode,
-        pushJobData,
         mcpUrl,
-    }), [apiBase, basePath, paths, usePageTitle, titleSuffix, colorMode, pushJobData, mcpUrl]);
+    }), [apiBase, basePath, paths, usePageTitle, titleSuffix, colorMode, mcpUrl]);
 
     return (
         <BujangContext.Provider value={value}>

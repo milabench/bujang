@@ -33,6 +33,8 @@ import type {
     OrganizerGroups,
     SyncStatus,
     JobArtifacts,
+    JobData,
+    JobMarks,
     UpdateResult,
     SettingsSecrets,
     SshSettings,
@@ -411,6 +413,23 @@ export const rerunSlurmJob = async (jrJobId: string): Promise<SlurmJobSubmitResp
     }
 };
 
+/** Whether a job is important, its groups, every group known, and whether it can be committed. */
+export const getJobMarks = async (jrJobId: string): Promise<JobMarks> => {
+    try {
+        const response = await api.get(`/jobs/${encodeURIComponent(jrJobId)}/marks`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Mark a job important, set its groups (existing or new names); a field left out is kept. */
+export const setJobMarks = async (jrJobId: string, marks: { important?: boolean; groups?: string[] }): Promise<JobMarks> => {
+    try {
+        const response = await api.post(`/jobs/${encodeURIComponent(jrJobId)}/marks`, marks);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Commit the job folder to the git repository of the local cache (only when there is one). */
 export const saveSlurmJob = async (jrJobId: string, message: string): Promise<{ success?: boolean; error?: string }> => {
     try {
         const response = await api.get(`/job/save/${jrJobId}/${encodeURIComponent(message)}`);
@@ -485,6 +504,46 @@ export const getJobArtifacts = async (jrJobId: string): Promise<JobArtifacts> =>
 /** URL of an artifact, to open in a tab: its relative links (images, scripts) resolve next to it. */
 export const jobArtifactUrl = (jrJobId: string, path: string): string =>
     `${currentBase}/jobs/${encodeURIComponent(jrJobId)}/artifacts/${path.split('/').map(encodeURIComponent).join('/')}`;
+
+/** The JSONL files of the artifact folders of a job, with their events and fields (cached server side). */
+export const getJobData = async (jrJobId: string): Promise<JobData> => {
+    try {
+        const response = await api.get(`/jobs/${encodeURIComponent(jrJobId)}/data`, { timeout: 60000 });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Query of GET /jobs/<jr>/data/rows: comma separated files (or globs), events, dotted fields. */
+export interface JobDataRowsQuery {
+    files?: string[];
+    events?: string[];
+    fields?: string[];
+    /** only the rows having these fields */
+    require?: string[];
+    limit?: number;
+}
+
+const rowsParams = (query: JobDataRowsQuery): URLSearchParams => {
+    const params = new URLSearchParams();
+    if (query.files?.length) params.set('files', query.files.join(','));
+    if (query.events?.length) params.set('event', query.events.join(','));
+    if (query.fields?.length) params.set('fields', query.fields.join(','));
+    if (query.require?.length) params.set('require', query.require.join(','));
+    if (query.limit) params.set('limit', String(query.limit));
+    return params;
+};
+
+/** The rows of the JSONL files of a job (each with `_file` and `_name`), for plots. */
+export const getJobDataRows = async (jrJobId: string, query: JobDataRowsQuery): Promise<Record<string, unknown>[]> => {
+    try {
+        const response = await api.get(`/jobs/${encodeURIComponent(jrJobId)}/data/rows?${rowsParams(query)}`, { timeout: 120000 });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** URL of the rows of a job: a Vega-Lite / Altair data url (relative to the page when apiBase is). */
+export const jobDataRowsUrl = (jrJobId: string, query: JobDataRowsQuery): string =>
+    `${currentBase}/jobs/${encodeURIComponent(jrJobId)}/data/rows?${rowsParams(query)}`;
 
 /** When the job index was last synced with the clusters. */
 export const getSyncStatus = async (): Promise<SyncStatus> => {

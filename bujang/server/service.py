@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -31,6 +32,9 @@ import yaml
 
 from ..config import BujangConfig
 from ..errors import BujangError
+from ..organizer import JobInfo, safe_segment
+from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
+from . import jsonldata
 from . import slurm as S
 from .agent import AgentLog, read_tag
 from .cache import SimpleCache
@@ -173,6 +177,10 @@ class Bujang:
             lambda: self.default_cluster_name or "default",
         )
         self.agent = AgentLog(self.local_cache, self.state)
+        # the local cache is in a git repository (POST /job/save), found on first use
+        self._in_git: bool | None = None
+        # schema of the JSONL files of the artifact folders (GET /jobs/<jr>/data)
+        self.data_schemas = jsonldata.SchemaCache()
         self.scheduled = ScheduledJobs(self)
         self.scheduler = config.scheduler
 
@@ -423,7 +431,16 @@ class Bujang:
     def _signature(folder):
         """What changes when a job folder changes in a way the index shows"""
         parts = []
-        for name in ("", "meta", "meta/info.json", "meta/acc.json", "meta/state", "meta/agent.json"):
+        for name in (
+            "",
+            "meta",
+            "meta/info.json",
+            "meta/acc.json",
+            "meta/state",
+            "meta/agent.json",
+            f"meta/{GROUPS_FILE}",
+            f"meta/{IMPORTANT_FILE}",
+        ):
             try:
                 parts.append(str(os.stat(os.path.join(folder, name)).st_mtime_ns))
             except OSError:
@@ -476,6 +493,8 @@ class Bujang:
             "info": info,
             "acc": acc,
             "agent": read_tag(folder),
+            "important": os.path.exists(os.path.join(meta, IMPORTANT_FILE)),
+            "groups": read_groups(JobInfo(jr_job_id, folder)) or None,
         }
 
     def _job_folders(self) -> dict[str, str]:
@@ -1563,6 +1582,9 @@ class Bujang:
                         # submitted by an agent (MCP server): session, name, reason
                         "agent": row["agent"],
                         "acc": acc,
+                        # marked by the user: important, its manual groups (groups/<group>/)
+                        "important": bool(row["important"]),
+                        "groups": row["groups"] or [],
                     }
                 )
             return jobs
@@ -1698,12 +1720,18 @@ class Bujang:
             return {"error": str(e)}, 500
 
     def save_job(self, jr_job_id: str, message: str):
-        """Commit the job folder to the git repository of the local cache, and push"""
+        """Commit the job folder to the git repository of the local cache, and push (400 when the
+        local cache is not in a git repository: mark the job important or group it instead)"""
+        if not self._local_cache_in_git():
+            return {"error": "The local cache is not in a git repository"}, 400
         try:
             if self.rsync_jobrunner_job(jr_job_id) == 0:
                 cache_dir = self.safe_job_path(jr_job_id)
 
-                cmd = f'git add {cache_dir} && git commit -m "{message}" && git push {self.config.save_push}'
+                cmd = (
+                    f"git add {shlex.quote(cache_dir)} && git commit -m {shlex.quote(message)}"
+                    f" && git push {self.config.save_push}"
+                )
 
                 self.runner.shell(cmd, cwd=cache_dir)
 
@@ -2258,11 +2286,8 @@ class Bujang:
                 log.warning("bujang: artifact_dirs: %r is not a folder of the job folder", name)
         return job_dir, roots
 
-    def artifacts_list(self, jr_job_id):
-        """The files of the artifact folders of a job (results/, output/), reports (HTML) first"""
-        if not _SAFE_ID.fullmatch(jr_job_id or ""):
-            return {"error": "Invalid job id"}, 400
-        # a job still on its cluster: bring its latest files (rate limited)
+    def _refresh_artifacts(self, jr_job_id):
+        """A job still on its cluster: bring its latest files (rate limited)"""
         cluster = self.job_cluster(jr_job_id)
         if cluster is not None and not _is_run_folder(self.job_dir(jr_job_id)):
             try:
@@ -2271,6 +2296,11 @@ class Bujang:
             except Exception:
                 log.debug("artifacts of %s: rsync failed", jr_job_id, exc_info=True)
 
+    def artifacts_list(self, jr_job_id):
+        """The files of the artifact folders of a job (results/, output/), reports (HTML) first"""
+        if not _SAFE_ID.fullmatch(jr_job_id or ""):
+            return {"error": "Invalid job id"}, 400
+        self._refresh_artifacts(jr_job_id)
         job_dir, roots = self._artifact_roots(jr_job_id)
         files = []
         for _, root in roots:
@@ -2332,6 +2362,138 @@ class Bujang:
                 headers["Content-Security-Policy"] = ARTIFACT_CSP
             return StaticFile(target, media_type, headers)
         return {"error": f"No artifact {path} for {jr_job_id}"}, 404
+
+    #
+    # Routes: marks of a job (important, manual groups: groups/<group>/), kept in its meta folder
+    #
+    def _local_cache_in_git(self) -> bool:
+        """The local cache is inside a git repository (the Commit of a job makes sense), cached"""
+        if self._in_git is None:
+            # in a work tree, and not ignored by it (a local cache inside a repo's ignored data/)
+            cache = os.path.abspath(self.local_cache)
+            try:
+                inside = subprocess.run(
+                    ["git", "-C", cache, "rev-parse", "--is-inside-work-tree"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                ignored = subprocess.run(
+                    ["git", "-C", cache, "check-ignore", "-q", os.path.join(cache, JOBS)],
+                    capture_output=True,
+                    timeout=10,
+                )
+                self._in_git = inside.returncode == 0 and inside.stdout.strip() == "true" and ignored.returncode != 0
+            except (OSError, subprocess.SubprocessError):
+                self._in_git = False
+        return self._in_git
+
+    def _marks(self, jr_job_id):
+        job = JobInfo(jr_job_id, self.job_dir(jr_job_id))
+        return {
+            "jr_job_id": jr_job_id,
+            "important": os.path.exists(os.path.join(job.path, "meta", IMPORTANT_FILE)),
+            "groups": read_groups(job),
+            "all_groups": self.state.job_groups(),
+            "git": self._local_cache_in_git(),
+        }
+
+    def job_marks(self, jr_job_id):
+        """Whether a job is important, its groups, every group known, and whether it can be committed"""
+        if not _SAFE_ID.fullmatch(jr_job_id or "") or not os.path.isdir(self.job_dir(jr_job_id)):
+            return {"error": f"No job {jr_job_id}"}, 404
+        return self._marks(jr_job_id)
+
+    def job_set_marks(self, jr_job_id, body=None):
+        """Mark a job important or not (`important`), set its groups (`groups`: existing or new
+        names, groups/<group>/<job id>); a field left out is kept"""
+        if not _SAFE_ID.fullmatch(jr_job_id or "") or not os.path.isdir(self.job_dir(jr_job_id)):
+            return {"error": f"No job {jr_job_id}"}, 404
+        body = body or {}
+        meta = os.path.join(self.job_dir(jr_job_id), "meta")
+        groups = body.get("groups")
+        if groups is not None:
+            if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+                return {"error": "groups: a list of names"}, 400
+            names = []
+            for raw in groups:
+                name = safe_segment(raw)
+                if not name or len(name) > 100:
+                    return {"error": f"Invalid group name: {raw!r}"}, 400
+                if name not in names:
+                    names.append(name)
+        try:
+            os.makedirs(meta, exist_ok=True)
+            if "important" in body:
+                flag = os.path.join(meta, IMPORTANT_FILE)
+                if body["important"]:
+                    with open(flag, "w") as fp:
+                        fp.write(f"{time.time()}\n")
+                elif os.path.exists(flag):
+                    os.unlink(flag)
+            if groups is not None:
+                path = os.path.join(meta, GROUPS_FILE)
+                if names:
+                    with open(path, "w") as fp:
+                        fp.write("".join(f"{n}\n" for n in names))
+                elif os.path.exists(path):
+                    os.unlink(path)
+        except OSError as e:
+            return {"error": f"Cannot write the marks of {jr_job_id}: {e}"}, 500
+        # the index row and the groups/ links follow
+        self.index_job(jr_job_id)
+        return self._marks(jr_job_id)
+
+    def job_groups_list(self):
+        """The manual groups and their number of jobs"""
+        self.ensure_index()
+        return [{"name": name, "jobs": count} for name, count in self.state.job_groups().items()]
+
+    #
+    # Routes: JSONL data of the artifact folders, for plots (see jsonldata)
+    #
+    def _data_files(self, jr_job_id):
+        job_dir, roots = self._artifact_roots(jr_job_id)
+        return jsonldata.list_files(job_dir, roots, MAX_ARTIFACTS)
+
+    def data_list(self, jr_job_id):
+        """The JSONL files of the artifact folders of a job, with their schema: events, fields (cached)"""
+        if not _SAFE_ID.fullmatch(jr_job_id or ""):
+            return {"error": "Invalid job id"}, 400
+        self._refresh_artifacts(jr_job_id)
+        files = []
+        for rel, path in self._data_files(jr_job_id):
+            try:
+                stat = os.stat(path)
+                schema = self.data_schemas.get(path)
+            except Exception as err:
+                log.debug("jsonl schema of %s failed", path, exc_info=True)
+                files.append({"path": rel, "error": str(err)})
+                continue
+            files.append({"path": rel, "size": stat.st_size, "mtime": stat.st_mtime, **schema})
+        return {
+            "jr_job_id": jr_job_id,
+            "folders": [name for name, _ in self._artifact_roots(jr_job_id)[1]],
+            "files": files,
+            "truncated": len(files) >= MAX_ARTIFACTS,
+        }
+
+    def data_rows(self, jr_job_id, files=None, event=None, fields=None, limit=None, require=None):
+        """The rows of the JSONL files of a job as a JSON array (a Vega-Lite / Altair data url).
+
+        `files`: comma separated paths or glob patterns (relative to the job folder, all files when
+        absent); `event`: comma separated events to keep; `fields`: comma separated dotted fields to
+        keep; `require`: comma separated dotted fields a row must have; `limit`: the number of rows
+        (default 50000). Each row has `_file` and `_name`.
+        """
+        if not _SAFE_ID.fullmatch(jr_job_id or ""):
+            return {"error": "Invalid job id"}, 400
+        try:
+            limit = int(limit) if limit else None
+        except ValueError:
+            return {"error": "Invalid limit"}, 400
+        selected = jsonldata.select(self._data_files(jr_job_id), files)
+        return jsonldata.rows(selected, events=event, fields=fields, limit=limit, require=require)
 
     #
     # Routes: organizers

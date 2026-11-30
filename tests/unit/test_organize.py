@@ -51,7 +51,8 @@ def test_builtin_organizers_link_jobs(tmp_path):
     ]
 
     # nothing to do the second time
-    assert org.sync() == {"clusters": {"added": [], "removed": []}, "experiments": {"added": [], "removed": []}}
+    empty = {"added": [], "removed": []}
+    assert org.sync() == {"clusters": empty, "experiments": empty, "groups": empty}
 
 
 def test_sync_removes_stale_links_and_keeps_other_files(tmp_path):
@@ -373,4 +374,69 @@ def test_organizer_groups_route(bujang, runner):
             "groups": [{"value": "alpha", "jobs": [a]}, {"value": "beta", "jobs": sorted([b, c])}],
         },
         {"name": "experiments", "groups": [{"value": "e1", "jobs": sorted([a, b])}]},
+        {"name": "groups", "groups": []},
     ]
+
+
+#
+# Marks: important, manual groups (groups/<group>/<job id>)
+#
+def test_mark_a_job_important_and_group_it(bujang, runner):
+    a = bujang.submit_slurm({"cluster": "alpha", "script": "x"})["jr_job_id"]
+    b = bujang.submit_slurm({"cluster": "alpha", "script": "x"})["jr_job_id"]
+    http = _client(bujang)
+    cache = Path(bujang.local_cache)
+
+    marks = http.get(f"/api/slurm/jobs/{a}/marks").json()
+    assert marks == {"jr_job_id": a, "important": False, "groups": [], "all_groups": {}, "git": False}
+
+    marks = http.post(
+        f"/api/slurm/jobs/{a}/marks", json={"important": True, "groups": ["baselines", "my run/2"]}
+    ).json()
+    assert marks["important"] is True and marks["groups"] == ["baselines", "my_run_2"]
+    assert marks["all_groups"] == {"baselines": 1, "my_run_2": 1}
+    assert _target(cache / "groups" / "baselines" / a) == Path(bujang.job_dir(a)).resolve()
+    assert (Path(bujang.job_dir(a)) / "meta" / "groups.txt").read_text() == "baselines\nmy_run_2\n"
+    http.post(f"/api/slurm/jobs/{b}/marks", json={"groups": ["baselines"]})
+
+    # the jobs page: the marks of each job; the groups and the filter of the organizers
+    jobs = {j["name"]: j for j in http.get("/api/slurm/jobs/persited").json()}
+    assert (jobs[a]["important"], jobs[a]["groups"]) == (True, ["baselines", "my_run_2"])
+    assert (jobs[b]["important"], jobs[b]["groups"]) == (False, ["baselines"])
+    assert http.get("/api/slurm/groups").json() == [{"name": "baselines", "jobs": 2}, {"name": "my_run_2", "jobs": 1}]
+    groups = {o["name"]: o["groups"] for o in http.get("/api/slurm/organizers").json()}["groups"]
+    assert groups == [{"value": "baselines", "jobs": sorted([a, b])}, {"value": "my_run_2", "jobs": [a]}]
+
+    # out of a group: its link goes (and the folder left empty); a field left out is kept
+    marks = http.post(f"/api/slurm/jobs/{a}/marks", json={"groups": ["baselines"]}).json()
+    assert marks["groups"] == ["baselines"] and marks["important"] is True
+    assert not (cache / "groups" / "my_run_2").exists()
+    marks = http.post(f"/api/slurm/jobs/{a}/marks", json={"important": False, "groups": []}).json()
+    assert marks["important"] is False and marks["groups"] == []
+    assert not (cache / "groups" / "baselines" / a).exists() and (cache / "groups" / "baselines" / b).is_symlink()
+
+
+def test_marks_are_checked(bujang, runner):
+    a = bujang.submit_slurm({"cluster": "alpha", "script": "x"})["jr_job_id"]
+    http = _client(bujang)
+    assert http.post(f"/api/slurm/jobs/{a}/marks", json={"groups": "baselines"}).status_code == 400
+    assert http.post(f"/api/slurm/jobs/{a}/marks", json={"groups": ["../.."]}).status_code == 400
+    assert http.post("/api/slurm/jobs/nope_1234/marks", json={"important": True}).status_code == 404
+
+
+def test_save_needs_git(bujang, runner):
+    a = bujang.submit_slurm({"cluster": "alpha", "script": "x"})["jr_job_id"]
+    assert bujang.save_job(a, "msg")[1] == 400
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", bujang.local_cache], check=True)
+    bujang._in_git = None
+    assert bujang.save_job(a, 'it"s; rm -rf /') == {}
+    command = [c[1] for c in runner.calls if c[0] == "shell" and "git commit" in c[1]][-1]
+    # the message is one quoted argument of the shell command
+    assert "git commit -m 'it\"s; rm -rf /' && git push" in command
+
+    # a local cache ignored by its repository (data/ of a project): no commit
+    (Path(bujang.local_cache) / ".gitignore").write_text("jobs/\n")
+    bujang._in_git = None
+    assert bujang.save_job(a, "msg")[1] == 400

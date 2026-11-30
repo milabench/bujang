@@ -25,6 +25,7 @@ import {
     LuTrash2,
     LuRefreshCw,
     LuInfo,
+    LuStar,
     LuCircleCheck,
     LuTriangleAlert,
     LuClock,
@@ -41,6 +42,7 @@ import {
     getSyncStatus,
     syncNow,
 } from '../api';
+import { JobImportantStar } from './JobMarks';
 import type { SlurmJob, PersitedJobInfo, ApiError, OrganizerGroups, SyncStatus } from '../types';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { AgentBadge } from './AgentActivityView';
@@ -274,6 +276,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
     const clearFilters = () => {
         const next = new URLSearchParams(params);
         organizerNames.forEach((name) => next.delete(name));
+        next.delete('important');
         setParams(next, { replace: true });
     };
 
@@ -281,7 +284,10 @@ export const JobsView: React.FC<JobsViewProps> = () => {
     const allActiveJobs = activeJobsData || [];
     const allPersistedJobs = persistedJobsData || [];
     const activeJobs = allowed ? allActiveJobs.filter((job: SlurmJob) => !!job.jr_job_id && allowed.has(job.jr_job_id)) : allActiveJobs;
-    const persistedJobs = allowed ? allPersistedJobs.filter((job) => allowed.has(job.name)) : allPersistedJobs;
+    const importantOnly = params.get('important') === '1';
+    const persistedJobs = allPersistedJobs.filter(
+        (job) => (!allowed || allowed.has(job.name)) && (!importantOnly || job.important),
+    );
     const countLabel = (shown: number, total: number) =>
         `${allowed ? `${shown} of ${total}` : shown} ${total === 1 ? 'job' : 'jobs'}`;
 
@@ -474,7 +480,18 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                     </HStack>
                 </Box>
 
-                <OrganizerFilters organizers={organizers} selected={selected} onChange={setFilter} onClear={clearFilters} />
+                <HStack gap={4} flexWrap="wrap">
+                    <Button
+                        size="sm"
+                        variant={importantOnly ? 'solid' : 'outline'}
+                        colorPalette="yellow"
+                        onClick={() => setFilter('important', importantOnly ? '' : '1')}
+                        title="Only the jobs marked important"
+                    >
+                        <LuStar fill={importantOnly ? 'currentColor' : 'none'} /> Important
+                    </Button>
+                    <OrganizerFilters organizers={organizers} selected={selected} onChange={setFilter} onClear={clearFilters} />
+                </HStack>
 
                 {/* Active Jobs Table */}
                 <Card.Root
@@ -602,22 +619,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <HStack gap={2}>
-                                                                <Tooltip
-                                                                    positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
-                                                                    content="View Details"
-                                                                >
-                                                                    <Link
-                                                                        to={paths.jobDetails(job.job_id || NO_JOB_ID, typeof job.jr_job_id === 'string' ? job.jr_job_id : NO_JR_JOB_ID)}
-                                                                    >
-                                                                        <IconButton
-                                                                            aria-label="View job details"
-                                                                            size="md"
-                                                                            variant="ghost"
-                                                                        >
-                                                                            <LuInfo />
-                                                                        </IconButton>
-                                                                    </Link>
-                                                                </Tooltip>
                                                                 <Tooltip
                                                                     positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
                                                                     content="View Logs"
@@ -833,7 +834,23 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                             </Text>
                                                         </Table.Cell>
                                                         <Table.Cell>
-                                                            <Text color="var(--color-text)">{jobName}<AgentBadge tag={persistedJobInfo.agent} /></Text>
+                                                            <HStack gap={2} flexWrap="wrap">
+                                                                <JobImportantStar jrJobId={jrJobId} important={!!persistedJobInfo.important} />
+                                                                <Text color="var(--color-text)">{jobName}<AgentBadge tag={persistedJobInfo.agent} /></Text>
+                                                                {(persistedJobInfo.groups || []).map((g) => (
+                                                                    <Badge
+                                                                        key={g}
+                                                                        size="sm"
+                                                                        variant="subtle"
+                                                                        colorPalette="purple"
+                                                                        cursor="pointer"
+                                                                        title={`Only the jobs of the group ${g}`}
+                                                                        onClick={() => setFilter('groups', g)}
+                                                                    >
+                                                                        {g}
+                                                                    </Badge>
+                                                                ))}
+                                                            </HStack>
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <HStack gap={2}>
@@ -857,22 +874,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <HStack gap={2}>
-                                                                <Tooltip
-                                                                    positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
-                                                                    content="View Details"
-                                                                >
-                                                                    <Link
-                                                                        to={paths.jobDetails(jobId, jrJobId)}
-                                                                    >
-                                                                        <IconButton
-                                                                            aria-label="View job details"
-                                                                            size="sm"
-                                                                            variant="ghost"
-                                                                        >
-                                                                            <LuInfo />
-                                                                        </IconButton>
-                                                                    </Link>
-                                                                </Tooltip>
                                                                 <Tooltip
                                                                     positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
                                                                     content="View Logs"

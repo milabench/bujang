@@ -27,7 +27,7 @@ from typing import Any
 
 FILENAME = "state.db"
 # bump when the jobs / links tables change: they are dropped and rebuilt from the folders
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS kv (
@@ -62,7 +62,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     indexed REAL,
     info TEXT,
     acc TEXT,
-    agent TEXT
+    agent TEXT,
+    important INTEGER NOT NULL DEFAULT 0,
+    groups TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_modified ON jobs (modified);
 CREATE INDEX IF NOT EXISTS jobs_cluster ON jobs (cluster, settled);
@@ -76,7 +78,7 @@ CREATE TABLE IF NOT EXISTS links (
 CREATE INDEX IF NOT EXISTS links_job ON links (jr_job_id);
 """
 
-_JSON_COLUMNS = ("info", "acc", "agent")
+_JSON_COLUMNS = ("info", "acc", "agent", "groups")
 
 
 def _loads(text):
@@ -237,7 +239,7 @@ class StateDB:
             return
         columns = (
             "jr_job_id", "folder", "kind", "cluster", "slurm_id", "experiment", "settled", "created",
-            "modified", "signature", "indexed", "info", "acc", "agent",
+            "modified", "signature", "indexed", "info", "acc", "agent", "important", "groups",
         )  # fmt: skip
         values = []
         for row in rows:
@@ -246,6 +248,7 @@ class StateDB:
                 if row.get(name) is not None and not isinstance(row[name], str):
                     row[name] = json.dumps(row[name])
             row["settled"] = int(bool(row.get("settled")))
+            row["important"] = int(bool(row.get("important")))
             values.append(tuple(row.get(c) for c in columns))
         placeholders = ", ".join("?" for _ in columns)
         updates = ", ".join(f"{c} = excluded.{c}" for c in columns[1:])
@@ -329,6 +332,23 @@ class StateDB:
                 "INSERT OR REPLACE INTO links (organizer, value, jr_job_id, path) VALUES (?, ?, ?, ?)",
                 [(organizer, value, job, path) for value, job, path in links],
             )
+
+    def job_links(self, organizer: str, jr_job_id: str) -> list[str]:
+        """The link paths of a job in an organizer folder"""
+        rows = (
+            self.connect()
+            .execute("SELECT path FROM links WHERE organizer = ? AND jr_job_id = ?", (organizer, jr_job_id))
+            .fetchall()
+        )
+        return [r[0] for r in rows]
+
+    def job_groups(self) -> dict[str, int]:
+        """The manual groups of the jobs (meta/groups.txt) and their number of jobs"""
+        out: dict[str, int] = {}
+        for (text,) in self.connect().execute("SELECT groups FROM jobs WHERE groups IS NOT NULL").fetchall():
+            for name in _loads(text) or []:
+                out[name] = out.get(name, 0) + 1
+        return dict(sorted(out.items()))
 
     def groups(self, organizer: str) -> list[dict]:
         rows = (

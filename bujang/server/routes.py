@@ -53,6 +53,10 @@ ROUTES: list[Route] = [
     Route("GET", "/jobs/{job_id:int}", "active_job_status"),
     Route("GET", "/jobs", "jobs", query=("cluster",)),
     Route("GET", "/job/save/{jr_job_id}/{message}", "save_job"),
+    # Marks of a job: important, manual groups (groups/<group>/<job id>)
+    Route("GET", "/jobs/{jr_job_id}/marks", "job_marks"),
+    Route("POST", "/jobs/{jr_job_id}/marks", "job_set_marks", body=True),
+    Route("GET", "/groups", "job_groups_list"),
     Route("GET", "/rerun/{jr_job_id}", "rerun"),
     Route("GET", "/jobs/{jr_job_id}/script", "job_script"),
     Route("GET", "/jobs/{jr_job_id}/earlysync/{job_id}", "early_sync"),
@@ -72,9 +76,12 @@ ROUTES: list[Route] = [
     Route("GET", "/jobs/{jr_job_id}/stderr/tail", "stderr_tail"),
     Route("GET", "/jobs/{jr_job_id}/stderr", "stderr"),
     Route("GET", "/jobs/{jr_job_id}/stderr/{start:int}/{end:int}", "stderr"),
-    # Artifacts: the files of the artifact_dirs of a job folder (results/, output/): HTML reports, plots
+    # Artifacts: the files of the artifact_dirs of a job folder (output/, runs/, results/): HTML reports, plots
     Route("GET", "/jobs/{jr_job_id}/artifacts", "artifacts_list"),
     Route("GET", "/jobs/{jr_job_id}/artifacts/{path:path}", "artifact_file"),
+    # JSONL data of the artifact folders, for plots: the files with their schema, and their rows
+    Route("GET", "/jobs/{jr_job_id}/data", "data_list"),
+    Route("GET", "/jobs/{jr_job_id}/data/rows", "data_rows", query=("files", "event", "fields", "limit", "require")),
     # Templates and profiles
     Route("GET", "/templates", "templates_list"),
     Route("GET", "/templates/{template_name:path}", "template_content"),

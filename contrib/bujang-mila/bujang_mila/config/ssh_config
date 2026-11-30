@@ -8,6 +8,8 @@
 #   MILA_USER       your Mila username (also used for Lynx)
 #   ALLIANCE_USER   your Alliance (CCDB) username
 #
+# The compute nodes (cn-*, lg*, trig*) are reached through their login node, see the end.
+#
 # bujang needs ssh to work without prompts. The clusters with MFA use ControlMaster:
 # run `ssh <alias>` once in a terminal, complete the MFA, and bujang reuses that
 # connection until ControlPersist expires.
@@ -77,4 +79,40 @@ Host lynx
     ControlPersist 168h
     ServerAliveInterval 120
     ServerAliveCountMax 5
+    ConnectTimeout 60
+
+# ── Compute nodes ───────────────────────────────────────────────────────────
+#
+# `ssh <node>` from your machine, through the login node: the node needs no internet, only the
+# login node reaches it. bujang's early sync uses it to rsync the results of a running job
+# (`rsync <node>:<path> ...`, the node is slurm's batch_host: the short name, cn-l008).
+# The clusters only let you in a node while one of your jobs runs on it (pam_slurm_adopt), and
+# your key in ~/.ssh/authorized_keys of the cluster home (shared with the nodes) is the one used.
+# The node host keys are accepted the first time (no prompt: bujang cannot answer one).
+# The `!*.*` keeps the short-name patterns off the full names (cn-l008.server.mila.quebec).
+
+# Mila: cn-l008 (or cn-l008.server.mila.quebec), through the Mila login node
+Host cn-* dn-* !*.*
+    HostName %h.server.mila.quebec
+Host cn-* dn-* cn-*.server.mila.quebec dn-*.server.mila.quebec
+    User MILA_USER
+    ProxyJump mila
+
+# Lynx: lg01101 (or lg01101.lynx.stacc.site), through the Lynx login node
+Host lg* !*.*
+    HostName %h.lynx.stacc.site
+Host lg* lg*.lynx.stacc.site
+    User MILA_USER
+    ProxyJump lynx
+
+# Trillium GPU: trig0106 (the login node resolves the short name)
+Host trig*
+    User ALLIANCE_USER
+    ProxyJump gpu-trillium
+
+Host cn-* dn-* lg* trig* cn-*.server.mila.quebec dn-*.server.mila.quebec lg*.lynx.stacc.site
+    IdentityFile ~/.ssh/id_ed25519
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
     ConnectTimeout 60

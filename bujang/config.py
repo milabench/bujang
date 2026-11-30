@@ -111,12 +111,14 @@ class BujangConfig:
     #   early_sync_source = "/tmp/{job_id}/results/"
     early_sync_host: str | None = None
     early_sync_source: str | None = None
-    # Sub folder of the job folder receiving the early sync
-    early_sync_target: str = "runs"
+    # Sub folder of the job folder receiving the early sync (output/: the results of a job)
+    early_sync_target: str = "output"
 
     # Folders of a job folder whose files the server delivers (GET /jobs/<jr>/artifacts/<path>): HTML
-    # reports, plots, ... The rest of the job folder (its script holds the resolved secrets) is not served
-    artifact_dirs: list[str] = field(default_factory=lambda: ["results", "output"])
+    # reports, plots, JSONL data (GET /jobs/<jr>/data) ... The rest of the job folder (its script holds
+    # the resolved secrets) is not served. output/ is where a job writes its results; runs/ and results/
+    # are read for the job folders written before (the former early sync target)
+    artifact_dirs: list[str] = field(default_factory=lambda: ["output", "runs", "results"])
     # Deliver the artifacts with a sandbox Content-Security-Policy: the scripts of an HTML report run, in
     # an origin of their own, with no access to the bujang API. False: reports are trusted
     artifact_sandbox: bool = True

@@ -1,4 +1,4 @@
-"""Artifacts: the files of results/ and output/ of a job folder, delivered by the server."""
+"""Artifacts: the files of output/ (and the legacy runs/, results/) of a job folder, delivered by the server."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def test_list_artifacts(client):
     bujang, http = client
     reply = http.get("/api/slurm/jobs/train_a1/artifacts")
     data = reply.json() if callable(reply.json) else reply.json
-    assert data["folders"] == ["results", "output"] and data["sandboxed"] is True
+    assert data["folders"] == ["output", "runs", "results"] and data["sandboxed"] is True
     assert [(f["path"], f["report"]) for f in data["files"]] == [
         ("results/report.html", True),
         ("output/metrics.json", False),

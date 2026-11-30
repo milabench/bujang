@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useBujang } from '../context';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { Tooltip } from '../components/tooltip';
@@ -16,22 +16,24 @@ import {
     Badge,
     Flex,
     Dialog,
-    Input,
     Wrap,
     WrapItem,
-    Field,
+    SegmentGroup,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
-import { LuArrowLeft, LuRefreshCw, LuX, LuDownload, LuInfo, LuExternalLink, LuClock, LuPencil } from 'react-icons/lu';
+import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil } from 'react-icons/lu';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, saveSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles } from '../api';
+import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles } from '../api';
 import { JobSubmissionForm } from './JobSubmit';
 import type { JobSubmissionInitialData } from './JobSubmit';
 import { LogDisplay } from './LogDisplay';
+import { JobDataOverview } from './JobDataOverview';
+import { JobGroupsButton, JobImportantButton } from './JobMarks';
 import { NO_JOB_ID } from '../constants';
 import type { SlurmJobDetail, ApiError } from '../types';
 
 type JobLogsViewProps = Record<string, never>;
+type JobLogsTab = 'logs' | 'overview';
 
 const getStatusColor = (status: string) => {
     switch (status?.toLowerCase()) {
@@ -94,8 +96,20 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
 
     usePageTitle(`Job Logs - ${slurmJobId || 'Unknown'}`);
 
+    // [Logs | Overview]: kept in the URL (?tab=overview) so the view can be linked
+    const [searchParams, setSearchParams] = useSearchParams();
+    const activeTab: JobLogsTab = searchParams.get('tab') === 'overview' ? 'overview' : 'logs';
+    const setActiveTab = (tab: string) => {
+        setSearchParams((params) => {
+            const next = new URLSearchParams(params);
+            if (tab === 'overview') next.set('tab', 'overview');
+            else next.delete('tab');
+            return next;
+        }, { replace: true });
+    };
+
     const navigate = useNavigate();
-    const { paths, pushJobData } = useBujang();
+    const { paths } = useBujang();
     const queryClient = useQueryClient();
 
     // Rerun state
@@ -103,17 +117,6 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
 
     // Cancel state
     const [isCancelling, setIsCancelling] = useState(false);
-
-    // Save job state
-    const [isSaving, setIsSaving] = useState(false);
-    const [commitMessage, setCommitMessage] = useState('');
-    const [commitMessageError, setCommitMessageError] = useState('');
-    const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
-    const onSaveModalOpen = () => setIsSaveModalOpen(true);
-    const onSaveModalClose = () => setIsSaveModalOpen(false);
-
-    // Push data state
-    const [isPushing, setIsPushing] = useState(false);
 
     // Early sync state
     const [isEarlySync, setIsEarlySync] = useState(false);
@@ -450,90 +453,6 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         }
     };
 
-    const handleSaveClick = () => {
-        setCommitMessage('');
-        setCommitMessageError('');
-        onSaveModalOpen();
-    };
-
-    const handleSave = async () => {
-        if (!jrJobId) return;
-
-        // Validate commit message
-        if (!commitMessage.trim()) {
-            setCommitMessageError('Commit message is required');
-            return;
-        }
-
-        setIsSaving(true);
-        try {
-            const result = await saveSlurmJob(jrJobId, commitMessage.trim());
-
-            // Since the API returns an empty object on success, we check for the absence of error
-            if (!result.error) {
-                toaster.create({
-                    title: 'Job Saved Successfully',
-                    description: `Job ${jrJobId} has been saved with commit message: "${commitMessage.trim()}"`,
-                    type: 'success',
-                    duration: 5000,
-                });
-
-                onSaveModalClose();
-                setCommitMessage('');
-            } else {
-                toaster.create({
-                    title: 'Save Failed',
-                    description: result.error || 'Failed to save job',
-                    type: 'error',
-                    duration: 5000,
-                });
-            }
-        } catch (error) {
-            toaster.create({
-                title: 'Save Failed',
-                description: (error as ApiError).message || 'An unexpected error occurred',
-                type: 'error',
-                duration: 5000,
-            });
-        } finally {
-            setIsSaving(false);
-        }
-    };
-
-    const handlePushData = async () => {
-        if (!jrJobId || !pushJobData) return;
-
-        setIsPushing(true);
-        try {
-            const result = await pushJobData(jrJobId);
-
-            if (result.status === 'OK') {
-                toaster.create({
-                    title: 'Data Pushed Successfully',
-                    description: `Job data for ${jrJobId} has been pushed successfully.`,
-                    type: 'success',
-                    duration: 5000,
-                });
-            } else {
-                toaster.create({
-                    title: 'Push Failed',
-                    description: 'Failed to push job data',
-                    type: 'error',
-                    duration: 5000,
-                });
-            }
-        } catch (error) {
-            toaster.create({
-                title: 'Push Failed',
-                description: (error as ApiError).message || 'An unexpected error occurred',
-                type: 'error',
-                duration: 5000,
-            });
-        } finally {
-            setIsPushing(false);
-        }
-    };
-
     const handleEarlySync = async () => {
         if (!jrJobId || !slurmJobId || slurmJobId === '-') {
             toaster.create({
@@ -659,6 +578,23 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 <HStack justify="space-between">
                     <HStack gap={3}>
                         <Heading size="lg" mb={2}>Job Logs</Heading>
+                        <SegmentGroup.Root
+                            size="md"
+                            mb={2}
+                            ml={3}
+                            p={1}
+                            gap={1}
+                            value={activeTab}
+                            onValueChange={(details) => details.value && setActiveTab(details.value)}
+                        >
+                            <SegmentGroup.Indicator />
+                            <SegmentGroup.Items
+                                items={[{ value: 'logs', label: 'Logs' }, { value: 'overview', label: 'Overview' }]}
+                                px={5}
+                                minW="96px"
+                                justifyContent="center"
+                            />
+                        </SegmentGroup.Root>
                         {clusterStatus?.status === 'offline' && (
                             <Tooltip
                                 content={`Logs may be stale - cluster is offline${clusterStatus.reason ? `: ${clusterStatus.reason}` : ''}`}
@@ -720,17 +656,6 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                             <LuClock />
                             Early Sync
                         </Button>
-                        {pushJobData && (
-                            <Button
-                                variant="outline"
-                                colorScheme="blue"
-                                onClick={handlePushData}
-                                loading={isPushing}
-                                disabled={!isJobTerminal}
-                            >   <LuExternalLink />
-                                Push Data
-                            </Button>
-                        )}
                         {canCancelJob(jobStatus) && (
                             <Button
                                 variant="outline"
@@ -742,15 +667,8 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                 Cancel Job
                             </Button>
                         )}
-                        <Button
-                            variant="outline"
-                            colorScheme="purple"
-                            onClick={handleSaveClick}
-                            loading={isSaving}
-                        >
-                            <LuDownload />
-                            Save Job
-                        </Button>
+                        {jrJobId && <JobImportantButton jrJobId={jrJobId} />}
+                        {jrJobId && <JobGroupsButton jrJobId={jrJobId} />}
                         <Button
                             asChild
                             variant="outline"
@@ -868,7 +786,13 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 </Card.Root>
 
                 {/* Logs Display - the logs are local files, show them even when the status could not be fetched */}
-                {(jobStatus || !statusLoading) && (
+                {activeTab === 'overview' && jrJobId && (
+                    <Box flex="1" minH={0} overflowY="auto">
+                        <JobDataOverview jrJobId={jrJobId} />
+                    </Box>
+                )}
+
+                {activeTab === 'logs' && (jobStatus || !statusLoading) && (
                     <Flex gap={6} direction={{ base: 'column', lg: 'row' }} className="log-holder" flex="1" minH={0} display="flex">
                         <LogDisplay
                             logType="stdout"
@@ -891,7 +815,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 )}
 
                 {/* Loading state for logs */}
-                {!jobStatus && statusLoading && (
+                {activeTab === 'logs' && !jobStatus && statusLoading && (
                     <Card.Root bg="var(--color-bg-card)" border="1px solid" borderColor="var(--color-border)" flex="1">
                         <Card.Body>
                             <VStack gap={4} justify="center" h="100%">
@@ -915,45 +839,6 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                     </Alert.Root>
                 )}
             </VStack>
-
-            {/* Save Job Modal */}
-            <Dialog.Root open={isSaveModalOpen} onOpenChange={(details) => setIsSaveModalOpen(details.open)}>
-                <Dialog.Backdrop />
-                <Dialog.Positioner>
-                    <Dialog.Content>
-                        <Dialog.Header>
-                            <Dialog.Title>Save Job</Dialog.Title>
-                            <Dialog.CloseTrigger />
-                        </Dialog.Header>
-                        <Dialog.Body>
-                            <VStack align="stretch" gap={4}>
-                                <Field.Root invalid={!!commitMessageError}>
-                                    <Field.Label>Commit Message</Field.Label>
-                                    <Input
-                                        value={commitMessage}
-                                        onChange={(e) => setCommitMessage(e.target.value)}
-                                        placeholder="Enter a commit message for this job"
-                                        onKeyDown={(e) => {
-                                            if (e.key === 'Enter' && !isSaving && commitMessage.trim()) {
-                                                handleSave();
-                                            }
-                                        }}
-                                    />
-                                    <Field.ErrorText>{commitMessageError}</Field.ErrorText>
-                                </Field.Root>
-                            </VStack>
-                        </Dialog.Body>
-                        <Dialog.Footer>
-                            <Button variant="outline" mr={3} onClick={onSaveModalClose}>
-                                Cancel
-                            </Button>
-                            <Button colorScheme="blue" onClick={handleSave} loading={isSaving}>
-                                Save Job
-                            </Button>
-                        </Dialog.Footer>
-                    </Dialog.Content>
-                </Dialog.Positioner>
-            </Dialog.Root>
 
             {/* Edit & Resubmit Modal */}
             <Dialog.Root

@@ -8,14 +8,14 @@ goes to your own scripts folder (`<local cache>/scripts/`), which wins over the 
 
 Every example has a `# {START}` line before `set -euo pipefail` and a `# {END}` line at the end:
 bujang puts its bookkeeping there at submission (`$JR_JOB_ID` / `$JR_JOB_DIR`, `meta/job_info.json`,
-the proxy and exit hooks; `meta/end.txt` at the end). See [Script placeholders](../README.md#script-placeholders)
+the proxy and exit hooks; `meta/end.txt` at the end). See [Script placeholders](SCRIPTS.md#script-placeholders)
 for what is inserted.
 
 Every setting of an example is an argument: an `export NAME=CONSTANT` line, with a comment above it,
 in the `# ---- Arguments` section before `# {START}` (with the `{{ secrets.NAME }}` lines, before any
 `set -x`). The UI shows them as a form, and the `env` of a pipeline step overrides them for that
 step. A script with none still has the section, saying so. See
-[Script arguments](../README.md#script-arguments) for the rules (constants only, no `$`, no arrays).
+[Script arguments](SCRIPTS.md#script-arguments) for the rules (constants only, no `$`, no arrays).
 
 ## Built-in, any cluster (`bujang/defaults/scripts/common/`)
 

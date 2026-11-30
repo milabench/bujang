@@ -1,0 +1,56 @@
+# Embedding bujang in an app
+
+## Include it in a FastAPI app
+
+```python
+from fastapi import Depends, FastAPI
+from bujang import Bujang, BujangConfig
+from bujang.fastapi import create_router
+
+bujang = Bujang(BujangConfig(config_paths=["config/clusters.yaml"], database=engine))
+app = FastAPI(lifespan=...)  # call bujang.start() / bujang.stop() in the lifespan
+app.include_router(create_router(bujang, prefix="/api/slurm", dependencies=[Depends(auth)]))
+```
+
+## Flask
+
+```python
+from bujang.flask import register_flask
+
+bujang = Bujang(BujangConfig(database=session_factory, scheduler=app_scheduler, cache=flask_cache))
+register_flask(protected_blueprint, bujang)  # routes under /api/slurm, auth is the blueprint's
+bujang.start()  # book keeping + scheduled-job checker
+```
+
+Both adapters answer with the same status codes and the same JSON bytes.
+
+## Database (scheduled jobs)
+
+`database` is an Engine, a sessionmaker, or a callable returning a session context manager.
+The standalone server uses sqlite in the local cache (`create_tables=True`). A host with
+alembic adds bujang's metadata and autogenerates the migration:
+
+```python
+# alembic/env.py
+import bujang.models
+
+target_metadata = [Base.metadata, bujang.models.Base.metadata]
+```
+
+## Logging
+
+bujang logs to the `bujang` logger and adds no handler to it: the host decides where it goes,
+e.g. `logging.getLogger("bujang").addHandler(...)` or `logging.basicConfig(level=logging.INFO)`.
+`bujang serve` uses uvicorn's logging.
+
+`bujang.logs` sets up JSON lines with the standard library: one JSON object per record (ts, level,
+logger, message, module, func, line, the `extra=` fields, the traceback in `exc`).
+
+```python
+from bujang.logs import setup_jsonl, read_jsonl
+
+setup_jsonl("~/logs/bujang.jsonl")  # the `bujang` logger, INFO and above
+setup_jsonl(logger="", level="DEBUG")  # any logger (here the root one), to stderr
+logging.getLogger("bujang").info("submitted", extra={"job_id": 4242})
+records = read_jsonl("~/logs/bujang.jsonl")  # list of dicts
+```

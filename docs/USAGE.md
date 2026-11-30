@@ -1,0 +1,152 @@
+# Using bujang
+
+## Install
+
+```bash
+uv tool install bujang          # `bujang serve`: API + UI + MCP (UI built in, no Node needed)
+uv add bujang                   # the FastAPI router, in your app
+uv add "bujang[mila]"           # + the Mila clusters plugin (bujang-mila)
+pip install "bujang[flask]"     # + the Flask adapter
+```
+
+FastAPI, uvicorn and the MCP server come with bujang: the default server works out of the box.
+
+bujang and its plugins are on PyPI. From git, or a source checkout, see
+[Development](DEVELOPMENT.md).
+
+The wheel and the sdist ship the built UI (`bujang/cli/serve/static`). Building from a git
+checkout runs `npm ci && npm run build:app` in `ui/` when it is missing (setup.py), and fails with
+a clear message without npm. Editable installs (`uv sync`) skip that step. The React views are the
+npm package `@milabench/bujang`, see [ui/README.md](../ui/README.md):
+
+```jsonc
+"@milabench/bujang": "^0.1.1"
+```
+
+or, next to a checkout, in the host's `pyproject.toml`:
+
+```toml
+[tool.uv.sources]
+bujang = { path = "../bujang", editable = true }
+```
+
+Extras: `flask` (the Flask adapter), `mila` (`contrib/bujang-mila`), `mcp` (`requests`, for the standalone MCP process), `dev`. `fastapi` and `server` are kept as empty extras: the server is installed by default.
+
+## Run the default server
+
+```bash
+bujang init                          # pick the job folder (asks; default: the current folder)
+bujang secret add HF_TOKEN           # hidden prompt; scripts use {{ secrets.HF_TOKEN }}
+bujang serve                         # http://127.0.0.1:8000: API + UI + MCP endpoint at /mcp
+bujang serve --config ~/clusters.yaml --port 8080
+bujang serve --no-mcp                # without the MCP endpoint
+bujang cleanup --dry-run             # old job folders of the local cache without data
+bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2   # ~/.ssh/config entries
+bujang ssh test                      # can bujang reach every cluster?
+```
+
+### Updates
+
+The UI checks PyPI for a newer bujang once a day (the server caches the answer in
+`<job folder>/state.db`; `GET /api/slurm/update?force=1` asks now). When one is out,
+an **Update** button shows under the version in the side panel: it runs the installer that
+installed bujang (`uv tool upgrade bujang`, or pip / `uv pip` in a virtual environment), restarts
+`bujang serve` and reloads the page. Jobs on the clusters keep running. A source checkout is not
+updated (`git pull`), nor is bujang inside another app (read-only settings). `BUJANG_UPDATE_CHECK=0`
+turns the check off: nothing is sent to PyPI.
+
+## Job folder and secrets (`bujang init`, `bujang secret`)
+
+`bujang init` picks the job folder, the folder of this machine where bujang mirrors every job
+(logs, outputs, metadata) and keeps its database and secrets. It writes `local_cache` to
+`~/.config/bujang/config.yaml`, the user file every command and server reads, and creates the
+folder. `--job-folder PATH` skips the question, `--workdir` sets the remote folder of the
+clusters that do not give their own `remote_folder`. `BUJANG_LOCAL_CACHE` still wins over the
+file. Jobs already in the old folder are not moved.
+
+`bujang secret add NAME` stores a secret in `<job folder>/.secrets` (mode 0600), where the
+server reads it; job scripts use it as `{{ secrets.NAME }}`. The value comes from a hidden
+prompt (asked twice), or from stdin with `--stdin` (`pass show hf | bujang secret add HF_TOKEN
+--stdin`), never from the command line. An existing secret is kept unless `--force`. An
+environment variable of the same name wins over the file: the command warns about it.
+
+## SSH setup (`bujang ssh`)
+
+Plugins can ship the `~/.ssh/config` entries of their clusters. `bujang ssh` manages them:
+
+```bash
+bujang ssh show    --plugin mila                    # print the block
+bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2
+bujang ssh install --plugin mila --dedupe           # also drop older Host entries for the same aliases
+bujang ssh remove  --plugin mila                    # undo
+bujang ssh test    [CLUSTER ...] [--json]           # connect to each cluster, read only
+```
+
+* `install` writes the block between `# >>> bujang:<plugin> <version> ...` / `# <<< bujang:<plugin> <<<`
+  anchors, and replaces it in place on the next install (an update). The placeholder values are
+  remembered in the block (`# bujang-vars:`), prompted for on a terminal, an error otherwise.
+* Every write backs the file up first (`<file>.bujang-<YYYYmmdd-HHMMSS>.bak`, `--no-backup` to skip),
+  prints the diff (`--dry-run`: only the diff), keeps the file mode, line endings and everything
+  outside the anchors, and checks each alias with `ssh -G`.
+* ssh uses the first value it finds: a `Host` entry above the block with the same alias wins over
+  bujang's. `install` warns about each one; `--dedupe` removes those aliases (never wildcards,
+  `Match` or `Include` lines).
+* `test` checks, for every cluster and ssh executor host (data movers): an open ControlMaster
+  connection (`ssh -O check`), a connection without prompts (BatchMode; auth / MFA, host key, DNS,
+  timeout and refused are told apart), the Slurm commands and the remote workdir. Exit code 0 when
+  every host passes. On clusters with MFA, run `ssh <alias>` once in a terminal first.
+
+## Settings page
+
+The UI's Settings page (`/settings`) shows and edits what `bujang init`, `bujang ssh` and
+`bujang secret` manage, through the same code:
+
+* **Folders**: the job folder (`local_cache`, applies at the next start), the default remote workdir
+  (`workdir`, applies now), each cluster's `remote_folder` and where it comes from, the user file
+  and the config sources. Saving writes `~/.config/bujang/config.yaml` like `bujang init`. A badge says
+  when a `BUJANG_*` variable or the host's code sets the field, so the file has no effect.
+* **Database**: the URL with its password masked, the backend, the row counts of bujang's tables.
+  `database_url` is editable (restart needed) unless the host passes `database=` in code.
+* **SSH**: per plugin, whether its block is in the ssh config (version, remembered values,
+  placeholders, conflicting `Host` entries); install / update (Preview shows the diff, Apply backs
+  the file up and writes it), remove, and the connection test of `bujang ssh test` (read only,
+  BatchMode, a deadline). The ssh config file can be changed (default `~/.ssh/config`).
+* **Secrets**: the names (never the values), their source and whether an environment variable
+  shadows them; add / replace (password input) and delete.
+* **General**: version, plugins, default cluster, the MCP endpoint and the listening host.
+
+Editing is on for `bujang serve` / `bujang dev` (`create_app(settings_writable=True)`, the default)
+and **off for hosts** that embed bujang with `create_router` / `register_flask`: the page is
+read-only and `PUT /settings`, `POST /settings/ssh/install` and `POST /settings/ssh/remove` answer
+403. A host turns it on with `BujangConfig(settings_writable=True)` (or `BUJANG_SETTINGS_WRITABLE=1`
+with `from_env()`). Those routes also need an `application/json` body, so a cross-site form cannot
+call them. The secret routes (`/secrets/set`, `/secrets/delete/<name>`) keep their contract and do
+not look at the flag. A host that serves MCP somewhere else sets `BujangConfig(mcp_url=...)` (or the
+UI's `<BujangProvider mcpUrl=...>`) so the Agent Activity page shows where agents connect.
+
+## MCP server
+
+`bujang serve` and `bujang dev` serve the MCP endpoint by default, on the same port as the API
+and the UI. Agents submit and monitor jobs through the same code as the UI, and what they do
+shows up on the Agent Activity page:
+
+```bash
+claude mcp add --transport http bujang http://127.0.0.1:8000/mcp --header "X-Agent-Name: my-agent"
+```
+
+`--no-mcp` (or `BUJANG_SERVE_MCP=0`) turns it off. In your own FastAPI app, mount it the same
+way the default server does, and run its session manager in the app lifespan:
+
+```python
+from bujang import mcp_server
+
+manager = mcp_server.mount(app, host="127.0.0.1", url="http://127.0.0.1:8000")
+# lifespan: async with manager.run(): yield
+```
+
+It can also run on its own port, as a thread of a Flask or ASGI host
+(`mcp_server.serve_in_background(app)`, port `BUJANG_MCP_PORT`, 5002), or as a separate process
+talking to a bujang server over HTTP (`python -m bujang.mcp_server --url http://127.0.0.1:8000`,
+stdio, or `--http`). The environment variables (`BUJANG_MCP_*`, see `bujang/mcp_server.py`) give
+the defaults, `configure()` overrides them. The MCP server object is created on first use, so
+`name` can be set by the host.

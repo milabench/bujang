@@ -46,4 +46,4 @@ trillium-gpu, trillium, lynx) have a `<cluster>_download_example.sh` step and a
 node or the data mover, plus a `<cluster>_proxy_example.json` that runs it as a Slurm job through
 the SOCKS proxy (not on trillium): see [docs/EXAMPLES.md](../../docs/EXAMPLES.md). Rorqual, tamIA and
 Lynx have a `login` node type (ssh executor on the login node) for those steps. The examples use `# {START}` / `# {END}` for bujang's
-bookkeeping (see [Script placeholders](../../README.md#script-placeholders)).
+bookkeeping (see [Script placeholders](../../docs/SCRIPTS.md#script-placeholders)).

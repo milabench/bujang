@@ -175,6 +175,7 @@ class Bujang:
             config.scripts_path,
             lambda: list(self.clusters),
             lambda: self.default_cluster_name or "default",
+            lambda: self.config_sources.cluster_script_dirs(),
         )
         self.agent = AgentLog(self.local_cache, self.state)
         # the local cache is in a git repository (POST /job/save), found on first use

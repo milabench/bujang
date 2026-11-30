@@ -6,13 +6,15 @@
 #   proxy          give compute nodes internet through an ssh SOCKS proxy to the login node
 #   login_host     hostname compute nodes use to ssh back to the login node
 #                  (default: $SLURM_SUBMIT_HOST)
-#   nodes          node definitions file, relative to this folder
+#   profiles       the slurm profiles of the cluster, by group (node type), relative to this folder
+#   scripts        its example scripts and pipelines
 mila:
   ssh: mila
   remote_folder: ~/scratch/jobrunner
   local_folder: .
   proxy: false
-  nodes: nodes/mila.yaml
+  profiles: profiles/mila.yaml
+  scripts: scripts/mila
 
 rorqual:
   ssh: rorqual
@@ -21,7 +23,8 @@ rorqual:
   local_folder: .
   # compute nodes have no internet access, tunnel through the login node
   proxy: true
-  nodes: nodes/rorqual.yaml
+  profiles: profiles/rorqual.yaml
+  scripts: scripts/rorqual
 
 fir:
   ssh: fir
@@ -30,7 +33,8 @@ fir:
   local_folder: .
   # compute nodes have full internet access
   proxy: false
-  nodes: nodes/fir.yaml
+  profiles: profiles/fir.yaml
+  scripts: scripts/fir
 
 tamia:
   ssh: tamia
@@ -39,7 +43,8 @@ tamia:
   local_folder: .
   # compute nodes have no internet access, tunnel through the login node
   proxy: true
-  nodes: nodes/tamia.yaml
+  profiles: profiles/tamia.yaml
+  scripts: scripts/tamia
 
 # Trillium has one login node per sub-cluster, so it is two clusters for bujang
 trillium:
@@ -49,7 +54,8 @@ trillium:
   local_folder: .
   # compute nodes have no internet access, tunnel through the login node
   proxy: true
-  nodes: nodes/trillium.yaml
+  profiles: profiles/trillium.yaml
+  scripts: scripts/trillium
 
 trillium-gpu:
   ssh: gpu-trillium          # ~/.ssh/config host alias
@@ -57,7 +63,8 @@ trillium-gpu:
   remote_folder: ~/links/scratch/jobrunner
   local_folder: .
   proxy: true
-  nodes: nodes/trillium-gpu.yaml
+  profiles: profiles/trillium-gpu.yaml
+  scripts: scripts/trillium-gpu
 
 nibi:
   ssh: nibi
@@ -66,7 +73,8 @@ nibi:
   local_folder: .
   # compute nodes have full internet access
   proxy: false
-  nodes: nodes/nibi.yaml
+  profiles: profiles/nibi.yaml
+  scripts: scripts/nibi
 
 lynx:
   ssh: lynx
@@ -76,4 +84,5 @@ lynx:
   # compute nodes have no internet; the lynx scripts run fully offline (everything is installed /
   # prepared on the login node), so no SOCKS tunnel to the login node
   proxy: false
-  nodes: nodes/lynx.yaml
+  profiles: profiles/lynx.yaml
+  scripts: scripts/lynx

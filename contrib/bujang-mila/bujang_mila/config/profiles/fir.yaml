@@ -1,0 +1,80 @@
+# Fir (Alliance Canada, SFU) https://docs.alliancecan.ca/wiki/Fir
+# Login node: fir.alliancecan.ca
+# Compute nodes have full internet access (no proxy needed).
+# Job duration: 1h minimum (5 min for tests), 7 days maximum.
+#
+# Profiles of the cluster, by group (a node type): <cluster>/<group>/<profile>. A profile is a
+# list of sbatch arguments, or {args, executor: ssh, hosts} for a step run over ssh outside of slurm.
+# account: null
+# max_time: 7-00:00:00
+
+# 864 nodes, 192 cpus, 750G RAM, 2 x AMD EPYC 9655 (Zen 5) @ 2.7 GHz, 7.84TB NVMe
+cpu:
+  description: cpu
+  profiles:
+    ccd:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=8
+    - --mem=31G
+    half-node:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=96
+    - --mem=375G
+    full-node:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=192
+    - --mem=0
+
+# 8 nodes, 192 cpus, 6000G RAM, 2 x AMD EPYC 9654 (Zen 4) @ 2.4 GHz, 7.84TB NVMe
+cpu-bigmem:
+  description: cpu-bigmem
+  profiles:
+    full-node:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=192
+    - --mem=6000G
+
+# 160 nodes, 48 cpus, 1125G RAM, 1 x AMD EPYC 9454 (Zen 4) @ 2.75 GHz, 7.84TB NVMe
+gpu:
+  description: gpu - 4x H100 80GB - About half of the GPU nodes are split with MIG; mig-* chunks request one instance, cpu/ram are a proportional share, not the Alliance 'bundles' ratios
+  profiles:
+    1-gpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=12
+    - --mem=281G
+    - --gpus=h100:1
+    2-gpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=24
+    - --mem=562G
+    - --gpus-per-node=h100:2
+    4-gpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=48
+    - --mem=0
+    - --gpus-per-node=h100:4
+    mig-1g.10gb:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=1
+    - --mem=35G
+    - --gpus=nvidia_h100_80gb_hbm3_1g.10gb:1
+    mig-2g.20gb:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=3
+    - --mem=70G
+    - --gpus=nvidia_h100_80gb_hbm3_2g.20gb:1
+    mig-3g.40gb:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=4
+    - --mem=105G
+    - --gpus=nvidia_h100_80gb_hbm3_3g.40gb:1

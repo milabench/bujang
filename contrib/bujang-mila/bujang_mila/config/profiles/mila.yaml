@@ -1,18 +1,16 @@
 # Mila cluster
 # Node types with their preconfigured slurm requests (chunks).
 # The A6000 node type has no profile yet.
-nodes:
-- name: L40S
-  gpu:
-  - name: L40S
-    ram: 48
-    count: 4
-  notes: cn-l[001-092]
-  chunks:
-  # 2 nodes x 2 GPUs: scripts/slurm/run_rankstore.sh (rank store + wandb on the megatron smoke). Not exclusive, no -w:
-  # a 92-node nodelist would make slurm allocate every node listed.
-  - name: 2x2xL40S-rankstore
-    slurm:
+#
+# Profiles of the cluster, by group (a node type): <cluster>/<group>/<profile>. A profile is a
+# list of sbatch arguments, or {args, executor: ssh, hosts} for a step run over ssh outside of slurm.
+
+L40S:
+  description: L40S - 4x L40S 48GB - cn-l[001-092]
+  profiles:
+    # 2 nodes x 2 GPUs: scripts/slurm/run_rankstore.sh (rank store + wandb on the megatron smoke). Not exclusive, no -w:
+    # a 92-node nodelist would make slurm allocate every node listed.
+    2x2xL40S-rankstore:
     - --job-name=2x2xL40s_rankstore
     - --nodes=2
     - --ntasks=2
@@ -22,14 +20,11 @@ nodes:
     - --mem=128G
     - --time=1:30:00
     - --export=ALL
-- name: RTX8000
-  gpu:
-  - name: RTX8000
-    ram: 48
-    count: 8
-  chunks:
-  - name: multi-node-rtx
-    slurm:
+
+RTX8000:
+  description: RTX8000 - 8x RTX8000 48GB
+  profiles:
+    multi-node-rtx:
     - --job-name=1x8xRTX8000_run
     - --nodes=2
     - --ntasks=2
@@ -38,11 +33,11 @@ nodes:
     - --time=2:00:00
     - --gpus-per-task=rtx8000:8
     - --ntasks-per-node=1
-- name: gpu
-  notes: any GPU, small profiles used for prepare / pin / install
-  chunks:
-  - name: run_pin.sh
-    slurm:
+
+gpu:
+  description: gpu - any GPU, small profiles used for prepare / pin / install
+  profiles:
+    run_pin.sh:
     - --job-name=pin
     - --nodes=1
     - --ntasks=1
@@ -52,11 +47,11 @@ nodes:
     - --gpus-per-task=1
     - --ntasks-per-node=1
     - --export=ALL
-- name: cpu
-  notes: no GPU
-  chunks:
-  - name: test_profile
-    slurm:
+
+cpu:
+  description: cpu - no GPU
+  profiles:
+    test_profile:
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=1
@@ -65,8 +60,7 @@ nodes:
     - --gpus-per-task=0
     - --ntasks-per-node=1
     - --export=ALL
-  - name: multi-node-cpu
-    slurm:
+    multi-node-cpu:
     - --job-name=prepare_podman
     - --nodes=2
     - --ntasks=2
@@ -75,8 +69,7 @@ nodes:
     - --time=2:00:00
     - --ntasks-per-node=1
     - --export=ALL
-  - name: 1x1xCPU
-    slurm:
+    1x1xCPU:
     - --job-name=1x1xCPU
     - --partition=unkillable-cpu
     - --nodes=1
@@ -87,8 +80,7 @@ nodes:
     - --gpus-per-task=0
     - --ntasks-per-node=1
     - --export=ALL
-  - name: 10x1xCPU
-    slurm:
+    10x1xCPU:
     - --job-name=10x1xCPU
     - --nodes=10
     - --ntasks=1

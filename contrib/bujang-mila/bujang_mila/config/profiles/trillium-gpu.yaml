@@ -8,58 +8,40 @@
 #   - the GRES names (h100 / h200 / b200) and partition names are guesses, check `sinfo -o "%P %G"`
 #   - max job duration is unknown
 #
-# Each node type lists `chunks`: preconfigured slurm requests sized as a proportional
-# share of the node (cpu / ram scale with the number of GPUs or cores requested).
 #
 # Partitions: compute (default, do not name it; 15 min - 24h, 1 GPU or whole nodes, 5 nodes max, 25 with an allocation)
 #             debug   (1 running job, 1 GPU up to 2h, 4 GPUs 30 min, 8 GPUs (2 nodes) 15 min)
 # Only 1 GPU or multiples of 4 can be requested, no MIG. Cores and memory are fixed by the request, full nodes still ask for all of them:
 # 1 GPU = 24 cores + 188GiB, a whole node = 96 cores + 755GiB
-account: null        # TODO: slurm account (def-<pi> / rrg-<pi>)
-# The partitions default to 15 min (max 24h): every chunk sets --time
-nodes:
-- name: h100
-  count: 63
-  cpu: 96
-  ram: 749
-  cpu_model: 1 x AMD EPYC 9654 (Zen 4) @ 2.4 GHz
-  gpu:
-  - name: H100
-    ram: 80
-    count: 4
-  chunks:
-  - name: 1-gpu
-    slurm:
+#
+# Profiles of the cluster, by group (a node type): <cluster>/<group>/<profile>. A profile is a
+# list of sbatch arguments, or {args, executor: ssh, hosts} for a step run over ssh outside of slurm.
+# account: null
+# max_time: 1-00:00:00
+
+# 63 nodes, 96 cpus, 749G RAM, 1 x AMD EPYC 9654 (Zen 4) @ 2.4 GHz
+h100:
+  description: h100 - 4x H100 80GB
+  profiles:
+    1-gpu:
     - --nodes=1
     - --ntasks=1
     - --gpus-per-node=1
     - --time=1-00:00:00
-    cpu: 24
-    ram: 187
-    gpu: 1
-  - name: 4-gpu
-    slurm:
+    4-gpu:
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=96
     - --mem=0
     - --gpus-per-node=4
     - --time=1-00:00:00
-    cpu: 96
-    ram: 749
-    gpu: 4
-  - name: debug-1-gpu
-    slurm:
+    debug-1-gpu:
     - --partition=debug
     - --nodes=1
     - --ntasks=1
     - --gpus-per-node=1
     - --time=2:00:00
-    cpu: 24
-    ram: 188
-    gpu: 1
-  - name: debug-4-gpu
-    slurm:
+    debug-4-gpu:
     - --partition=debug
     - --nodes=1
     - --ntasks=1
@@ -67,11 +49,7 @@ nodes:
     - --mem=0
     - --gpus-per-node=4
     - --time=0:30:00
-    cpu: 96
-    ram: 755
-    gpu: 4
-  - name: debug-8-gpu
-    slurm:
+    debug-8-gpu:
     - --partition=debug
     - --nodes=2
     - --ntasks=2
@@ -80,54 +58,32 @@ nodes:
     - --mem=0
     - --gpus-per-node=4
     - --time=0:15:00
-    cpu: 192
-    ram: 1510
-    gpu: 8
-- name: h200
-  count: 1
-  cpu: 96
-  ram: 1498
-  cpu_model: 2 x AMD EPYC 9455 (Zen 5) @ 3.15 GHz
-  gpu:
-  - name: H200
-    ram: 141
-    count: 4
-  chunks:
-  - name: 1-gpu
-    slurm:
+
+# 1 nodes, 96 cpus, 1498G RAM, 2 x AMD EPYC 9455 (Zen 5) @ 3.15 GHz
+h200:
+  description: h200 - 4x H200 141GB
+  profiles:
+    1-gpu:
     - --nodes=1
     - --ntasks=1
     - --gpus=h200:1
     - --time=1-00:00:00
-    cpu: 24
-    ram: 374
-    gpu: 1
-  - name: 4-gpu
-    slurm:
+    4-gpu:
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=96
     - --mem=0
     - --gpus-per-node=h200:4
     - --time=1-00:00:00
-    cpu: 96
-    ram: 1498
-    gpu: 4
-- name: b200
-  # All B200 nodes are reserved (b200: scinet account only). Our access is the
-  # b200-friendly-users reservation, which ends 2026-12-03T16:50: update the chunks after that.
-  # qos=bump is only allowed on the rrg-bengioy-ad account (def-* accounts: normal only).
-  count: 52
-  cpu: 96
-  ram: 2000
-  cpu_model: 2 x Intel Xeon 8558P @ 2.7 GHz
-  gpu:
-  - name: B200
-    ram: 180
-    count: 8
-  chunks:
-  - name: 1-gpu
-    slurm:
+
+# All B200 nodes are reserved (b200: scinet account only). Our access is the
+# b200-friendly-users reservation, which ends 2026-12-03T16:50: update the chunks after that.
+# qos=bump is only allowed on the rrg-bengioy-ad account (def-* accounts: normal only).
+# 52 nodes, 96 cpus, 2000G RAM, 2 x Intel Xeon 8558P @ 2.7 GHz
+b200:
+  description: b200 - 8x B200 180GB
+  profiles:
+    1-gpu:
     - --reservation=b200-friendly-users
     - --account=rrg-bengioy-ad
     - --qos=bump
@@ -135,11 +91,7 @@ nodes:
     - --ntasks=1
     - --gpus-per-node=1
     - --time=1-00:00:00
-    cpu: 12
-    ram: 250
-    gpu: 1
-  - name: 4-gpu
-    slurm:
+    4-gpu:
     - --reservation=b200-friendly-users
     - --account=rrg-bengioy-ad
     - --qos=bump
@@ -147,11 +99,7 @@ nodes:
     - --ntasks=1
     - --gpus-per-node=b200:4
     - --time=1-00:00:00
-    cpu: 48
-    ram: 1000
-    gpu: 4
-  - name: 8-gpu
-    slurm:
+    8-gpu:
     - --reservation=b200-friendly-users
     - --account=rrg-bengioy-ad
     - --qos=bump
@@ -161,13 +109,9 @@ nodes:
     - --mem=0
     - --gpus-per-node=b200:8
     - --time=1-00:00:00
-    cpu: 96
-    ram: 2000
-    gpu: 8
-  - name: 2x8-gpu
     # 2 whole nodes, for the multi node benchmarks (num_machines: 2). One task per node: the benchmark
     # runs on the first one and starts the workers of the other with srun.
-    slurm:
+    2x8-gpu:
     - --reservation=b200-friendly-users
     - --account=rrg-bengioy-ad
     - --qos=bump
@@ -177,23 +121,20 @@ nodes:
     - --mem=0
     - --gpus-per-node=b200:8
     - --time=1-00:00:00
-    cpu: 192
-    ram: 4000
-    gpu: 16
-- name: datamover
-  # Data mover / copy nodes (tri-dm1..4), shared by the CPU and GPU sub-clusters. Not managed by
-  # Slurm: internet access and the same filesystems, use them for install / prepare steps
-  # (downloads, pip install, dataset prep). Jobs that depend on such a step are submitted with
-  # --hold and released when it succeeds.
-  # They are on the CPU cluster's Slurm (trillium), not the GPU one (grillium), and the login node
-  # cannot ssh to them (MFA): bujang starts the step on them itself, see ssh_runner.sh.
-  count: 4
-  internet: true
-  chunks:
-  - name: datamover
-    executor: ssh
+
+# Data mover / copy nodes (tri-dm1..4), shared by the CPU and GPU sub-clusters. Not managed by
+# Slurm: internet access and the same filesystems, use them for install / prepare steps
+# (downloads, pip install, dataset prep). Jobs that depend on such a step are submitted with
+# --hold and released when it succeeds.
+# They are on the CPU cluster's Slurm (trillium), not the GPU one (grillium), and the login node
+# cannot ssh to them (MFA): bujang starts the step on them itself, see ssh_runner.sh.
+# 4 nodes, internet access
+datamover:
+  description: datamover
+  profiles:
     # ssh aliases of the machine running bujang (~/.ssh/config, with ControlMaster so the MFA
     # is done once). Add tri-dm2..4 here once they have an entry.
-    hosts:
-    - tri-dm1
-max_time: 1-00:00:00
+    datamover:
+      executor: ssh
+      hosts:
+      - tri-dm1

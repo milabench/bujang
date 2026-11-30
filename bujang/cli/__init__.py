@@ -11,6 +11,7 @@ from argklass.command import ParentCommand
 
 def discover_commands() -> dict:
     from .cleanup import COMMANDS as cleanup
+    from .cluster import COMMANDS as cluster
     from .dev import COMMANDS as dev
     from .init import COMMANDS as init
     from .organize import COMMANDS as organize
@@ -21,7 +22,7 @@ def discover_commands() -> dict:
     from .ssh import COMMANDS as ssh
 
     commands = {}
-    for group in (init, serve, service, dev, ssh, secret, cleanup, organize, slurm):
+    for group in (init, cluster, serve, service, dev, ssh, secret, cleanup, organize, slurm):
         for cls in group if isinstance(group, list) else [group]:
             commands[cls.name] = cls()
     return commands

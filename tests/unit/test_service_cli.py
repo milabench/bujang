@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from bujang.cli import main, service
+from bujang.cli import main
+from bujang.cli.service import common as service
 
 
 @pytest.fixture

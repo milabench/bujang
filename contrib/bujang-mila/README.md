@@ -1,8 +1,8 @@
 # bujang-mila
 
 [bujang](../../README.md) plugin with the Mila cluster configuration: the clusters
-(`bujang_mila/config/clusters.yaml`), their node types and slurm profiles
-(`bujang_mila/config/nodes/*.yaml`, `profiles.yaml`).
+(`bujang_mila/config/clusters.yaml`), their slurm profiles by node type
+(`bujang_mila/config/profiles/<cluster>.yaml`) and example scripts (`bujang_mila/config/scripts/<cluster>/`).
 
 ```bash
 uv add "bujang[mila]"          # or: pip install "bujang[mila]", or bujang-mila on its own

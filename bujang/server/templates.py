@@ -1,12 +1,14 @@
 """Where the slurm scripts and the pipeline definitions are found.
 
-Only in the cluster folders of the script roots (the ``scripts/`` of the config sources, highest
-priority first), the first match wins:
+In these folders, in this order, the first match wins:
 
-    <root>/<cluster>/*.sh                 one folder per registered cluster
-    <root>/<cluster>/pipeline/*.json
-    <root>/common/*.sh                    shared by every cluster, searched after the cluster
-    <root>/common/pipeline/*.json         folders of the same root (``common`` is not a cluster name)
+    <save root>/<cluster>/                the scripts / pipelines saved from the UI
+    <folder>/                             the `scripts` folders of the cluster (bujang.server.sources)
+    <root>/<cluster>/, <root>/common/     former layout: the scripts roots of the config sources
+    <folder>/                             the `global_scripts` folders, shared by every cluster
+
+Each folder holds scripts (*.sh) and pipelines (pipeline/*.json). ``common`` is not a cluster name:
+it is where the shared folders are listed.
 
 Names are the bare file names (``run.sh``), so the pipelines keep referring to their scripts
 the same way wherever they are. ``<cluster>/<name>`` picks the script of one cluster folder.
@@ -43,8 +45,11 @@ class Templates:
         save_root: str,
         cluster_names: Callable[[], list[str]],
         default_cluster: Callable[[], str],
+        cluster_dirs: Callable[[], list[tuple[str, str]]] | None = None,
     ):
         self._roots = roots
+        # (cluster or "common", folder) given by the config, highest priority first
+        self._explicit = cluster_dirs or (lambda: [])
         self.save_root = save_root
         self._cluster_names = cluster_names
         self._default_cluster = default_cluster
@@ -60,14 +65,20 @@ class Templates:
         return roots
 
     def _cluster_dirs(self, cluster=None):
-        """<root>/<cluster> folders that exist"""
+        """(cluster, folder) of the folders that exist, in search order"""
         names = [cluster] if cluster else [*self.cluster_names(), COMMON]
-        dirs = []
-        for root in self.roots():
-            for name in names:
-                path = os.path.join(root, name)
-                if os.path.isdir(path):
-                    dirs.append((name, path))
+        explicit = [(name, path) for name, path in self._explicit() if name in names]
+        candidates = [(name, os.path.join(self.save_root, name)) for name in names]
+        candidates += [(name, path) for name, path in explicit if name != COMMON]
+        for root in self.roots()[1:]:
+            candidates += [(name, os.path.join(root, name)) for name in names]
+        candidates += [(name, path) for name, path in explicit if name == COMMON]
+
+        dirs, seen = [], set()
+        for name, path in candidates:
+            if path not in seen and os.path.isdir(path):
+                seen.add(path)
+                dirs.append((name, path))
         return dirs
 
     def _split(self, name):
@@ -106,21 +117,24 @@ class Templates:
                 names.append(f)
         return names
 
+    def _find(self, name, sub="", ext="") -> tuple[str | None, str | None]:
+        """(cluster, path) of the first match, (None, None) if not found"""
+        cluster, file = self._split(name)
+        for owner, folder in self._cluster_dirs(cluster):
+            path = _inside(os.path.join(folder, sub) if sub else folder, file + ext)
+            if path is not None and os.path.isfile(path):
+                return owner, path
+        return None, None
+
     def find_template(self, name) -> str | None:
         """Path of a script, None if not found"""
-        cluster, file = self._split(name)
-        folders = [path for _, path in self._cluster_dirs(cluster)]
-        for folder in folders:
-            path = _inside(folder, file)
-            if path is not None and os.path.isfile(path):
-                return path
-        return None
+        return self._find(name)[1]
 
     def template_save_path(self, name) -> str:
         """Where a saved script goes: <save root>/<cluster or the cluster it was found in or the default>/"""
         cluster, file = self._split(name)
-        if cluster is None and (found := self.find_template(name)) is not None:
-            cluster = os.path.basename(os.path.dirname(found))
+        if cluster is None:
+            cluster = self._find(name)[0]
         folder = os.path.join(self.save_root, cluster or self._default_cluster())
         path = _inside(folder, file)
         if path is None:
@@ -160,18 +174,12 @@ class Templates:
 
     def find_pipeline(self, name) -> str | None:
         """Path of <name>.json, None if not found"""
-        cluster, file = self._split(name)
-        folders = [os.path.join(path, "pipeline") for _, path in self._cluster_dirs(cluster)]
-        for folder in folders:
-            path = _inside(folder, file + ".json")
-            if path is not None and os.path.isfile(path):
-                return path
-        return None
+        return self._find(name, "pipeline", ".json")[1]
 
     def pipeline_save_path(self, name) -> str:
         cluster, file = self._split(name)
-        if cluster is None and (found := self.find_pipeline(name)) is not None:
-            cluster = os.path.basename(os.path.dirname(os.path.dirname(found)))
+        if cluster is None:
+            cluster = self._find(name, "pipeline", ".json")[0]
         folder = os.path.join(self.save_root, cluster or self._default_cluster(), "pipeline")
         path = _inside(folder, file + ".json")
         if path is None:

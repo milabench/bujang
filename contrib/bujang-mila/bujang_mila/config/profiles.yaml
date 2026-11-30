@@ -1,3 +1,0 @@
-# Extra sbatch profiles of the Mila clusters ({name: [args]} or {name: {cluster, args}}).
-# The node types of nodes/*.yaml already provide one profile per chunk.
-{}

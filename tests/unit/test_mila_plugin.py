@@ -55,11 +55,13 @@ def test_ssh_config_has_every_alias():
     clusters = yaml.safe_load((config / "clusters.yaml").read_text())
     wanted = {spec.get("ssh", name) for name, spec in clusters.items()}
 
-    for nodes_file in (config / "nodes").glob("*.yaml"):
-        for node in (yaml.safe_load(nodes_file.read_text()) or {}).get("nodes", []):
-            for chunk in node.get("chunks", []):
-                if chunk.get("executor") == "ssh":
-                    wanted.update(chunk.get("hosts", []))
+    from bujang.server.slurm import cluster_profiles, clusters_from_dict
+
+    for name, ctx in clusters_from_dict(clusters, str(config)).items():
+        for profile in cluster_profiles(name, ctx):
+            if profile["executor"] == "ssh":
+                wanted.update(profile["hosts"])
+    assert len(wanted) > len(clusters)
 
     assert wanted - hosts == set()
 

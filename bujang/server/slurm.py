@@ -48,6 +48,8 @@ class ClusterContext:
     proxy: bool = False
     # Public hostname of the login node, informational
     login: str = None
+    # {name: profile | group}, see cluster_profiles
+    profiles: dict = None
 
     @property
     def is_local(self) -> bool:
@@ -65,11 +67,15 @@ def clusters_from_dict(
     for name, spec in (definitions or {}).items():
         spec = dict(spec)
 
-        nodes = spec.pop("nodes", None) or {}
-        if isinstance(nodes, str):
-            path = nodes if os.path.isabs(nodes) or base_dir is None else os.path.join(base_dir, nodes)
-            with open(path) as fp:
-                nodes = yaml.safe_load(fp) or {}
+        loaded = {}
+        for key in ("nodes", "profiles"):
+            value = spec.pop(key, None) or {}
+            if isinstance(value, str):
+                path = value if os.path.isabs(value) or base_dir is None else os.path.join(base_dir, value)
+                with open(os.path.expanduser(path)) as fp:
+                    value = yaml.safe_load(fp) or {}
+            loaded[key] = value
+        nodes = loaded["nodes"]
 
         local = spec.get("ssh", name) == LOCAL
         clusters[name] = ClusterContext(
@@ -78,6 +84,7 @@ def clusters_from_dict(
             remote_folder=spec.get("remote_folder") or workdir or "~/scratch/bujang",
             local_folder=spec.get("local_folder", "."),
             config=nodes,
+            profiles=loaded["profiles"],
             login=spec.get("login"),
             # a local job runs its epilogue here, it has the internet of this machine
             login_host=LOCAL if local else spec.get("login_host"),
@@ -215,39 +222,65 @@ def parse_sbatch_args(sbatch_args):
     return parsed
 
 
-def cluster_chunk_profiles(clusters: dict[str, ClusterContext]):
-    """Profiles built from the node types of the clusters (the `nodes` of each cluster).
+def _sbatch_args(args) -> list[str]:
+    """ "--key value" -> "--key=value" so the arguments parse like the others"""
+    return ["=".join(a.split(None, 1)) if a.startswith("--") and " " in a else a for a in args or []]
 
-    Each chunk is a preconfigured slurm request for one node type of a cluster.
+
+def _profile(cluster, name, value, group=None, description=None) -> dict:
+    options = value if isinstance(value, dict) else {}
+    args = _sbatch_args(options.get("args", options.get("slurm")) if options else value)
+    return {
+        "name": name,
+        "cluster": cluster,
+        # the group of the profile ("<cluster>/<group>/<name>"); `node` for the former node types
+        "node": group,
+        "description": options.get("description") or description,
+        "sbatch_args": args,
+        "parsed_args": parse_sbatch_args(args),
+        # "slurm" (sbatch) or "ssh" (run over ssh on one of `hosts`, outside of slurm)
+        "executor": options.get("executor", "slurm"),
+        "hosts": list(options.get("hosts", [])),
+    }
+
+
+def _is_group(value) -> bool:
+    return isinstance(value, dict) and "profiles" in value
+
+
+def cluster_profiles(cluster_name: str, ctx: ClusterContext) -> list[dict]:
+    """The profiles of a cluster: its `profiles`, then the chunks of its former `nodes`.
+
+    profiles:
+      short-gpu: [--gpus=1, --time=1:00:00]          # a profile: sbatch arguments
+      login: {executor: ssh, hosts: [login-1]}        # with options: args, executor, hosts, description
+      h100:                                           # a group: <cluster>/h100/<name>
+        description: 4x H100 80GB
+        profiles: {1-gpu: [...], full-node: [...]}
     """
     profiles = []
-    for cluster_name, ctx in clusters.items():
-        for node in (ctx.config or {}).get("nodes", []):
-            gpus = ", ".join(
-                f"{g.get('count', 1)}x {g['name']} {g['ram']}GB" if "ram" in g else f"{g.get('count', 1)}x {g['name']}"
-                for g in node.get("gpu", [])
-            )
-            description = " - ".join(x for x in (node["name"], gpus, node.get("notes")) if x)
+    for name, value in (ctx.profiles or {}).items():
+        if _is_group(value):
+            for sub, item in (value.get("profiles") or {}).items():
+                profiles.append(_profile(cluster_name, sub, item, group=name, description=value.get("description")))
+        else:
+            profiles.append(_profile(cluster_name, name, value))
 
-            for chunk in node.get("chunks", []):
-                # "--key value" -> "--key=value" so the arguments parse like the others
-                args = [
-                    "=".join(a.split(None, 1)) if a.startswith("--") and " " in a else a for a in chunk.get("slurm", [])
-                ]
-                profiles.append(
-                    {
-                        "name": chunk["name"],
-                        "cluster": cluster_name,
-                        "node": node["name"],
-                        "description": description,
-                        "sbatch_args": args,
-                        "parsed_args": parse_sbatch_args(args),
-                        # "slurm" (sbatch) or "ssh" (run over ssh on one of `hosts`, outside of slurm)
-                        "executor": chunk.get("executor", "slurm"),
-                        "hosts": chunk.get("hosts", []),
-                    }
-                )
+    # the former layout: node types, each chunk a profile
+    for node in (ctx.config or {}).get("nodes", []):
+        gpus = ", ".join(
+            f"{g.get('count', 1)}x {g['name']} {g['ram']}GB" if "ram" in g else f"{g.get('count', 1)}x {g['name']}"
+            for g in node.get("gpu", [])
+        )
+        description = " - ".join(x for x in (node["name"], gpus, node.get("notes")) if x)
+        for chunk in node.get("chunks", []):
+            profiles.append(_profile(cluster_name, chunk["name"], chunk, group=node["name"], description=description))
     return profiles
+
+
+def cluster_chunk_profiles(clusters: dict[str, ClusterContext]):
+    """The profiles of every cluster (see cluster_profiles)"""
+    return [profile for name, ctx in clusters.items() for profile in cluster_profiles(name, ctx)]
 
 
 # ssh steps of a pipeline (data mover, not slurm jobs): their runner state as a slurm state,

@@ -1,23 +1,28 @@
 """Cluster configuration: discovery and merge of the YAML files of plugins, users and the host.
 
-A config directory (a plugin, a user dir) has the layout::
-
-    clusters.yaml           {name: {ssh, remote_folder, local_folder, login, login_host, proxy, nodes}}
-    profiles.yaml           {name: [sbatch args] | {cluster: name, args: [sbatch args]}}
-    scripts/<cluster>/*.sh  script templates, scripts/<cluster>/pipeline/*.json pipelines
-    *.yaml                  any other file is read as a user file
-
 A user file is one YAML document::
 
-    clusters: {...}         same as clusters.yaml
-    profiles: {...}         same as profiles.yaml
-    scripts: dir | [dirs]   script folders (relative to the file)
+    clusters:
+      <name>:
+        ssh, remote_folder, local_folder, login, login_host, proxy
+        profiles: {...} | file  the profiles of the cluster (file: relative to this one), see
+                                bujang.server.slurm.cluster_profiles
+        scripts: dir | [dirs]   its scripts (*.sh) and pipelines (pipeline/*.json)
+    global_scripts: dir | [dirs]  scripts and pipelines of every cluster
     <field>: value          any other BujangConfig field (local_cache, default_cluster, ...)
 
-`nodes` of a cluster is a dict, or a YAML file relative to the file that names it.
+A config directory (a plugin, a --config folder) has the layout::
 
-Merge order (later wins, merged per cluster / profile key):
-built-in defaults < plugins (sorted by name) < user files < explicit config.
+    clusters.yaml           {name: cluster}, as under `clusters:`
+    *.yaml                  any other file is read as a user file
+
+Still read, the former layout: a `nodes` file or dict in a cluster (node types and their chunks),
+top-level `profiles` ({name: [args] | {cluster, args}}: the default cluster without `cluster`),
+`scripts` / a scripts/ folder of a config directory (<dir>/<cluster>/, <dir>/common/), profiles.yaml.
+
+Merge order (later wins): built-in defaults < plugins (sorted by name) < user files < explicit
+config. Clusters merge per key, their `profiles` per profile (or group) name, their `scripts` add up
+(the later source searched first).
 """
 
 from __future__ import annotations
@@ -38,7 +43,7 @@ ENTRY_POINT_GROUP = "bujang.plugins"
 _LAYOUT = ("clusters.yaml", "clusters.yml", "profiles.yaml", "profiles.yml")
 
 # keys of a user file that are not BujangConfig fields
-_CONFIG_KEYS = ("clusters", "profiles", "scripts")
+_CONFIG_KEYS = ("clusters", "profiles", "scripts", "global_scripts")
 
 
 @dataclass
@@ -66,7 +71,10 @@ class ConfigSource:
     # profiles file read on every use (it can be edited while running) and inline profiles
     profiles_file: str | None = None
     profiles: dict = field(default_factory=dict)
+    # former layout: roots with <cluster>/ and common/ folders
     scripts: list[str] = field(default_factory=list)
+    # folders of the scripts / pipelines of every cluster
+    global_scripts: list[str] = field(default_factory=list)
     settings: dict = field(default_factory=dict)
 
     def describe(self) -> dict:
@@ -147,18 +155,31 @@ def _read_yaml(path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _file_path(value: str, base_dir: str | None) -> str:
+    value = os.path.expanduser(value)
+    return value if os.path.isabs(value) or base_dir is None else os.path.join(base_dir, value)
+
+
 def resolve_clusters(definitions: dict, base_dir: str | None) -> dict:
-    """Copy of the cluster specs with `nodes` files loaded (relative to base_dir)"""
+    """Copy of the cluster specs with their `profiles` / `nodes` files loaded and their `scripts`
+    folders made absolute (relative to base_dir)"""
     clusters = {}
     for name, spec in (definitions or {}).items():
         spec = dict(spec or {})
-        nodes = spec.get("nodes")
-        if isinstance(nodes, str):
-            path = nodes if os.path.isabs(nodes) or base_dir is None else os.path.join(base_dir, nodes)
-            with open(os.path.expanduser(path)) as fp:
-                spec["nodes"] = yaml.safe_load(fp) or {}
+        for key in ("nodes", "profiles"):
+            if isinstance(value := spec.get(key), str):
+                with open(_file_path(value, base_dir)) as fp:
+                    spec[key] = yaml.safe_load(fp) or {}
+        if "scripts" in spec:
+            spec["scripts"] = [_file_path(str(v), base_dir) for v in _as_list(spec["scripts"])]
         clusters[name] = spec
     return clusters
+
+
+def _as_list(value) -> list:
+    if not value:
+        return []
+    return list(value) if isinstance(value, list | tuple) else [value]
 
 
 def _relative(base_dir, value) -> list[str]:
@@ -181,6 +202,7 @@ def load_file(path, kind="user", name=None) -> ConfigSource:
         clusters=resolve_clusters(data.get("clusters") or {}, base),
         profiles=dict(data.get("profiles") or {}),
         scripts=_relative(base, data.get("scripts")),
+        global_scripts=_relative(base, data.get("global_scripts")),
         settings={k: v for k, v in data.items() if k not in _CONFIG_KEYS},
     )
 
@@ -257,7 +279,14 @@ class MergedConfig:
         merged = cls(sources=sources, plugins=plugins)
         for source in sources:
             for name, spec in source.clusters.items():
-                merged.clusters[name] = {**merged.clusters.get(name, {}), **spec}
+                before = merged.clusters.get(name, {})
+                spec = {**before, **spec}
+                # profiles per name, scripts add up (the later source first)
+                if isinstance(before.get("profiles"), dict) and isinstance(spec.get("profiles"), dict):
+                    spec["profiles"] = {**before["profiles"], **spec["profiles"]}
+                if before.get("scripts") and "scripts" in source.clusters[name]:
+                    spec["scripts"] = [*spec["scripts"], *[s for s in before["scripts"] if s not in spec["scripts"]]]
+                merged.clusters[name] = spec
                 merged.cluster_sources.setdefault(name, []).append(source.describe())
         return merged
 
@@ -279,6 +308,21 @@ class MergedConfig:
                     roots.append(root)
         return roots
 
+    def global_script_dirs(self) -> list[str]:
+        """`global_scripts` folders, highest priority first"""
+        dirs = []
+        for source in reversed(self.sources):
+            for folder in reversed(source.global_scripts):
+                if folder not in dirs:
+                    dirs.append(folder)
+        return dirs
+
+    def cluster_script_dirs(self) -> list[tuple[str, str]]:
+        """(cluster, folder) of the clusters' `scripts`, highest priority first, then the `global_scripts`
+        folders as ("common", folder)"""
+        dirs = [(name, folder) for name, spec in self.clusters.items() for folder in spec.get("scripts") or []]
+        return dirs + [("common", folder) for folder in self.global_script_dirs()]
+
     def describe(self) -> dict:
         _, profile_origin = self.profiles()
         return {
@@ -292,6 +336,7 @@ class MergedConfig:
             },
             "profiles": {name: {"source": source} for name, source in profile_origin.items()},
             "scripts": self.script_roots(),
+            "cluster_scripts": [{"cluster": c, "path": p} for c, p in self.cluster_script_dirs()],
         }
 
 

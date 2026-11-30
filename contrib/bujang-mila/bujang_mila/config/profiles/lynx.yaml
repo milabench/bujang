@@ -5,59 +5,42 @@
 # Compute nodes have NO internet: install / prepare on the login node (`login` node below, ssh
 # step of a pipeline), see scripts/lynx/ for examples.
 #
-# Each node type lists `chunks`: preconfigured slurm requests sized as a proportional
-# share of the node (cpu / ram scale with the number of GPUs or cores requested).
 # GPU chunks follow the mila profiles: <nodes>x<gpus>x<GPU>, sbatch arguments in the same form,
 # --exclusive (a partial node job still gets the node to itself, nothing else runs next to it).
-account: beta
-nodes:
-- name: cpu
-  count: 4
-  cpu: 128
-  ram: 488
-  cpu_model: Intel Granite Rapids (2 x 64 cores)
-  disk: 7TB local
-  chunks:
-  - name: 8-cores
-    slurm:
+#
+# Profiles of the cluster, by group (a node type): <cluster>/<group>/<profile>. A profile is a
+# list of sbatch arguments, or {args, executor: ssh, hosts} for a step run over ssh outside of slurm.
+# account: beta
+# max_time: 2-00:00:00
+
+# 4 nodes, 128 cpus, 488G RAM, Intel Granite Rapids (2 x 64 cores), 7TB local
+cpu:
+  description: cpu
+  profiles:
+    8-cores:
     - --partition=cpubase_bycore_b3
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=8
     - --mem=30G
-    cpu: 8
-    ram: 30
-  - name: half-node
-    slurm:
+    half-node:
     - --partition=cpubase_bycore_b3
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=64
     - --mem=244G
-    cpu: 64
-    ram: 244
-  - name: full-node
-    slurm:
+    full-node:
     - --partition=cpubase_bynode_b3
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=128
     - --mem=0
-    cpu: 128
-    ram: 488
-- name: b200
-  count: 21
-  cpu: 112
-  ram: 1953
-  cpu_model: 2 x 56 cores
-  disk: 14TB local
-  gpu:
-  - name: B200
-    ram: 179
-    count: 8
-  chunks:
-  - name: 1x1xB200
-    slurm:
+
+# 21 nodes, 112 cpus, 1953G RAM, 2 x 56 cores, 14TB local
+b200:
+  description: b200 - 8x B200 179GB - NVLink. Partition gpubase_bynode_b0 (12 nodes, 2 days); gpubase_interac_b200 and gpubase_bynode_b1 (lg00601-602) are not available to the beta account
+  profiles:
+    1x1xB200:
     - --job-name=1x1xB200_run
     - --partition=gpubase_bynode_b0
     - --nodes=1
@@ -69,11 +52,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 14
-    ram: 240
-    gpu: 1
-  - name: 1x2xB200
-    slurm:
+    1x2xB200:
     - --job-name=1x2xB200_run
     - --partition=gpubase_bynode_b0
     - --nodes=1
@@ -85,11 +64,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 28
-    ram: 480
-    gpu: 2
-  - name: 1x4xB200
-    slurm:
+    1x4xB200:
     - --job-name=1x4xB200_run
     - --partition=gpubase_bynode_b0
     - --nodes=1
@@ -101,11 +76,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 56
-    ram: 960
-    gpu: 4
-  - name: 1x8xB200
-    slurm:
+    1x8xB200:
     - --job-name=1x8xB200_run
     - --partition=gpubase_bynode_b0
     - --nodes=1
@@ -117,11 +88,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 112
-    ram: 1953
-    gpu: 8
-  - name: 2x8xB200
-    slurm:
+    2x8xB200:
     - --job-name=2x8xB200_run
     - --partition=gpubase_bynode_b0
     - --nodes=2
@@ -133,11 +100,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 112
-    ram: 1953
-    gpu: 8
-  - name: 4x8xB200
-    slurm:
+    4x8xB200:
     - --job-name=4x8xB200_run
     - --partition=gpubase_bynode_b0
     - --nodes=4
@@ -149,12 +112,8 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 112
-    ram: 1953
-    gpu: 8
-  # long runs (sizing: 27 passes of one benchmark); the partition allows 2 days (48h)
-  - name: 1x8xB200-24h
-    slurm:
+    # long runs (sizing: 27 passes of one benchmark); the partition allows 2 days (48h)
+    1x8xB200-24h:
     - --job-name=1x8xB200-24h_run
     - --partition=gpubase_bynode_b0
     - --nodes=1
@@ -166,11 +125,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 112
-    ram: 1953
-    gpu: 8
-  - name: 1x8xB200-48h
-    slurm:
+    1x8xB200-48h:
     - --job-name=1x8xB200-48h_run
     - --partition=gpubase_bynode_b0
     - --nodes=1
@@ -182,11 +137,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 112
-    ram: 1953
-    gpu: 8
-  - name: 2x8xB200-24h
-    slurm:
+    2x8xB200-24h:
     - --job-name=2x8xB200-24h_run
     - --partition=gpubase_bynode_b0
     - --nodes=2
@@ -198,11 +149,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 112
-    ram: 1953
-    gpu: 8
-  - name: 2x8xB200-48h
-    slurm:
+    2x8xB200-48h:
     - --job-name=2x8xB200-48h_run
     - --partition=gpubase_bynode_b0
     - --nodes=2
@@ -214,24 +161,12 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 112
-    ram: 1953
-    gpu: 8
-  notes: NVLink. Partition gpubase_bynode_b0 (12 nodes, 2 days); gpubase_interac_b200 and gpubase_bynode_b1
-    (lg00601-602) are not available to the beta account
-- name: rtx
-  count: 12
-  cpu: 256
-  ram: 1464
-  cpu_model: 4 x 64 cores
-  disk: 3.5TB local
-  gpu:
-  - name: RTX PRO 6000 (Blackwell)
-    ram: 96
-    count: 8
-  chunks:
-  - name: 1x1xRTXPRO6000
-    slurm:
+
+# 12 nodes, 256 cpus, 1464G RAM, 4 x 64 cores, 3.5TB local
+rtx:
+  description: rtx - 8x RTX PRO 6000 (Blackwell) 96GB - No NVLink. Partition gpubase_main_rtx (8 nodes, 5 days); gpubase_interac_rtx has 4 more (6h)
+  profiles:
+    1x1xRTXPRO6000:
     - --job-name=1x1xRTXPRO6000_run
     - --partition=gpubase_main_rtx
     - --nodes=1
@@ -243,11 +178,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 32
-    ram: 180
-    gpu: 1
-  - name: 1x2xRTXPRO6000
-    slurm:
+    1x2xRTXPRO6000:
     - --job-name=1x2xRTXPRO6000_run
     - --partition=gpubase_main_rtx
     - --nodes=1
@@ -259,11 +190,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 64
-    ram: 360
-    gpu: 2
-  - name: 1x4xRTXPRO6000
-    slurm:
+    1x4xRTXPRO6000:
     - --job-name=1x4xRTXPRO6000_run
     - --partition=gpubase_main_rtx
     - --nodes=1
@@ -275,11 +202,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 128
-    ram: 720
-    gpu: 4
-  - name: 1x8xRTXPRO6000
-    slurm:
+    1x8xRTXPRO6000:
     - --job-name=1x8xRTXPRO6000_run
     - --partition=gpubase_main_rtx
     - --nodes=1
@@ -291,11 +214,7 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 256
-    ram: 1464
-    gpu: 8
-  - name: 2x8xRTXPRO6000
-    slurm:
+    2x8xRTXPRO6000:
     - --job-name=2x8xRTXPRO6000_run
     - --partition=gpubase_main_rtx
     - --nodes=2
@@ -307,22 +226,16 @@ nodes:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
-    cpu: 256
-    ram: 1464
-    gpu: 8
-  notes: No NVLink. Partition gpubase_main_rtx (8 nodes, 5 days); gpubase_interac_rtx has 4 more (6h)
-- name: login
-  # The login node (lynx1), not managed by Slurm: internet access and the same filesystem
-  # ($HOME is on lustre). Use it for install / prepare steps (downloads, pip install, dataset prep),
-  # the compute nodes have no internet. 120 cores / 500G shared with everybody: keep MAX_JOBS low.
-  count: 1
-  internet: true
-  cpu: 120
-  ram: 503
-  chunks:
-  - name: login
-    executor: ssh
+
+# The login node (lynx1), not managed by Slurm: internet access and the same filesystem
+# ($HOME is on lustre). Use it for install / prepare steps (downloads, pip install, dataset prep),
+# the compute nodes have no internet. 120 cores / 500G shared with everybody: keep MAX_JOBS low.
+# 1 nodes, 120 cpus, 503G RAM, internet access
+login:
+  description: login
+  profiles:
     # ssh alias of the machine running bujang (~/.ssh/config)
-    hosts:
-    - lynx
-max_time: 2-00:00:00
+    login:
+      executor: ssh
+      hosts:
+      - lynx

@@ -1,41 +1,171 @@
 # Configuration
 
-## Configuration
+bujang reads its configuration from three places. Most setups only touch the first one.
 
-Clusters, profiles and scripts are YAML, merged in this order (later wins, per key):
-plugins (entry point group `bujang.plugins`, e.g. `bujang[mila]`) <
-`~/.config/bujang/*.yaml` < `BUJANG_CONFIG` / `--config` / `config_paths` < explicit fields.
+```
+~/.config/bujang/                 YOUR FILES: every *.yaml here is read, in name order
+  config.yaml                     settings (job folder, workdir, ...): written by `bujang init` and the Settings page
+  cluster-<name>.yaml             a cluster: written by `bujang cluster add` (any file name works)
 
-```yaml
-# ~/.config/bujang/clusters.yaml
-clusters:
-  mycluster:
-    ssh: mycluster              # ~/.ssh/config alias
-    remote_folder: ~/scratch/bujang
-    proxy: true                 # compute nodes get internet through the login node
-    nodes: nodes/mycluster.yaml # node types and their slurm "chunks" (one profile each)
-profiles:
-  short-gpu: {cluster: mycluster, args: ["--gpus=1", "--time=1:00:00"]}
-scripts: scripts                # scripts/<cluster>/*.sh, scripts/<cluster>/pipeline/*.json
-default_cluster: mycluster      # any BujangConfig field can be set here
+<plugin>/config/                  A PLUGIN (pip install bujang[mila]), read-only
+  clusters.yaml                   {name: cluster}
+  profiles/<cluster>.yaml         the profiles of a cluster, named by its `profiles:` key
+  scripts/<cluster>/              its scripts (*.sh) and pipelines (pipeline/*.json), named by its `scripts:` key
+  ssh_config                      ~/.ssh/config entries, installed by `bujang ssh install`
+
+<job folder>/                     DATA: `local_cache`, chosen by `bujang init` (~/.local/share/bujang by default)
+  profiles.yaml                   profiles saved from the UI
+  scripts/<cluster>/              scripts and pipelines saved from the UI (searched first)
+  secrets.toml  or  .secrets      secrets for {{ secrets.NAME }}
+  jobs/  clusters/  experiments/  the jobs, see Job folder
+  state.db  bujang.db  fakeslurm.db
 ```
 
-`GET /api/slurm/config/sources` shows which plugin or file each cluster came from.
-In code, everything is a `BujangConfig` field (`bujang/config.py`); `BujangConfig.from_env()`
-reads `BUJANG_<FIELD>` variables (`BUJANG_LOCAL_CACHE`, `BUJANG_PLUGINS=mila`, ...).
-`BujangConfig.from_env(extra_config_paths=["config/clusters.yaml"])` adds the host's files after
+Everything about a cluster lives under its name: how to reach it, its profiles, its scripts.
+
+```bash
+bujang init                                    # the job folder -> config.yaml
+bujang cluster add mycluster --remote-folder '~/scratch/bujang' --profile short='--gpus=1 --time=1:00:00'
+bujang cluster list                            # every cluster and the file it comes from
+```
+
+`GET /api/slurm/config/sources` (and the Settings page) shows each file that was read and where
+each cluster and profile came from.
+
+## A cluster file
+
+```yaml
+# ~/.config/bujang/cluster-mycluster.yaml
+clusters:
+  mycluster:
+    ssh: mycluster                    # host alias in ~/.ssh/config (default: the cluster name); `local`: this machine
+    remote_folder: ~/scratch/bujang   # job folders on the cluster (default: the `workdir` setting)
+    proxy: true                       # compute nodes reach the internet through an ssh SOCKS proxy to the login node
+    login_host: login-1               # hostname the compute nodes ssh back to (default: $SLURM_SUBMIT_HOST); `local`: none
+    login: mycluster.example.org      # public login hostname, shown only
+    local_folder: .                   # under the job folder (default .)
+    profiles: profiles/mycluster.yaml # its profiles, inline or a file relative to this one
+    scripts: scripts/mycluster        # its scripts and pipelines, a folder or a list, relative to this file
+global_scripts: scripts/common        # scripts and pipelines of every cluster
+default_cluster: mycluster            # any other top-level key is a setting (see Settings)
+```
+
+Every `*.yaml` in `~/.config/bujang/` and every file given to `--config` (or `BUJANG_CONFIG`) is
+read this way, whatever its name. A plugin, or a folder given to `--config`, is a folder with a
+`clusters.yaml` holding `{name: cluster}` without the `clusters:` key; its other `*.yaml` files are
+read like the file above.
+
+## Profiles
+
+A profile is a named set of sbatch arguments, picked at submission. They are listed under the
+cluster, and can be grouped (by node type, partition, ...); a group adds a level to the name.
+
+```yaml
+# profiles/mycluster.yaml
+short-gpu: [--gpus=1, --time=1:00:00]          # mycluster/short-gpu
+
+login:                                         # mycluster/login: a step run over ssh, outside of slurm
+  executor: ssh
+  hosts: [login-1]                             # ssh aliases, one is picked
+
+h100:                                          # a group: mycluster/h100/1-gpu, mycluster/h100/full-node
+  description: 4x H100 80GB                    # shown in the UI
+  profiles:
+    1-gpu: [--gpus-per-node=h100:1, --cpus-per-task=12, --time=3:00:00]
+    full-node:
+      args: [--gpus-per-node=h100:4, --exclusive]
+      description: the whole node
+```
+
+A profile is a list of arguments, or `{args, executor, hosts, description}`; a group is
+`{description, profiles}`. Pipelines and the UI name a profile `<cluster>/<group>/<name>` (or
+`<cluster>/<name>`, or just `<name>`: the first match). Profiles saved from the UI go to
+`<job folder>/profiles.yaml` and win.
+
+## Scripts and pipelines
+
+A scripts folder holds scripts (`*.sh`, `*.sbatch`, `*.bash`) and pipelines (`pipeline/*.json`).
+They are searched in this order, and the first file with a name wins:
+
+1. the scripts saved from the UI: `<job folder>/scripts/<cluster>/`
+2. the cluster's `scripts` folders, your files before the plugins
+3. the shared folders: `global_scripts`, and bujang's built-in examples
+
+A pipeline names its scripts by file name (`run.sh`); `<cluster>/run.sh` picks one cluster's copy.
+Files starting with `_` are helpers the scripts source, not listed.
+
+See [Job scripts](SCRIPTS.md) for the `# {START}` / `# {END}` placeholders and the script
+arguments, and [Examples](EXAMPLES.md) for the scripts and pipelines that come with bujang and the
+Mila plugin.
+
+## Merge order
+
+Later wins:
+
+```
+built-in defaults  <  plugins (by name)  <  ~/.config/bujang/*.yaml (by name)  <  BUJANG_CONFIG / --config  <  explicit fields
+(bujang/defaults)     (bujang.plugins        your files                            extra files or dirs          (BujangConfig(...)
+                       entry points)                                                                             in code)
+```
+
+A cluster defined twice is merged key by key, its `profiles` profile by profile, and its `scripts`
+add up (the later folder first). So a small file can change a plugin cluster without copying it:
+
+```yaml
+# ~/.config/bujang/mila.yaml
+clusters:
+  mila:
+    remote_folder: ~/scratch/me/bujang
+    profiles:
+      quick: [--time=0:10:00]         # added to the plugin's profiles
+    scripts: ~/research/mila-scripts  # searched before the plugin's
+```
+
+Settings (`local_cache`, `default_cluster`, ...) work the other way round: a `BUJANG_<FIELD>`
+environment variable or an explicit field wins over the files.
+
+!!! note "The former layout"
+    Still read, for older files: a cluster's `nodes` (node types and their `chunks`, each chunk a
+    profile in the group of its node type), top-level `profiles` (`{name: args | {cluster, args}}`,
+    on the default cluster without `cluster`), top-level `scripts` / a config folder's `scripts/`
+    (`<dir>/<cluster>/` and `<dir>/common/`), and a config folder's `profiles.yaml`.
+
+## Settings
+
+Any `BujangConfig` field (`bujang/config.py`) can go in a user file, or in a `BUJANG_<FIELD>`
+environment variable. The common ones:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `local_cache` | `~/.local/share/bujang` | the job folder on this machine (`bujang init`) |
+| `workdir` | `~/scratch/bujang` | job folders on the clusters that do not set `remote_folder` |
+| `default_cluster` | the first one | cluster used when a request does not name one |
+| `plugins` | all installed | plugins to load, `BUJANG_PLUGINS=mila`; empty: none |
+| `sync_interval` | `30` | seconds between two syncs of the clusters with running jobs |
+| `book_keeping_interval` | `3600` | seconds between two full syncs and clean-ups of the remote job folders |
+| `experiment_argument` | `EXPERIMENT` | script argument that names the experiment of a job |
+| `organizers` | `clusters`, `experiments` | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
+| `artifact_dirs` | `output`, `runs`, `results` | job sub-folders the UI may serve |
+| `secrets_dir` | the job folder | where `secrets.toml` / `.secrets` live |
+
+Other environment variables: `BUJANG_CONFIG` (extra files or directories, `:` separated, same as
+`--config`) and `BUJANG_USER_CONFIG_DIR` (another folder instead of `~/.config/bujang`, empty: none).
+
+In code, `BujangConfig.from_env()` reads all of the above;
+`BujangConfig.from_env(extra_config_paths=["config/clusters.yaml"])` adds a host's own files after
 the `BUJANG_CONFIG` ones instead of replacing them.
 
-Example scripts and pipelines (hello world, job array, pipelines that prepare on the login node and
-run offline, ...) come with bujang and the Mila plugin: see [docs/EXAMPLES.md](EXAMPLES.md).
+## Secrets
 
-Job scripts can say where bujang puts its bookkeeping with `# {START}` / `# {END}` lines, see
-[Script placeholders](SCRIPTS.md#script-placeholders), and take arguments, see [Script arguments](SCRIPTS.md#script-arguments).
+`{{ secrets.NAME }}` in a script is replaced at submission. The first source that has the name wins:
 
-Secrets in scripts (`{{ secrets.NAME }}`) come from the environment, Bitwarden (`bw`),
-`secrets.toml` / `.secrets` in the local cache, or `BUJANG_SECRET_CMD`. Bitwarden takes
-`BujangConfig(bitwarden_collection=..., bitwarden_session=...)` (or `BUJANG_BW_COLLECTION` /
-`BW_SESSION`); `create_default_store(root, collection=..., session=...)` builds the same chain.
+1. the environment (`NAME`)
+2. Bitwarden (`bw`), when it is unlocked: `BW_SESSION`, scoped by `BUJANG_BW_COLLECTION`
+3. `<job folder>/secrets.toml` (its `[dev]` section, after `[common]`), or else `<job folder>/.secrets` (`NAME=value` lines)
+4. the command in `BUJANG_SECRET_CMD`
+
+`bujang secret add NAME` adds one to `.secrets` (add it to `secrets.toml` by hand if you use that file). In code: `BujangConfig(bitwarden_collection=..., bitwarden_session=...)`,
+or `create_default_store(root, collection=..., session=...)` for the same chain.
 
 ## Local cluster and fake Slurm (`bujang slurm`)
 
@@ -91,3 +221,38 @@ bujang service serve --fake-slurm              # bujang.service: `bujang serve` 
 bujang service slurm --add-to-path             # bujang-fakeslurm.service on :8001, its shims, and PATH in ~/.bashrc
 journalctl --user -u bujang-fakeslurm -f
 ```
+
+### Another machine running the fake Slurm
+
+A workstation or a GPU box without Slurm can be a cluster like the others: it runs the fake Slurm
+as a service, its `sbatch`, `squeue`, ... are the shims, and bujang reaches it over ssh, as it does
+a real login node. The jobs run on that machine.
+
+```bash
+# on the machine (bujang installed there)
+bujang service slurm --add-to-path    # the server on 127.0.0.1:8001, the shims first in PATH
+loginctl enable-linger $USER          # keep it running after logout
+
+# here (box: its alias in ~/.ssh/config)
+bujang cluster add box --fake-slurm   # writes ~/.config/bujang/cluster-box.yaml and tests it
+```
+
+`bujang cluster add box --fake-slurm --setup` runs the first command over ssh for you
+(`--remote-bujang ~/venv/bin/bujang` when `bujang` is not in the PATH of `ssh box cmd`). The test
+checks the ssh connection, that `sbatch` / `squeue` are found, and that the fake Slurm answers.
+
+The cluster file it writes:
+
+```yaml
+clusters:
+  box:
+    ssh: box
+    remote_folder: ~/bujang/jobs
+    login_host: local          # the epilogue runs on the machine itself, no ssh back to a login node
+    profiles:
+      default: [--ntasks=1, --time=1:00:00]
+```
+
+`--add-to-path` puts the PATH line at the **top** of `~/.bashrc`: `ssh box sbatch ...` runs a
+non-interactive shell, and most `~/.bashrc` stop early for those. The server stays on 127.0.0.1:
+the shims run on the same machine, and the ssh connection is the only way in.

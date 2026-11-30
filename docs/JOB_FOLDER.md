@@ -8,7 +8,8 @@
   jobs/<run id>/                        a pipeline run: pipeline.json, pipeline.log, a link per step
   clusters/<cluster>/<job id>        -> ../../jobs/<job id>
   experiments/<experiment>/<job id>  -> ../../jobs/<job id>
-  state.db                              the index of jobs/, small state, agent activity (SQLite)
+  experiments/<experiment>/<job id>/    an archived job: the folder itself (meta/archived.json)
+  state.db                              the index of jobs/, small state, agent activity, background tasks (SQLite)
   scripts/  profiles.yaml  bujang.db
 ```
 
@@ -63,6 +64,25 @@ An installed package registers its organizers with the entry point group `bujang
 A host embedding bujang can pass `Organizer` objects: `BujangConfig(organizers=[ByMonth()])`.
 Folders of the old layout (job folders at the root, `.pipelines/`) move into `jobs/` the first time
 bujang starts.
+
+## Archiving and cleanup (Janitor page)
+
+`jobs/` holds every job, so it grows forever and every full scan (the hourly book keeping, `bujang
+organize`) gets slower. The **Cleanup** card of the Janitor page (`/janitor#cleanup`) shrinks it:
+
+* **Archive an experiment or a group** (`POST /api/slurm/janitor/archive {"organizer": "experiments",
+  "value": "exp1", "dry_run": false}`): the job folders move from `jobs/` to
+  `experiments/exp1/<job id>/`, replacing the link that was there, with `meta/archived.json` saying where they
+  came from. The other organizers link to the new place, the pipeline runs that use them as steps follow,
+  and every page still finds them. A job that is not over, a job still on its cluster (the next rsync would
+  bring it back into `jobs/`) and a pipeline run stay where they are. bujang finds the archived folders again
+  by their `meta/archived.json` when `state.db` is deleted.
+* **Remove the jobs that never ran** (`POST /api/slurm/janitor/remove-stale {"older_than_days": 7,
+  "dry_run": false}`): job folders older than the limit with no log (`log.stdout` / `log.stderr` missing or
+  empty) and nothing in the artifact folders. Important jobs, jobs in a group, jobs not over and jobs still on
+  their cluster stay.
+
+Both default to `dry_run: true`: the answer lists what would move or go, and what stays and why.
 
 ## Reports and artifacts
 

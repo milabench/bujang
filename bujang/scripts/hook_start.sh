@@ -1,7 +1,9 @@
 # --- job folder and bookkeeping (it does not turn on tracing, nothing secret is printed) ---
 export JR_JOB_ID=@JOB_ID@
 export JR_JOB_DIR="$(eval echo @JOB_DIR@)"
-mkdir -p "$JR_JOB_DIR/meta" 2>/dev/null || true
+# input/: the files attached at submission; output/: the results (synced back, served as artifacts)
+export JR_INPUT_DIR="$JR_JOB_DIR/input" JR_OUTPUT_DIR="$JR_JOB_DIR/output"
+mkdir -p "$JR_JOB_DIR/meta" "$JR_OUTPUT_DIR" 2>/dev/null || true
 # scontrol snapshot of the job: meta/job_info.json (the job entry, like the local meta/info.json)
 # with jq, the raw `scontrol show job --json` output in meta/job_info.raw.json without it.
 # Best effort, it never fails the job.

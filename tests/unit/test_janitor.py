@@ -1,0 +1,407 @@
+"""The janitor: background tasks and their history, the per-cluster sync queue, the cleanups
+(archive into an organizer folder, removal of the job folders that never ran) and the attachments."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import threading
+import time
+
+import pytest
+
+from bujang.server import janitor as J
+
+
+def _job(bujang, jr, *, cluster="alpha", experiment=None, logs=False, settled=True, age=0.0, groups=None):
+    folder = os.path.join(bujang.jobs_folder, jr)
+    meta = os.path.join(folder, "meta")
+    os.makedirs(meta, exist_ok=True)
+    with open(os.path.join(meta, "cluster.txt"), "w") as fp:
+        fp.write(cluster)
+    with open(os.path.join(meta, "job_id.txt"), "w") as fp:
+        fp.write("7")
+    if settled:
+        acc = {"job_id": 7, "state": {"current": ["FAILED"]}, "comment": {"job": f"jr_job_id={jr}"}}
+        with open(os.path.join(meta, "acc.json"), "w") as fp:
+            json.dump(acc, fp)
+    if experiment:
+        with open(os.path.join(meta, "experiment.txt"), "w") as fp:
+            fp.write(experiment)
+    if groups:
+        with open(os.path.join(meta, "groups.txt"), "w") as fp:
+            fp.write("\n".join(groups))
+    if logs:
+        with open(os.path.join(folder, "log.stdout"), "w") as fp:
+            fp.write("hello\n")
+    if age:
+        old = time.time() - age
+        os.utime(folder, (old, old))
+    return folder
+
+
+#
+# Tasks and history
+#
+def test_track_records_the_run(bujang):
+    with bujang.janitor.track("demo", kind="task", cluster="alpha", what=1) as task:
+        active = bujang.state.active_tasks()
+        assert [t["name"] for t in active] == ["demo"]
+        task.detail["more"] = 2
+    assert bujang.state.active_tasks() == []
+    (run,) = bujang.state.task_runs(name="demo")
+    assert run["status"] == "ok" and run["cluster"] == "alpha"
+    assert run["detail"] == {"what": 1, "more": 2}
+    assert run["duration"] >= 0
+
+
+def test_track_marks_a_failure(bujang):
+    with pytest.raises(RuntimeError):
+        with bujang.janitor.track("boom"):
+            raise RuntimeError("nope")
+    (run,) = bujang.state.task_runs(name="boom")
+    assert run["status"] == "failed" and "nope" in run["error"]
+
+
+def test_commands_are_tracked_with_their_direction(bujang):
+    with bujang.use_cluster("alpha"):
+        bujang.remote_command(bujang.ssh_host(), "'squeue --json -u $USER'")
+        bujang.local_command("rsync", "-az", "alpha-login:~/scratch/bujang/x", "/tmp/x", name="rsync job")
+        bujang.local_command("rsync", "-az", "/tmp/x/", "alpha-login:~/scratch/bujang/x")
+    runs = {r["name"]: r for r in bujang.state.task_runs()}
+    assert runs["ssh squeue"]["kind"] == "ssh" and runs["ssh squeue"]["cluster"] == "alpha"
+    assert runs["rsync job"]["direction"] == "pull"
+    assert runs["rsync push"]["direction"] == "push"
+    assert runs["rsync job"]["waited"] is not None
+
+
+def test_history_is_pruned(bujang):
+    bujang.janitor.record("old", "task", time.time() - 40 * 86400)
+    bujang.janitor.record("new", "task", time.time())
+    assert bujang.janitor.prune() == 1
+    names = {r["name"] for r in bujang.state.task_runs()}
+    assert "old" not in names and "new" in names
+
+
+def test_stats_and_overview(bujang):
+    for _ in range(3):
+        bujang.janitor.record("rsync full", "rsync", time.time() - 5, cluster="alpha")
+    bujang.janitor.record("rsync full", "rsync", time.time() - 5, status=J.FAILED, cluster="alpha")
+    out = bujang.janitor.overview()
+    (row,) = [r for r in out["stats"]["day"] if r["name"] == "rsync full"]
+    assert row["runs"] == 4 and row["failures"] == 1 and row["p95"] is not None
+    assert out["clusters"]["alpha"]["calls"] == 4
+
+
+#
+# Sync queue
+#
+def test_rsyncs_of_a_cluster_run_one_at_a_time(bujang):
+    order, inside = [], []
+
+    def worker(i):
+        with bujang.janitor.cluster_slot("alpha", f"w{i}", wait=10) as (got, _):
+            assert got
+            inside.append(i)
+            assert len(inside) == 1
+            time.sleep(0.05)
+            order.append(i)
+            inside.remove(i)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(order) == [0, 1, 2, 3]
+    assert bujang.state.queue() == []
+
+
+def test_a_busy_cluster_turns_away_the_impatient(bujang):
+    with bujang.janitor.cluster_slot("alpha", "long", wait=1):
+        with bujang.janitor.cluster_slot("alpha", "short", wait=0.2) as (got, waited):
+            assert not got and waited >= 0.2
+        # another cluster is not held up
+        with bujang.janitor.cluster_slot("beta", "other", wait=0.2) as (got, _):
+            assert got
+
+
+def test_a_dead_holder_frees_the_slot(bujang):
+    bujang.state.queue_join({"id": "dead", "cluster": "alpha", "queued": 0, "expires": time.time() + 999})
+    with bujang.state.write() as conn:
+        conn.exec_driver_sql("UPDATE sync_queue SET pid = 999999999 WHERE id = 'dead'")
+    with bujang.janitor.cluster_slot("alpha", "next", wait=1) as (got, _):
+        assert got
+
+
+def test_background_sync_skips_a_cluster_synced_lately(bujang):
+    _job(bujang, "run_a", settled=False)
+    bujang.index_jobs(deep=True)
+    bujang.janitor.record("rsync full", "rsync", time.time(), cluster="alpha")
+    out = bujang.background_sync()
+    assert out["synced"] == {"alpha": "recent"}
+    out = bujang.sync_jobs(force=True)
+    assert out["synced"] == {"alpha": True}
+
+
+#
+# Archive
+#
+def test_archive_moves_the_job_into_the_experiment(bujang):
+    folder = _job(bujang, "job_x", experiment="exp1", logs=True)
+    _job(bujang, "job_running", experiment="exp1", settled=False)
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    link = os.path.join(bujang.local_cache, "experiments", "exp1", "job_x")
+    assert os.path.islink(link)
+
+    preview = bujang.janitor.archive("experiments", "exp1", dry_run=True)
+    assert [p["jr_job_id"] for p in preview["would_move"]] == ["job_x"]
+    assert {s["jr_job_id"]: s["reason"] for s in preview["skipped"]} == {"job_running": "not over"}
+    assert os.path.isdir(folder)
+
+    out = bujang.janitor.archive("experiments", "exp1", dry_run=False)
+    assert [m["jr_job_id"] for m in out["moved"]] == ["job_x"]
+    assert not os.path.exists(folder)
+    assert os.path.isdir(link) and not os.path.islink(link)
+    assert J.has_archived(link)
+
+    # still found everywhere
+    assert bujang.job_dir("job_x") == link
+    assert bujang.state.job("job_x")["folder"] == link
+    assert bujang.job_cluster("job_x").name == "alpha"
+    cluster_link = os.path.join(bujang.local_cache, "clusters", "alpha", "job_x")
+    assert os.path.realpath(cluster_link) == os.path.realpath(link)
+    assert {"value": "exp1", "jobs": ["job_running", "job_x"]} in bujang.state.groups("experiments")
+
+    # a full scan (state.db deleted) finds it again, and the organizers leave it alone
+    bujang.state.delete(J.ARCHIVE_ROOTS_KEY)
+    assert "job_x" in bujang._job_folders()
+    report = bujang.organize_jobs()
+    assert os.path.isdir(link) and not os.path.islink(link)
+    assert not any("job_x" in p for r in report.values() for p in r["removed"])
+    assert bujang.index_jobs(deep=True) == set()
+
+
+def test_archive_keeps_what_is_still_on_the_cluster(bujang):
+    # the fake `ls` of the remote folder lists job_a and job_b
+    _job(bujang, "job_a", experiment="exp1")
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    out = bujang.janitor.archive("experiments", "exp1", dry_run=False)
+    assert out["moved"] == []
+    assert out["skipped"] == [{"jr_job_id": "job_a", "value": "exp1", "reason": "still on the cluster"}]
+
+
+def test_archive_relinks_the_pipeline_runs(bujang):
+    _job(bujang, "step_1", experiment="exp1", logs=True)
+    run = os.path.join(bujang.jobs_folder, "run_1")
+    os.makedirs(os.path.join(run, "meta"))
+    with open(os.path.join(run, "pipeline.json"), "w") as fp:
+        json.dump({"definition": {"type": "job"}}, fp)
+    os.symlink("step_1", os.path.join(run, "step"))
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    bujang.janitor.archive("experiments", "exp1", dry_run=False)
+    assert os.path.isdir(os.path.join(run, "step"))
+    assert os.path.exists(os.path.join(run, "step", "log.stdout"))
+
+
+def test_archive_unknown_organizer(bujang):
+    with pytest.raises(ValueError):
+        bujang.janitor.archive("nope")
+
+
+#
+# Stale jobs
+#
+def test_remove_stale_jobs(bujang):
+    empty = _job(bujang, "empty_old", age=10 * 86400)
+    _job(bujang, "with_logs", logs=True, age=10 * 86400)
+    _job(bujang, "empty_new")
+    _job(bujang, "empty_grouped", groups=["keep"], age=10 * 86400)
+    _job(bujang, "job_a", age=10 * 86400)  # still on the cluster
+    bujang.index_jobs(deep=True)
+    for jr in ("empty_old", "empty_grouped", "job_a"):
+        old = time.time() - 10 * 86400
+        os.utime(os.path.join(bujang.jobs_folder, jr), (old, old))
+    bujang.index_jobs(deep=True)
+
+    preview = bujang.janitor.remove_stale(7, dry_run=True)
+    assert [r["jr_job_id"] for r in preview["would_remove"]] == ["empty_old"]
+    reasons = {s["jr_job_id"]: s["reason"] for s in preview["skipped"]}
+    assert reasons == {"empty_grouped": "in a group", "job_a": "still on the cluster"}
+
+    out = bujang.janitor.remove_stale(7, dry_run=False)
+    assert [r["jr_job_id"] for r in out["removed"]] == ["empty_old"]
+    assert not os.path.exists(empty)
+    assert bujang.state.job("empty_old") is None
+    with pytest.raises(ValueError):
+        bujang.janitor.remove_stale(0)
+
+
+#
+# Attachments
+#
+def test_submit_with_files(bujang, runner):
+    files = [
+        {"name": "data/train.csv", "content": base64.b64encode(b"a,b\n1,2\n").decode()},
+        {"name": "config.yaml", "content": base64.b64encode(b"lr: 1\n").decode()},
+    ]
+    out = bujang.submit_slurm({"cluster": "alpha", "script": "#!/bin/bash\necho hi\n", "files": files})
+    assert out["success"], out
+    folder = bujang.job_dir(out["jr_job_id"])
+    with open(os.path.join(folder, "input", "data", "train.csv"), "rb") as fp:
+        assert fp.read() == b"a,b\n1,2\n"
+    pushes = [c for c in runner.calls if c[0] == "local" and c[1] == "rsync" and str(c[-1]).endswith("/input/")]
+    assert pushes and pushes[0][-1].startswith("alpha-login:")
+    # pushed before the job is submitted (the prologue submits it)
+    order = [i for i, c in enumerate(runner.calls) if c in pushes or (c[0] == "remote" and "prologue.sh" in c[2])]
+    assert runner.calls[order[0]] in pushes
+    # the job's script knows where they are
+    (script,) = [text for path, text in runner.uploads if path.endswith("script.sbatch")]
+    assert 'JR_INPUT_DIR="$JR_JOB_DIR/input"' in script
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        [{"name": "../x", "content": ""}],
+        [{"name": "/etc/passwd", "content": ""}],
+        [{"name": "a", "content": "not base64!"}],
+        [{"name": "a", "content": ""}, {"name": "a", "content": ""}],
+        "nope",
+    ],
+)
+def test_submit_with_bad_files(bujang, files):
+    out = bujang.submit_slurm({"cluster": "alpha", "script": "#!/bin/bash\n", "files": files})
+    assert "error" in out
+
+
+def test_submit_files_too_big(tmp_path):
+    from conftest import make_bujang
+
+    bujang = make_bujang(tmp_path, attachment_max_mb=0.000001)
+    files = [{"name": "a", "content": base64.b64encode(b"x" * 100).decode()}]
+    out = bujang.submit_slurm({"cluster": "alpha", "script": "#!/bin/bash\n", "files": files})
+    assert "attachment_max_mb" in out["error"]
+
+
+#
+# Routes
+#
+def test_routes(bujang):
+    from bujang.server.routes import ROUTES, RequestInfo
+
+    def call(method, path, body=None, **query):
+        route = next(r for r in ROUTES if r.method == method and r.path == path)
+        request = RequestInfo(method=method, path=path, route_path=path, body=body)
+        return bujang.handle(route, request, {}, query)
+
+    assert call("GET", "/janitor").status == 200
+    assert call("GET", "/janitor/history", limit="5").status == 200
+    assert call("GET", "/janitor/cleanup").status == 200
+    assert call("POST", "/janitor/archive", body={"organizer": "nope"}).status == 400
+    assert call("POST", "/janitor/remove-stale", body={"older_than_days": 30}).json()["would_remove"] == []
+    assert call("POST", "/janitor/prune").status == 200
+
+
+#
+# Bytes moved
+#
+RSYNC_STATS = """>f+++++++++ job_x/log.stdout
+
+Number of files: 2 (reg: 1, dir: 1)
+Number of regular files transferred: 1
+Total file size: 300,000 bytes
+Total transferred file size: 300,000 bytes
+Total bytes sent: 62
+Total bytes received: 300,193
+"""
+
+
+def test_rsync_stats_are_parsed():
+    from bujang.server.service import _rsync_changed, _rsync_stats
+
+    stats = _rsync_stats(RSYNC_STATS)
+    assert stats == {"files": 1, "total_size": 300000, "transferred_size": 300000, "bytes_sent": 62,
+                     "bytes_received": 300193}  # fmt: skip
+    # the stats lines are not taken for changed job folders
+    assert _rsync_changed(RSYNC_STATS) == {"job_x"}
+
+
+def test_bytes_of_an_rsync_roll_up_into_its_sync(bujang, runner):
+    def local(*args, timeout=10):
+        runner.calls.append(("local",) + args)
+        return {"success": True, "stdout": RSYNC_STATS, "stderr": "", "returncode": 0, "timed_out": False}
+
+    runner.local = local
+    with bujang.janitor.track("job sync", kind="periodic"):
+        with bujang.use_cluster("alpha"):
+            bujang.local_command("rsync", "-az", "alpha-login:~/scratch/bujang/", "/tmp/x", name="rsync full")
+    assert "--stats" in runner.calls[-1]
+    runs = {r["name"]: r for r in bujang.state.task_runs()}
+    assert runs["rsync full"]["bytes_in"] == 300193 and runs["rsync full"]["bytes_out"] == 62
+    assert runs["job sync"]["bytes_in"] == 300193
+    assert bujang.janitor.overview()["clusters"]["alpha"]["bytes_in"] == 300193
+
+
+def test_old_task_runs_table_gets_the_byte_columns(tmp_path):
+    import sqlite3
+
+    from bujang.server.state import StateDB
+
+    path = tmp_path / "state.db"
+    db = sqlite3.connect(path)
+    db.execute(
+        "CREATE TABLE task_runs (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, cluster TEXT, "
+        "direction TEXT, started REAL NOT NULL, ended REAL NOT NULL, duration REAL NOT NULL, waited REAL, "
+        "status TEXT NOT NULL, error TEXT, detail TEXT)"
+    )
+    db.commit()
+    db.close()
+    state = StateDB(str(path))
+    with state.read() as conn:
+        columns = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(task_runs)")}
+    assert {"bytes_in", "bytes_out"} <= columns
+
+
+def test_renamed_tasks_follow_in_the_history(tmp_path):
+    from bujang.server.state import StateDB
+
+    state = StateDB(str(tmp_path / "state.db"))
+    now = time.time()
+    state.task_end({"id": "a", "name": "sync", "kind": "periodic", "started": now, "ended": now, "duration": 0,
+                    "status": "ok"})  # fmt: skip
+    state.close_all()
+    state = StateDB(str(tmp_path / "state.db"))
+    assert [r["name"] for r in state.task_runs()] == ["job sync"]
+
+
+def test_early_sync_is_recorded_with_its_compute_node(tmp_path):
+    from conftest import make_bujang
+
+    bujang = make_bujang(tmp_path, early_sync_host="{batch_host}.example.org", early_sync_source="/tmp/{job_id}/out/")
+    folder = _job(bujang, "run_e", settled=False)
+    with open(os.path.join(folder, "meta", "info.json"), "w") as fp:
+        json.dump({"batch_host": "cn-a001"}, fp)
+    with bujang.use_cluster("alpha"):
+        assert bujang.early_sync("run_e", "7") == {"status": "ok"}
+    (run,) = bujang.state.task_runs(name="rsync early sync")
+    assert run["cluster"] == "alpha" and run["direction"] == "pull"
+    assert run["detail"]["node"] == "cn-a001.example.org"
+    assert "cn-a001.example.org:/tmp/7/out/" in bujang.runner.calls[-1]
+
+
+def test_a_submission_is_one_task_with_its_calls_in_it(bujang):
+    files = [{"name": "a.txt", "content": base64.b64encode(b"x" * 1000).decode()}]
+    out = bujang.submit_slurm({"cluster": "alpha", "script": "#!/bin/bash\necho hi\n", "files": files})
+    (run,) = bujang.state.task_runs(name="submit")
+    assert run["kind"] == "submit" and run["cluster"] == "alpha" and run["status"] == "ok"
+    assert run["detail"]["jr_job_id"] == out["jr_job_id"]
+    # the scp uploads of the script and hooks are counted in it
+    assert run["bytes_out"] and run["bytes_out"] > 0
+
+    out = bujang.submit_slurm({"cluster": "nope", "script": "#!/bin/bash\n"})
+    assert bujang.state.task_runs(name="submit", status="failed")

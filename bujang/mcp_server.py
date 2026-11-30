@@ -14,7 +14,7 @@ at /mcp (`--no-mcp` to turn it off); that is `mount()`, usable on any FastAPI / 
 
 It also runs on its own, as a client of a bujang server over HTTP:
 
-    python -m bujang.mcp_server --url http://127.0.0.1:8000        # stdio
+    python -m bujang.mcp_server --url http://127.0.0.1:8765        # stdio
     python -m bujang.mcp_server --http                             # streamable HTTP on BUJANG_MCP_HOST:BUJANG_MCP_PORT
 
 or in a thread of the process of the app serving the API (Flask app or ASGI app), on its own port:
@@ -25,11 +25,11 @@ or in a thread of the process of the app serving the API (Flask app or ASGI app)
 Every MCP connection is an agent session; the agent is named by the X-Agent-Name header, else by
 the name the client gives (claude-code, ...):
 
-    claude mcp add --transport http bujang http://127.0.0.1:8000/mcp --header "X-Agent-Name: bench-bot"
+    claude mcp add --transport http bujang http://127.0.0.1:8765/mcp --header "X-Agent-Name: bench-bot"
 
 Environment
 
-    BUJANG_URL              bujang server to talk to when not in process (http://127.0.0.1:8000)
+    BUJANG_URL              bujang server to talk to when not in process (http://127.0.0.1:8765)
     BUJANG_API_PREFIX       prefix of the API routes (/api/slurm)
     BUJANG_UI_URL           UI, for the links given to the agent (BUJANG_URL)
     BUJANG_MCP_PORT         port of the HTTP endpoint (5002), 0: not started by serve_in_background
@@ -68,7 +68,7 @@ def _flag(name):
     return os.environ.get(name, "") not in ("", "0", "false")
 
 
-BASE_URL = os.environ.get("BUJANG_URL", "http://127.0.0.1:8000").rstrip("/")
+BASE_URL = os.environ.get("BUJANG_URL", "http://127.0.0.1:8765").rstrip("/")
 API = os.environ.get("BUJANG_API_PREFIX", "/api/slurm").rstrip("/")
 # where a person opens the pages (vite dev server: http://localhost:5173)
 UI_URL = os.environ.get("BUJANG_UI_URL", BASE_URL).rstrip("/")

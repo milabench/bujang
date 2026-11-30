@@ -194,3 +194,13 @@ def test_organizer_groups_come_from_the_index(bujang, runner):
     bujang.organize_jobs()
     assert {o["name"]: o["groups"] for o in bujang.organize.groups()} == groups
     assert os.path.islink(Path(bujang.local_cache) / "experiments" / "e1" / a)
+
+
+def test_writes_nest_on_a_thread(tmp_path):
+    from bujang.server.state import StateDB
+
+    db = StateDB(str(tmp_path / "s.db"))
+    start = time.time()
+    with db.write():
+        db.set("a", 1)  # joins the transaction instead of waiting 30 s for it
+    assert db.get("a") == 1 and time.time() - start < 5

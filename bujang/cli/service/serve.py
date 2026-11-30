@@ -25,7 +25,7 @@ class Serve(Command):
         print: bool = False  # print the unit and change nothing
         uninstall: bool = False  # stop, disable and remove the unit
         host: str = "127.0.0.1"  # interface to listen on
-        port: int = 8000  # port
+        port: int = 8765  # port
         config: list[str] = argument(action="append", default=[])  # YAML file or config directory, repeatable
         plugins: str = None  # comma separated plugins to load (all)
         log_level: str = "info"  # uvicorn log level

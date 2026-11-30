@@ -37,6 +37,23 @@ ENTRY_POINT_GROUP = "bujang.organizers"
 
 # folders of the local cache that are not organizers
 RESERVED = {JOBS, "scripts"}
+# meta/<ARCHIVED_FILE>: a job folder moved out of jobs/ into an organizer folder (bujang.server.janitor)
+ARCHIVED_FILE = "archived.json"
+
+
+def is_archived(path: str) -> bool:
+    return os.path.isfile(os.path.join(path, "meta", ARCHIVED_FILE))
+
+
+def _walk(root: str):
+    """os.walk of an organizer folder: not into the linked job folders, nor into the archived ones"""
+    for dirpath, dirnames, filenames in os.walk(root):
+        yield dirpath, dirnames, filenames
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not os.path.islink(os.path.join(dirpath, d)) and not is_archived(os.path.join(dirpath, d))
+        ]
 
 
 #
@@ -156,7 +173,7 @@ def _inside(root: str, rel: str) -> str | None:
 class Organize:
     """Keeps the organizer folders of a local cache in line with its job folders"""
 
-    def __init__(self, local_cache: str, organizers: list[Organizer], job_roots=None, state=None):
+    def __init__(self, local_cache: str, organizers: list[Organizer], job_roots=None, state=None, archive_roots=None):
         self.local_cache = os.path.abspath(local_cache)
         self.jobs_root = os.path.join(self.local_cache, JOBS)
         self.organizers = organizers
@@ -164,6 +181,8 @@ class Organize:
         self._job_roots = job_roots or (lambda: [self.jobs_root])
         # state.db: the links (for the filters, no walk of the folders) and the lease of a sync
         self.state = state
+        # organizer folders holding archived job folders (<organizer>/<value>/<job id>/, the job itself)
+        self._archive_roots = archive_roots or (lambda: [])
 
     def folder(self, organizer: Organizer) -> str:
         return os.path.join(self.local_cache, organizer.name)
@@ -178,6 +197,16 @@ class Organize:
             for name in names:
                 path = os.path.join(root, name)
                 if name.startswith(".") or name in index or os.path.islink(path) or not os.path.isdir(path):
+                    continue
+                index[name] = JobInfo(name, path, index)
+        for root in self._archive_roots():
+            try:
+                names = os.listdir(root)
+            except OSError:
+                continue
+            for name in names:
+                path = os.path.join(root, name)
+                if name in index or os.path.islink(path) or not is_archived(path):
                     continue
                 index[name] = JobInfo(name, path, index)
         return index
@@ -197,16 +226,20 @@ class Organize:
                 if link is None:
                     log.warning("organizer %s: %r is not a path inside %s", organizer.name, rel, root)
                     continue
+                # link == job.path: the archived job folder itself (recorded, nothing to make)
                 wanted[link] = job.path
         return wanted
 
     def _ours(self, link: str) -> bool:
-        """A symlink bujang manages: it points into jobs/ (or nowhere: a removed job)"""
+        """A symlink bujang manages: it points into jobs/, to an archived job folder, or nowhere (a
+        removed job)"""
         target = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
-        return target.startswith(self.jobs_root + os.sep) or not os.path.exists(link)
+        return target.startswith(self.jobs_root + os.sep) or not os.path.exists(link) or is_archived(target)
 
     @staticmethod
     def _link(link: str, target: str) -> bool:
+        if link == target:
+            return False
         relative = os.path.relpath(target, os.path.dirname(link))
         if os.path.islink(link):
             if os.readlink(link) == relative:
@@ -241,16 +274,20 @@ class Organize:
             root = self.folder(organizer)
             values: dict[str, set[str]] = {}
             if os.path.isdir(root):
-                for dirpath, dirnames, filenames in os.walk(root):
+                for dirpath, dirnames, filenames in _walk(root):
                     for name in dirnames + filenames:
                         link = os.path.join(dirpath, name)
+                        if not os.path.islink(link) and is_archived(link):
+                            # an archived job: the folder is the job
+                            rel = os.path.relpath(link, root).split(os.sep)
+                            values.setdefault(rel[0] if len(rel) > 1 else "", set()).add(name)
+                            continue
                         if not os.path.islink(link) or not self._ours(link) or not os.path.exists(link):
                             continue
                         rel = os.path.relpath(link, root).split(os.sep)
                         value = rel[0] if len(rel) > 1 else ""
                         target = os.path.normpath(os.path.join(dirpath, os.readlink(link)))
                         values.setdefault(value, set()).add(os.path.basename(target))
-                    dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
             out.append(
                 {
                     "name": organizer.name,
@@ -329,13 +366,12 @@ class Organize:
 
         existing = set()
         if os.path.isdir(root):
-            for dirpath, dirnames, filenames in os.walk(root):
+            # not into the linked job folders nor the archived ones
+            for dirpath, dirnames, filenames in _walk(root):
                 for name in dirnames + filenames:
                     path = os.path.join(dirpath, name)
                     if os.path.islink(path):
                         existing.add(path)
-                # do not walk into the linked job folders
-                dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
 
         for link in sorted(existing):
             target = wanted.get(link)
@@ -349,6 +385,8 @@ class Organize:
                     os.unlink(link)
 
         for link, target in sorted(wanted.items()):
+            if link == target:
+                continue
             if os.path.islink(link) and os.readlink(link) == os.path.relpath(target, os.path.dirname(link)):
                 continue
             added.append(os.path.relpath(link, self.local_cache))
@@ -362,7 +400,7 @@ class Organize:
             self._record(organizer, wanted)
         if not dry_run and os.path.isdir(root):
             # folders left empty by the removed links
-            for dirpath, _, _ in sorted(os.walk(root), key=lambda w: -len(w[0])):
+            for dirpath, _, _ in sorted(_walk(root), key=lambda w: -len(w[0])):
                 if dirpath != root and not os.path.islink(dirpath):
                     try:
                         os.rmdir(dirpath)

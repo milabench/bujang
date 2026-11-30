@@ -177,7 +177,11 @@ class ScheduledJobs:
         return run.as_dict()
 
     def check_scheduled_jobs(self):
-        """Wake-up handler: submit due jobs, then sleep until the next one."""
+        """Wake-up handler: submit due jobs, then sleep until the next one (timed: Janitor page)"""
+        with self.bujang.janitor.track("scheduled_check", kind="periodic"):
+            return self._check_scheduled_jobs()
+
+    def _check_scheduled_jobs(self):
         log.info("Checker wake-up")
         try:
             now = _utcnow()

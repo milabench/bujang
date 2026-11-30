@@ -20,7 +20,7 @@ import urllib.request
 
 COMMANDS = ("sbatch", "squeue", "sacct", "scontrol", "scancel", "sinfo")
 # `bujang serve` on its default port
-DEFAULT_URL = "http://127.0.0.1:8000/api/fakeslurm"
+DEFAULT_URL = "http://127.0.0.1:8765/api/fakeslurm"
 
 
 def request(url: str, command: str, body: dict) -> dict:

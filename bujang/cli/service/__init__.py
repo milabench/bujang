@@ -1,6 +1,6 @@
 """`bujang service`: run `bujang serve` or the fake slurm as a systemd user service.
 
-    bujang service serve --port 8000 --fake-slurm      # ~/.config/systemd/user/bujang.service
+    bujang service serve --port 8765 --fake-slurm      # ~/.config/systemd/user/bujang.service
     bujang service slurm --port 8001 --add-to-path     # bujang-fakeslurm.service + the shims in PATH
     bujang service serve --print                       # show the unit, change nothing
     bujang service slurm --uninstall                   # stop, disable and remove it (and the PATH line)

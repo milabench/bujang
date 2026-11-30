@@ -8,6 +8,7 @@ the agent calls.
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import dataclasses
 import json
@@ -34,12 +35,14 @@ from ..config import BujangConfig
 from ..errors import BujangError
 from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
+from . import janitor as J
 from . import jsonldata
 from . import slurm as S
 from .agent import AgentLog, read_tag
 from .cache import SimpleCache
 from .commands import CommandRunner
 from .fakeslurm_api import FakeSlurmServer
+from .janitor import Janitor
 from .organize import JOBS, PIPELINE_KIND, Organize, load_organizers, migrate, write_run_meta
 from .paths import safe_path
 from .pipeline import JobNode, Pipeline, Scheduler
@@ -71,6 +74,8 @@ FAKE_SLURM_FILE = "fakeslurm.db"
 # the leading dot keeps it out of the book keeping, which removes finished job folders while the
 # steps of a run still write its log.
 PIPELINE_RUNS = ".pipelines"
+# <job folder>/input/: the files attached at submission ($JR_INPUT_DIR in the job)
+INPUT_DIR = "input"
 
 # sacct state -> step state; held jobs are PENDING with reason JobHeldUser
 _FINAL_STATES = {
@@ -151,7 +156,15 @@ class Bujang:
         except Exception:
             log.exception("bujang: could not move the job folders into %s", os.path.join(self.local_cache, JOBS))
         os.makedirs(os.path.join(self.local_cache, JOBS), exist_ok=True)
-        self.organize = Organize(self.local_cache, self.organizers, lambda: sorted(self.local_roots()), self.state)
+        # the background tasks and their history, the sync queue, the cleanups (Janitor page)
+        self.janitor = Janitor(self)
+        self.organize = Organize(
+            self.local_cache,
+            self.organizers,
+            lambda: sorted(self.local_roots()),
+            self.state,
+            archive_roots=lambda: self.janitor.archive_roots(),
+        )
         # the background sync (start()) keeps the index fresh, without it the requests scan jobs/
         self._syncing = False
         self._acc_updates: set[str] = set()
@@ -284,7 +297,7 @@ class Bujang:
 
         if self.config.sync_interval:
             self.scheduler.add_job(
-                self.sync_jobs,
+                self.background_sync,
                 "interval",
                 seconds=self.config.sync_interval,
                 id="bujang_sync",
@@ -294,6 +307,8 @@ class Bujang:
                 next_run_time=datetime.now(),
             )
             self._syncing = True
+
+        self.janitor.start(self.scheduler)
 
         if self.config.scheduled_jobs and self.has_database:
             log.info("Scheduled jobs checker starting.")
@@ -510,6 +525,9 @@ class Bujang:
                 path = os.path.join(root, name)
                 if name[0] != "." and name not in out and os.path.isdir(path) and not os.path.islink(path):
                     out[name] = path
+        # the jobs archived into an organizer folder (Janitor page)
+        for name, path in self.janitor.archived_folders().items():
+            out.setdefault(name, path)
         return out
 
     def index_jobs(self, ids=None, deep=False) -> set[str]:
@@ -585,23 +603,36 @@ class Bujang:
     #
     # Background sync: rsync the clusters with active jobs, index what changed
     #
+    def background_sync(self):
+        """The periodic sync: a cluster that had a full rsync lately (the book keeping, a Refresh)
+        waits for the next round, so the clusters see one rsync per interval at most"""
+        return self.sync_jobs(force=False)
+
     def sync_jobs(self, force=True):
         """rsync every cluster with jobs that are not over and index what changed (every
         `sync_interval` seconds in the background, POST /sync from the UI)"""
         with self.state.lease("sync", ttl=600) as got:
             if not got:
                 return {"skipped": "another sync is running"}
-            self.ensure_index()
-            synced = {}
-            for cluster in self.clusters_in_use():
-                with self.use_cluster(cluster):
-                    ok = self.rsync_jobrunner_folder(force=force) == 0
-                synced[cluster.name] = ok
-                if ok:
-                    self.state.set(f"sync:{cluster.name}", time.time())
-            changed = self.index_jobs()
-            self.state.set("sync:last", time.time())
-            return {"synced": synced, "changed": len(changed)}
+            with self.janitor.track("job sync", kind="periodic", forced=bool(force)) as task:
+                self.ensure_index()
+                synced = {}
+                gap = 0.8 * float(self.config.sync_interval or 30)
+                for cluster in self.clusters_in_use():
+                    if not force and self.janitor.synced_within(cluster.name, gap):
+                        synced[cluster.name] = "recent"
+                        continue
+                    with self.use_cluster(cluster):
+                        ok = self.rsync_jobrunner_folder(force=True, wait=60) == 0
+                    synced[cluster.name] = ok
+                    if ok:
+                        self.state.set(f"sync:{cluster.name}", time.time())
+                changed = self.index_jobs()
+                self.state.set("sync:last", time.time())
+                task.detail.update(clusters=synced, changed=len(changed))
+                if synced and not any(v is True for v in synced.values()) and any(v is False for v in synced.values()):
+                    task.fail("no cluster could be synced")
+                return {"synced": synced, "changed": len(changed)}
 
     def sync_status(self):
         """When the index was last synced with the clusters (GET /sync)"""
@@ -637,7 +668,12 @@ class Bujang:
         return {self._cluster_jobs_folder(c) for c in self.clusters.values()} | {self.jobs_folder}
 
     def safe_job_path(self, *frags):
-        """Path inside the local folder of the current cluster"""
+        """Path inside the local folder of the current cluster (or inside the folder the job
+        `frags[0]` was archived to, when it is not in jobs/ any more)"""
+        if frags and not os.path.exists(os.path.join(self.local_folder(), str(frags[0]))):
+            archived = self._archived_dir(frags[0])
+            if archived is not None:
+                return safe_path(archived, *frags[1:])
         return safe_path(self.local_folder(), *frags)
 
     def validate_jr_job_id(self, jr_job_id):
@@ -660,12 +696,29 @@ class Bujang:
                         return self.clusters.get(fp.read().strip())
                 except OSError:
                     pass
+        archived = self._archived_dir(jr_job_id)
+        if archived is not None:
+            try:
+                with open(os.path.join(archived, "meta", "cluster.txt")) as fp:
+                    return self.clusters.get(fp.read().strip())
+            except OSError:
+                pass
         return None
 
+    def _archived_dir(self, jr_job_id):
+        if not jr_job_id or not _SAFE_ID.fullmatch(str(jr_job_id)):
+            return None
+        return self.janitor.archived_folder(jr_job_id)
+
     def job_dir(self, jr_job_id):
-        """Local folder of a job"""
+        """Local folder of a job: jobs/<local_folder of its cluster>/<id>, or where it was archived"""
         cluster = self.job_cluster(jr_job_id) or self._cluster.get() or self.default_cluster
-        return safe_path(self._cluster_jobs_folder(cluster), jr_job_id)
+        path = safe_path(self._cluster_jobs_folder(cluster), jr_job_id)
+        if not os.path.isdir(path):
+            archived = self._archived_dir(jr_job_id)
+            if archived is not None:
+                return archived
+        return path
 
     def job_slurm_id(self, jr_job_id):
         try:
@@ -774,12 +827,71 @@ class Bujang:
     #
     # Commands
     #
-    def remote_command(self, host, command, timeout=5):
-        """Execute a command on a cluster via SSH"""
-        return self.runner.remote(host, command, timeout=timeout)
+    def _cluster_of_host(self, host):
+        current = self._cluster.get() or self.default_cluster
+        if current is not None and current.ssh == host:
+            return current.name
+        for ctx in self.clusters.values():
+            if ctx.ssh == host:
+                return ctx.name
+        return current.name if current is not None else None
 
-    def local_command(self, *args, timeout=10):
-        return self.runner.local(*args, timeout=timeout)
+    def remote_command(self, host, command, timeout=5, name=None):
+        """Execute a command on a cluster via SSH (timed: Janitor page)"""
+        if name is None:
+            words = str(command).strip().strip("'\"").split()
+            name = f"ssh {os.path.basename(words[0])}" if words else "ssh"
+        with self.janitor.track(
+            name, kind="ssh", cluster=self._cluster_of_host(host), command=str(command)[:200]
+        ) as task:
+            result = self.runner.remote(host, command, timeout=timeout)
+            _task_result(task, result)
+            # what went over the connection, roughly: the command, its output
+            out = len((result.get("stdout") or "").encode()) + len((result.get("stderr") or "").encode())
+            task.add_bytes(out, len(str(command).encode()))
+            return result
+
+    def local_command(self, *args, timeout=10, name=None, wait=None, detail=None):
+        """A local command. rsync / scp to or from a cluster are timed (Janitor page), and the
+        rsyncs of a cluster wait for their turn (one at a time, `wait` seconds at most, then they
+        give up: returncode -1, `busy`)"""
+        program = os.path.basename(args[0]) if args else ""
+        if program not in ("rsync", "scp"):
+            return self.runner.local(*args, timeout=timeout)
+        remote = [a for a in args[1:] if isinstance(a, str) and _REMOTE_ARG.match(a)]
+        if not remote:
+            return self.runner.local(*args, timeout=timeout)
+        host = remote[0].split(":", 1)[0]
+        cluster = self._cluster_of_host(host)
+        # the destination is remote: push; else pull
+        direction = "push" if _REMOTE_ARG.match(str(args[-1])) else "pull"
+        name = name or f"{program} {direction}"
+        if program == "rsync" and "--stats" not in args:
+            # the bytes moved, in the output (the itemized lines stay as they were)
+            args = (args[0], "--stats", *args[1:])
+        with self.janitor.track(name, kind=program, cluster=cluster, direction=direction,
+                                command=" ".join(map(str, args))[:300], **(detail or {})) as task:  # fmt: skip
+            if program == "rsync":
+                with self.janitor.cluster_slot(cluster, name, wait=600 if wait is None else wait) as (got, waited):
+                    task.waited = waited
+                    if not got:
+                        task.fail(f"cluster busy for {waited:.0f} s", status=J.SKIPPED)
+                        busy = "busy: another rsync of the cluster is running"
+                        return {"success": False, "stdout": "", "stderr": busy,
+                                "returncode": -1, "timed_out": False, "busy": True}  # fmt: skip
+                    result = self.runner.local(*args, timeout=timeout)
+            else:
+                result = self.runner.local(*args, timeout=timeout)
+            _task_result(task, result)
+            if program == "rsync":
+                stats = _rsync_stats(result.get("stdout", ""))
+                task.add_bytes(stats.pop("bytes_received", None), stats.pop("bytes_sent", None))
+                task.detail.update(stats)
+            elif direction == "push" and result.get("success"):
+                task.add_bytes(
+                    0, sum(os.path.getsize(a) for a in args[1:-1] if isinstance(a, str) and os.path.isfile(a))
+                )
+            return result
 
     def _upload_text(self, host, text, remote_path):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", delete=False) as f:
@@ -787,7 +899,7 @@ class Bujang:
             f.flush()
             local_path = f.name
         try:
-            return self.local_command("scp", local_path, f"{host}:{remote_path}", timeout=60)
+            return self.local_command("scp", local_path, f"{host}:{remote_path}", timeout=60, name="scp upload")
         finally:
             os.unlink(local_path)
 
@@ -838,7 +950,9 @@ class Bujang:
         finish after it ran: without this the end of the logs is lost when the folder is deleted.
         """
         rsync_cmd = ["rsync", "-az", f"{self.ssh_host()}:{self.remote_folder()}/{jr_job_id}", f"{self.local_folder()}"]
-        result = self.local_command(*rsync_cmd, timeout=timeout)
+        result = self.local_command(
+            *rsync_cmd, timeout=timeout, name="rsync before removal", detail={"jr_job_id": jr_job_id}
+        )
         self.index_job(jr_job_id)
         if result.get("timed_out"):
             log.info("%s timed out after %s s, keeping the remote folder", " ".join(rsync_cmd), timeout)
@@ -853,7 +967,7 @@ class Bujang:
             return False
         return True
 
-    def rsync_jobrunner_folder(self, timeout=5, force=False):
+    def rsync_jobrunner_folder(self, timeout=5, force=False, wait=600):
         with self.cache_invalidator(None, f"limiter_{self.current_cluster().name}.json", limit=30) as can_run:
             if not can_run and not force:
                 log.debug("RSYNC [full] skipped")
@@ -872,11 +986,13 @@ class Bujang:
 
             try:
                 start = time.perf_counter()
-                result = self.local_command(*rsync_cmd, timeout=timeout)
+                result = self.local_command(*rsync_cmd, timeout=timeout, name="rsync full", wait=wait)
                 elapsed = time.perf_counter() - start
                 # what came before a timeout is there too
                 self.index_jobs(_rsync_changed(result.get("stdout", "")))
 
+                if result.get("busy"):
+                    return 1
                 if result.get("timed_out"):
                     log.info("%s timed out after %s s", " ".join(rsync_cmd), timeout)
                     return 1
@@ -908,8 +1024,13 @@ class Bujang:
 
             try:
                 start = time.perf_counter()
-                result = self.local_command(*rsync_cmd, timeout=timeout)
+                # asked by a page: it does not wait long behind the book keeping, the local copy does
+                result = self.local_command(
+                    *rsync_cmd, timeout=timeout, name="rsync job", wait=10, detail={"jr_job_id": jr_job_id}
+                )
                 self.index_job(jr_job_id)
+                if result.get("busy"):
+                    return 1
                 if result.get("timed_out"):
                     log.info("%s timed out after %s s", " ".join(rsync_cmd), timeout)
                     return 1
@@ -945,14 +1066,21 @@ class Bujang:
                         log.info("BOOK KEEPING %s: nothing left, skipped", cluster.name)
                         continue
 
-                    state["remaining"] = self._book_keeping()
+                    with self.janitor.track("book_keeping", kind="periodic", cluster=cluster.name) as task:
+                        state["remaining"] = self._book_keeping()
+                        task.detail["remaining"] = state["remaining"]
+                        if state["remaining"] is None:
+                            task.fail("could not list or clean the remote folder")
 
         # every folder against the index (changes made by hand too), then the views
-        try:
-            self.index_jobs(deep=True)
-        except Exception:
-            log.exception("bujang: indexing the job folders failed")
-        self.organize_jobs()
+        with self.janitor.track("index", kind="periodic"):
+            try:
+                self.janitor.archive_roots(scan=True)
+                self.index_jobs(deep=True)
+            except Exception:
+                log.exception("bujang: indexing the job folders failed")
+        with self.janitor.track("organize", kind="periodic"):
+            self.organize_jobs()
 
     def organize_jobs(self, dry_run=False):
         """Keep the organizer folders in line with jobs/ (`bujang organize`)"""
@@ -1153,7 +1281,24 @@ class Bujang:
     #
     # Submission
     #
+    def _tracked_submit(self, name, cluster, submit, *args):
+        """A submission as one task (Janitor page): its ssh / scp / rsync calls roll up into it (time, bytes)"""
+        with self.janitor.track(name, kind="submit", cluster=cluster) as task:
+            result = submit(*args)
+            data = result[0] if isinstance(result, tuple) else result
+            if isinstance(data, dict):
+                if data.get("jr_job_id"):
+                    task.detail["jr_job_id"] = data["jr_job_id"]
+                if data.get("error"):
+                    task.fail(str(data["error"]))
+            return result
+
     def submit_slurm(self, data: dict) -> dict:
+        """Submit a Slurm job (timed, see `_submit_slurm`)"""
+        cluster = data.get("cluster", self.default_cluster_name) if isinstance(data, dict) else None
+        return self._tracked_submit("submit", cluster, self._submit_slurm, data)
+
+    def _submit_slurm(self, data: dict) -> dict:
         """Submit a Slurm job from a data dict.
 
         On success: {"success": True, "job_id": ..., "jr_job_id": ..., "message": ...}
@@ -1244,9 +1389,19 @@ class Bujang:
             except S.PlaceholderError as e:
                 return {"error": str(e)}
 
+            try:
+                attachments = self._attachments(data.get("files"))
+            except ValueError as e:
+                return {"error": str(e)}
+
             result = self.remote_command(self.ssh_host(), f"'mkdir -p {remote_dir}'")
             if not result["success"]:
                 return {"error": f"Failed to create remote dir: {result['stderr']}"}
+
+            if attachments:
+                error = self._push_attachments(jr_job_id, remote_dir, attachments)
+                if error:
+                    return {"error": error}
 
             sbatch_cmd = f"sbatch {' '.join(sbatch_args)} -- {remote_script}"
 
@@ -1289,7 +1444,62 @@ class Bujang:
             else:
                 return {"error": result["stderr"]}
 
+    def _attachments(self, files) -> list[tuple[str, bytes]]:
+        """The `files` of a submission: [{"name": "data/train.csv", "content": <base64>}], checked
+        (relative paths without .., at most `attachment_max_mb` in all)"""
+        if not files:
+            return []
+        if not isinstance(files, list):
+            raise ValueError("files: a list of {name, content (base64)}")
+        limit = float(self.config.attachment_max_mb or 0) * 1024 * 1024
+        out, total, names = [], 0, set()
+        for item in files:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                raise ValueError("files: each one is {name, content (base64)}")
+            name = item["name"].replace("\\", "/")
+            parts = name.split("/")
+            if not name or any(p in ("", ".", "..") for p in parts) or name in names:
+                raise ValueError(f"files: {item['name']!r} is not a relative file path, or is given twice")
+            try:
+                content = base64.b64decode(item.get("content") or "", validate=True)
+            except (ValueError, TypeError):
+                raise ValueError(f"files: the content of {name} is not base64") from None
+            total += len(content)
+            if limit and total > limit:
+                raise ValueError(f"files: more than {self.config.attachment_max_mb:g} MB in all (attachment_max_mb)")
+            names.add(name)
+            out.append((name, content))
+        return out
+
+    def _push_attachments(self, jr_job_id, remote_dir, attachments) -> str | None:
+        """Write the attached files in <job folder>/input/ and rsync them to the cluster before the
+        job is submitted; the error, None when it went well"""
+        job_dir = self.safe_job_path(jr_job_id)
+        input_dir = os.path.join(job_dir, INPUT_DIR)
+        try:
+            for name, content in attachments:
+                path = safe_path(input_dir, *name.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as fp:
+                    fp.write(content)
+        except (OSError, ValueError) as e:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            return f"Failed to save the attached files: {e}"
+        result = self.local_command(
+            "rsync", "-a", input_dir + "/", f"{self.ssh_host()}:{remote_dir}/{INPUT_DIR}/",
+            timeout=600, name="rsync attachments", wait=120,
+        )  # fmt: skip
+        if not result["success"]:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            return f"Failed to upload the attached files: {result['stderr'].strip()}"
+        return None
+
     def submit_ssh(self, data: dict) -> dict:
+        """Start an ssh step (timed, see `_submit_ssh`)"""
+        cluster = data.get("cluster", self.default_cluster_name) if isinstance(data, dict) else None
+        return self._tracked_submit("submit ssh step", cluster, self._submit_ssh, data)
+
+    def _submit_ssh(self, data: dict) -> dict:
         """Run a script on a node outside of Slurm (data mover with internet access).
 
         Two halves, started detached, that talk through files of the job folder (shared filesystem):
@@ -1509,6 +1719,15 @@ class Bujang:
                 result = ({"error": str(err)}, 500)
 
             reply = to_reply(result)
+            slow = float(self.config.slow_request_seconds or 0)
+            if slow > 0 and time.time() - request.started >= slow:
+                cluster = self._cluster.get() or self.default_cluster
+                self.janitor.record(
+                    f"{route.method} {route.path}", "request", request.started,
+                    status=J.OK if reply.status < 400 else J.FAILED,
+                    cluster=cluster.name if cluster else None,
+                    http_status=reply.status,
+                )  # fmt: skip
             data = reply.json()
             self.agent.log_call(request, reply.status, data, reply.is_json, self.job_dir)
             # meta/agent.json of what it submitted
@@ -1741,11 +1960,16 @@ class Bujang:
             return {"error": str(e)}, 500
 
     def rerun(self, jr_job_id: str):
+        """Rerun a previous job (timed, see `_rerun`)"""
+        cluster = self._cluster.get() or self.default_cluster
+        return self._tracked_submit("rerun", cluster.name if cluster else None, self._rerun, jr_job_id)
+
+    def _rerun(self, jr_job_id: str):
         """Rerun a previous job"""
         old_jr_job_id = jr_job_id
         new_jr_job_id = S.generate_unique_job_name(from_job_id=jr_job_id)
 
-        old_local_dir = f"{self.local_folder()}/{old_jr_job_id}"
+        old_local_dir = self.job_dir(old_jr_job_id)
         new_local_dir = f"{self.local_folder()}/{new_jr_job_id}"
         new_remote_dir = f"{self.remote_folder()}/{new_jr_job_id}"
 
@@ -1820,8 +2044,14 @@ class Bujang:
                 with open(f"{new_local_dir}/{name}", "w") as fp:
                     fp.write(hook_text)
 
+        # the files attached to the first submission go with it
+        if os.path.isdir(os.path.join(old_local_dir, INPUT_DIR)):
+            shutil.copytree(os.path.join(old_local_dir, INPUT_DIR), os.path.join(new_local_dir, INPUT_DIR))
+
         # rsync the job to remote
-        result = self.local_command("rsync", "-az", new_local_dir + "/", f"{self.ssh_host()}:{new_remote_dir}")
+        result = self.local_command(
+            "rsync", "-az", new_local_dir + "/", f"{self.ssh_host()}:{new_remote_dir}", name="rsync rerun", wait=120
+        )
         if not result["success"]:
             return {"error": f"Failed to retrieve previous job command: {result['stderr']}"}, 500
 
@@ -1852,7 +2082,7 @@ class Bujang:
     def job_script(self, jr_job_id: str):
         """Get the script and sbatch args used for a previous job"""
         try:
-            local_dir = f"{self.local_folder()}/{jr_job_id}"
+            local_dir = self.job_dir(jr_job_id)
             script_path = f"{local_dir}/script.sbatch"
             cmd_path = f"{local_dir}/cmd.sh"
 
@@ -1909,15 +2139,21 @@ class Bujang:
             compute_node = host_template.format(**values)
             source = source_template.format(**values)
 
+            # straight from the compute node (its local disk), past the login node: results can be big
             result = self.local_command(
                 "rsync",
                 "-az",
                 f"{compute_node}:{source}",
                 f"{self.local_folder()}/{jr_job_id}/{self.config.early_sync_target}",
+                timeout=self.config.early_sync_timeout,
+                name="rsync early sync",
+                wait=30,
+                detail={"node": compute_node, "jr_job_id": jr_job_id},
             )
 
             if result["success"]:
                 return {"status": "ok"}
+            return {"status": "notok", "error": (result.get("stderr") or "").strip()[-500:] or None}
 
         return {"status": "notok"}
 
@@ -2499,6 +2735,46 @@ class Bujang:
     #
     # Routes: organizers
     #
+    #
+    # Routes: janitor
+    #
+    def janitor_overview(self):
+        return self.janitor.overview()
+
+    def janitor_history(self, name=None, kind=None, cluster=None, status=None, since=None, limit=None):
+        try:
+            return {"runs": self.janitor.history(name, kind, cluster, status, since, limit)}
+        except ValueError as e:
+            raise BujangError(400, {"error": str(e)}) from None
+
+    def janitor_cleanup(self):
+        return self.janitor.cleanup_preview()
+
+    def janitor_archive(self, body=None):
+        """POST /janitor/archive {organizer, value?, dry_run (default true)}"""
+        body = body or {}
+        try:
+            return self.janitor.archive(
+                str(body.get("organizer") or ""),
+                body.get("value") or None,
+                dry_run=body.get("dry_run", True) is not False,
+            )
+        except (ValueError, RuntimeError) as e:
+            raise BujangError(400, {"error": str(e)}) from None
+
+    def janitor_remove_stale(self, body=None):
+        """POST /janitor/remove-stale {older_than_days (7), dry_run (default true)}"""
+        body = body or {}
+        try:
+            return self.janitor.remove_stale(
+                body.get("older_than_days", 7), dry_run=body.get("dry_run", True) is not False
+            )
+        except (ValueError, TypeError) as e:
+            raise BujangError(400, {"error": str(e)}) from None
+
+    def janitor_prune(self):
+        return {"removed": self.janitor.prune()}
+
     def organizers_list(self):
         """Per organizer, its values (cluster, experiment, ...) and the job ids under each: to filter jobs"""
         try:
@@ -2922,6 +3198,42 @@ def _to_number(value, kind, default=None):
         return kind(value)
     except (TypeError, ValueError):
         return default
+
+
+# an scp / rsync argument on another host: `host:path` (not a local path with a colon in it)
+_REMOTE_ARG = re.compile(r"^[A-Za-z0-9_.@-]+:(?!//)")
+
+
+def _task_result(task, result: dict):
+    """The status of a tracked command from its result"""
+    if result.get("timed_out"):
+        task.fail(result.get("stderr") or "timed out", status=J.TIMEOUT)
+    elif not result.get("success", result.get("returncode") == 0):
+        task.fail((result.get("stderr") or "").strip()[-500:] or f"exit {result.get('returncode')}")
+    task.detail["returncode"] = result.get("returncode")
+
+
+_RSYNC_STATS = {
+    "Total bytes sent": "bytes_sent",
+    "Total bytes received": "bytes_received",
+    "Number of regular files transferred": "files",
+    "Total transferred file size": "transferred_size",
+    "Total file size": "total_size",
+}
+
+
+def _rsync_stats(output: str) -> dict:
+    """The numbers of `rsync --stats` ("Total bytes sent: 300,193"); {} when there are none"""
+    out = {}
+    for line in (output or "").splitlines():
+        label, sep, value = line.partition(":")
+        key = _RSYNC_STATS.get(label.strip())
+        if not sep or key is None:
+            continue
+        number = re.match(r"\s*([\d,]+)", value)
+        if number:
+            out[key] = int(number.group(1).replace(",", ""))
+    return out
 
 
 def _rsync_changed(itemized: str) -> set[str]:

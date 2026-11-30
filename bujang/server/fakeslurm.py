@@ -30,13 +30,29 @@ import re
 import shlex
 import signal
 import socket
-import sqlite3
 import subprocess
 import threading
 import time
 from contextlib import contextmanager
 
+from sqlalchemy import Column, Index, Integer, MetaData, Table, Text, create_engine, inspect, select
+from sqlalchemy.engine import Engine
+
+from .state import read_options, sqlite_engine
+
 log = logging.getLogger("bujang")
+
+# fakeslurm.db: one row per job, the job itself as JSON (its own MetaData: never in a host's database)
+FAKESLURM_METADATA = MetaData()
+slurm_jobs_table = Table(
+    "slurm_jobs",
+    FAKESLURM_METADATA,
+    Column("job_id", Integer, primary_key=True),
+    Column("data", Text, nullable=False),
+    Column("active", Integer, nullable=False, server_default="1"),
+    Index("slurm_jobs_active", "active"),
+    sqlite_autoincrement=True,
+)
 
 COMMANDS = ("sbatch", "squeue", "sacct", "scontrol", "scancel", "sinfo")
 PARTITION = "local"
@@ -545,7 +561,9 @@ class FakeSlurm:
         self.spool = os.path.splitext(self.database)[0] + ".spool"
         self.poll = POLL if poll is None else poll
         os.makedirs(os.path.dirname(self.database), exist_ok=True)
-        self._local = threading.local()
+        # the write transaction the thread is in (load / save inside `_locked` join it)
+        self._tx = threading.local()
+        self._engine: Engine | None = None
         self._procs: dict[int, subprocess.Popen] = {}
         self._wake = threading.Event()
         self._stopping = threading.Event()
@@ -555,83 +573,77 @@ class FakeSlurm:
     #
     # State: the table slurm_jobs (job_id, active, the JSON of the job)
     #
-    def _db(self) -> sqlite3.Connection:
-        db = getattr(self._local, "db", None)
-        if db is None:
-            db = sqlite3.connect(self.database, timeout=30, isolation_level=None)
-            db.execute("PRAGMA busy_timeout=30000")
-            if not self._ready:
-                self._setup(db)
-            self._local.db = db
-        return db
+    @property
+    def engine(self) -> Engine:
+        """The engine of the database, its schema set up on first use"""
+        if self._engine is None:
+            with self._lock:
+                if self._engine is None:
+                    engine = sqlite_engine(self.database)
+                    self._setup(engine)
+                    self._engine = engine
+        return self._engine
 
-    _ready = False
-
-    def _setup(self, db):
-        """WAL and the schema, once per process (the threads would race on a fresh file)"""
-        with self._lock:
-            if self._ready:
-                return
+    def _setup(self, engine: Engine):
+        """The schema, once per process (the threads would race on a fresh file)"""
+        with engine.begin() as conn:
             if os.path.getsize(self.database) == 0:
                 # the jobs keep the environment of their caller
                 os.chmod(self.database, 0o600)
-            # changing the journal mode does not wait on the busy timeout: other processes may hold the file
-            for _ in range(100):
-                try:
-                    db.execute("PRAGMA journal_mode=WAL")
-                    break
-                except sqlite3.OperationalError:
-                    time.sleep(0.05)
-            with self._locked_on(db):
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS slurm_jobs"
-                    " (job_id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)"
-                )
-                columns = {row[1] for row in db.execute("PRAGMA table_info(slurm_jobs)")}
-                if "active" not in columns:
-                    db.execute("ALTER TABLE slurm_jobs ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
-                db.execute("CREATE INDEX IF NOT EXISTS slurm_jobs_active ON slurm_jobs (active)")
-            self._ready = True
+            FAKESLURM_METADATA.create_all(conn)
+            # files of older versions: no `active` column
+            if "active" not in {c["name"] for c in inspect(conn).get_columns("slurm_jobs")}:
+                conn.exec_driver_sql("ALTER TABLE slurm_jobs ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+                conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS slurm_jobs_active ON slurm_jobs (active)")
 
     def close(self):
-        db = getattr(self._local, "db", None)
-        if db is not None:
-            db.close()
-            self._local.db = None
+        """The idle connections (the scheduler thread stops)"""
+        if self._engine is not None:
+            self._engine.dispose()
 
     @contextmanager
     def _locked(self):
-        """A write transaction: one writer at a time, across threads and processes"""
-        with self._locked_on(self._db()) as db:
-            yield db
-
-    @staticmethod
-    @contextmanager
-    def _locked_on(db):
-        if db.in_transaction:
-            yield db
+        """A write transaction: one writer at a time, across threads and processes. Re-entrant: a
+        `_locked` (or a load / save) inside one joins it"""
+        conn = getattr(self._tx, "conn", None)
+        if conn is not None:
+            yield conn
             return
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            yield db
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
+        with self.engine.begin() as conn:
+            self._tx.conn = conn
+            try:
+                yield conn
+            finally:
+                self._tx.conn = None
+
+    @contextmanager
+    def _reading(self):
+        """The transaction of the thread when it is in one (it sees its own writes), else a read"""
+        conn = getattr(self._tx, "conn", None)
+        if conn is not None:
+            yield conn
+            return
+        with self.engine.connect().execution_options(**read_options) as conn:
+            yield conn
+
+    def _datas(self, statement) -> list[str]:
+        with self._reading() as conn:
+            return [r[0] for r in conn.execute(statement)]
 
     def load(self, job_id) -> dict | None:
         try:
-            row = self._db().execute("SELECT data FROM slurm_jobs WHERE job_id = ?", (int(job_id),)).fetchone()
+            job_id = int(job_id)
         except (ValueError, TypeError):
             return None
-        job = json.loads(row[0]) if row else None
+        rows = self._datas(select(slurm_jobs_table.c.data).where(slurm_jobs_table.c.job_id == job_id))
+        job = json.loads(rows[0]) if rows else None
         return job if job and job.get("state") else None
 
     def save(self, job: dict):
-        with self._locked() as db:
-            db.execute(
-                "INSERT OR REPLACE INTO slurm_jobs (job_id, active, data) VALUES (?, ?, ?)",
-                (int(job["job_id"]), int(_active(job)), json.dumps(job)),
+        with self._locked() as conn:
+            conn.execute(
+                slurm_jobs_table.insert().prefix_with("OR REPLACE"),
+                {"job_id": int(job["job_id"]), "active": int(_active(job)), "data": json.dumps(job)},
             )
 
     def update(self, job_id, **changes) -> dict | None:
@@ -645,39 +657,44 @@ class FakeSlurm:
 
     def all_jobs(self) -> list[dict]:
         """Every job, oldest first"""
-        rows = self._db().execute("SELECT data FROM slurm_jobs ORDER BY job_id").fetchall()
-        return [job for job in (json.loads(r[0]) for r in rows) if job.get("state")]
+        rows = self._datas(select(slurm_jobs_table.c.data).order_by(slurm_jobs_table.c.job_id))
+        return [job for job in (json.loads(r) for r in rows) if job.get("state")]
 
     def find(self, ids) -> list[dict]:
         wanted = {str(i) for i in ids}
         return [j for j in self.all_jobs() if str(j["job_id"]) in wanted]
 
     def _active_jobs(self) -> list[dict]:
-        rows = self._db().execute("SELECT data FROM slurm_jobs WHERE active = 1 ORDER BY job_id").fetchall()
-        return [job for job in (json.loads(r[0]) for r in rows) if job.get("state")]
+        c = slurm_jobs_table.c
+        rows = self._datas(select(c.data).where(c.active == 1).order_by(c.job_id))
+        return [job for job in (json.loads(r) for r in rows) if job.get("state")]
 
     def import_jobs(self, source: str) -> int:
         """Move the jobs of the slurm_jobs table of another database `source` here, with their ids:
         new jobs go on from the last one. The table of `source` is dropped."""
         if not os.path.exists(source) or os.path.abspath(source) == self.database:
             return 0
-        src = sqlite3.connect(source, timeout=30, isolation_level=None)
+        src = create_engine(f"sqlite:///{source}", connect_args={"timeout": 30})
         try:
-            src.execute("PRAGMA busy_timeout=30000")
-            if not src.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slurm_jobs'").fetchone():
-                return 0
-            rows = src.execute("SELECT job_id, data FROM slurm_jobs").fetchall()
-            with self._locked() as db:
-                for job_id, data in rows:
-                    job = json.loads(data)
-                    db.execute(
-                        "INSERT OR IGNORE INTO slurm_jobs (job_id, active, data) VALUES (?, ?, ?)",
-                        (job_id, int(bool(job.get("state")) and _active(job)), data),
-                    )
-            src.execute("DROP TABLE slurm_jobs")
+            with src.begin() as old:
+                if not inspect(old).has_table("slurm_jobs"):
+                    return 0
+                legacy = Table("slurm_jobs", MetaData(), autoload_with=old)
+                rows = old.execute(select(legacy.c.job_id, legacy.c.data)).all()
+                if rows:
+                    with self._locked() as conn:
+                        conn.execute(
+                            slurm_jobs_table.insert().prefix_with("OR IGNORE"),
+                            [
+                                {"job_id": job_id, "data": data, "active": int(bool(job.get("state")) and _active(job))}
+                                for job_id, data in rows
+                                for job in [json.loads(data)]
+                            ],
+                        )
+                legacy.drop(old)
             return len(rows)
         finally:
-            src.close()
+            src.dispose()
 
     #
     # Commands
@@ -756,7 +773,7 @@ class FakeSlurm:
             for _, dep in deps:
                 if self.load(dep) is None:
                     raise SlurmError("Batch job submission failed: Job dependency problem")
-            job_id = db.execute("INSERT INTO slurm_jobs (active, data) VALUES (1, '{}')").lastrowid
+            job_id = db.execute(slurm_jobs_table.insert().values(active=1, data="{}")).inserted_primary_key[0]
             job = {
                 "job_id": job_id,
                 "name": text_option("job-name") or os.path.basename(script_path or "wrap"),

@@ -4,14 +4,14 @@
 
 ```bash
 uv sync --all-extras
-bujang dev                 # API with auto-reload on 127.0.0.1:8000 + UI dev server (HMR)
+bujang dev                 # API with auto-reload on 127.0.0.1:8765 + UI dev server (HMR)
                            # open http://127.0.0.1:5173; --port, --ui-port, --config, --plugins
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 cd ui && npm run build:app # bundle the UI into bujang/cli/serve/static for `bujang serve`
 ```
 
-With `bujang dev`, open the UI port (5173): in dev mode the API port (8000) redirects its UI paths
+With `bujang dev`, open the UI port (5173): in dev mode the API port (8765) redirects its UI paths
 there instead of serving the bundled build (`.vscode/settings.json` makes VS Code open 5173).
 
 ## Release

@@ -106,5 +106,5 @@ use the provider's configuration, or `configureBujangApi({ apiBase, axios })` ou
 
 `app/` is a minimal app built on the package.
 
-- `npm run dev`: runs the app and proxies `/api` to `http://localhost:8000` (override it with `BUJANG_API`).
+- `npm run dev`: runs the app and proxies `/api` to `http://localhost:8765` (override it with `BUJANG_API`).
 - `npm run build:app`: builds the app into `../bujang/cli/serve/static`, where the default Python server serves it.

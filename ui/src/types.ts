@@ -139,6 +139,14 @@ export interface SlurmJobSubmitRequest {
     dependency?: [string, string][]
 }
 
+/** A file attached to a submission: lands in <job folder>/input/<name> ($JR_INPUT_DIR). */
+export interface JobAttachment {
+    /** Relative path, sub folders allowed (data/train.csv). */
+    name: string;
+    /** base64 */
+    content: string;
+}
+
 export interface SlurmJobSubmitResponse {
     success: boolean;
     job_id?: string;
@@ -477,6 +485,8 @@ export interface PushFolderResponse {
 
 export interface EarlySyncResponse {
     status: "ok" | "notok";
+    /** Why the rsync from the compute node failed (its stderr), when it ran */
+    error?: string | null;
 }
 
 
@@ -610,6 +620,20 @@ export interface SettingsDatabaseTable {
     name: string;
     exists: boolean;
     rows: number | null;
+    /** What the table holds (known tables only). */
+    description?: string | null;
+}
+
+/** A SQLite file of the local cache (state.db, fakeslurm.db). */
+export interface SettingsLocalDatabase {
+    name: string;
+    path: string;
+    description: string;
+    exists: boolean;
+    /** Bytes, with the -wal / -shm files. */
+    size: number | null;
+    tables: SettingsDatabaseTable[];
+    error: string | null;
 }
 
 export interface SettingsDatabase {
@@ -625,6 +649,8 @@ export interface SettingsDatabase {
     enabled: boolean;
     tables: SettingsDatabaseTable[];
     error: string | null;
+    /** The SQLite files of the local cache, whatever the database above is. */
+    local?: SettingsLocalDatabase[];
 }
 
 export interface SettingsMcp {
@@ -846,4 +872,136 @@ export interface SyncStatus {
     jobs: number;
     synced?: Record<string, boolean>;
     skipped?: string;
+}
+
+// ─── Janitor (/janitor routes) ─────────────────────────────────────
+
+export type JanitorStatus = 'ok' | 'failed' | 'timeout' | 'skipped';
+
+/** A background task running now. */
+export interface JanitorTask {
+    id: string;
+    name: string;
+    /** rsync | scp | ssh | periodic | cleanup | request | task */
+    kind: string;
+    cluster: string | null;
+    started: number;
+    pid: number | null;
+    detail: Record<string, unknown>;
+}
+
+/** One finished task. */
+export interface JanitorRun {
+    id: string;
+    name: string;
+    kind: string;
+    cluster: string | null;
+    /** rsync / scp: pull (cluster -> here) or push */
+    direction: 'pull' | 'push' | null;
+    started: number;
+    ended: number;
+    duration: number;
+    /** Seconds spent waiting for the cluster's sync queue. */
+    waited: number | null;
+    status: JanitorStatus;
+    error: string | null;
+    detail: Record<string, unknown>;
+    /** Bytes received / sent (rsync --stats, scp, ssh output); a sync or book keeping adds up its rsyncs. */
+    bytes_in: number | null;
+    bytes_out: number | null;
+}
+
+export interface JanitorStat {
+    name: string;
+    kind: string;
+    cluster: string | null;
+    runs: number;
+    failures: number;
+    total: number;
+    mean: number;
+    p95: number | null;
+    max: number;
+    waited: number;
+    last: number;
+    last_status: JanitorStatus | null;
+    bytes_in: number | null;
+    bytes_out: number | null;
+}
+
+export interface JanitorQueueTicket {
+    id: string;
+    cluster: string;
+    what: string | null;
+    queued: number;
+    pid: number | null;
+    /** null: waiting its turn */
+    started: number | null;
+    expires: number;
+}
+
+export interface JanitorPeriodic {
+    /** APScheduler job id, null when only its history is known */
+    id: string | null;
+    name: string;
+    interval: number | null;
+    next_run: number | null;
+    last: JanitorRun | null;
+}
+
+export interface JanitorOverview {
+    now: number;
+    history_days: number;
+    active: JanitorTask[];
+    queue: JanitorQueueTicket[];
+    periodic: JanitorPeriodic[];
+    stats: { day: JanitorStat[]; week: JanitorStat[] };
+    /** Calls to each cluster over the last day (rsync, scp, ssh). */
+    clusters: Record<string, {
+        calls: number;
+        rsyncs: number;
+        seconds: number;
+        failures: number;
+        waited: number;
+        bytes_in: number;
+        bytes_out: number;
+    }>;
+    archive_roots: string[];
+}
+
+export interface JanitorCleanupInfo {
+    organizers: { name: string; values: { value: string; jobs: number }[] }[];
+}
+
+export interface JanitorSkipped {
+    jr_job_id: string;
+    value?: string;
+    reason: string;
+}
+
+export interface JanitorArchiveItem {
+    jr_job_id: string;
+    value: string;
+    cluster: string | null;
+    from: string;
+    to: string;
+}
+
+export interface JanitorArchiveResult {
+    would_move?: JanitorArchiveItem[];
+    moved?: JanitorArchiveItem[];
+    skipped: JanitorSkipped[];
+}
+
+export interface JanitorStaleItem {
+    jr_job_id: string;
+    cluster: string | null;
+    folder: string;
+    modified: number | null;
+    state: string | string[] | null;
+}
+
+export interface JanitorStaleResult {
+    would_remove?: JanitorStaleItem[];
+    removed?: JanitorStaleItem[];
+    skipped: JanitorSkipped[];
 }

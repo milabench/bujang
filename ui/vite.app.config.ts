@@ -16,7 +16,7 @@ export default defineConfig({
     server: {
         proxy: {
             '/api': {
-                target: process.env.BUJANG_API ?? 'http://localhost:8000',
+                target: process.env.BUJANG_API ?? 'http://localhost:8765',
                 changeOrigin: true,
             },
         },

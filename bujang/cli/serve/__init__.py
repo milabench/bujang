@@ -51,7 +51,7 @@ class Serve(Command):
     def arguments(subparsers):
         parser = newparser(subparsers, Serve)
         parser.add_argument("--host", type=str, default="127.0.0.1", help="interface to listen on (127.0.0.1)")
-        parser.add_argument("--port", type=int, default=8000, help="port (8000)")
+        parser.add_argument("--port", type=int, default=8765, help="port (8765)")
         parser.add_argument(
             "--config",
             action="append",

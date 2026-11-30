@@ -104,6 +104,12 @@ class BujangConfig:
     sync_interval: float = 30
     # Run the scheduled-job checker (needs a database)
     scheduled_jobs: bool = True
+    # Days of history of the background tasks (rsync, ssh, book keeping, ...) kept in state.db (Janitor page)
+    task_history_days: float = 30
+    # A request slower than this (seconds) is recorded in that history, 0: none
+    slow_request_seconds: float = 1.0
+    # Files attached to a submission (POST /submit `files`, <job folder>/input/): MB in all, 0: no limit
+    attachment_max_mb: float = 100
 
     # /jobs/<jr>/earlysync/<job_id>: rsync from the compute node while the job runs.
     # Disabled unless both are set. {batch_host}, {job_id} and {jr_job_id} are substituted, e.g.
@@ -113,6 +119,8 @@ class BujangConfig:
     early_sync_source: str | None = None
     # Sub folder of the job folder receiving the early sync (output/: the results of a job)
     early_sync_target: str = "output"
+    # Seconds the early sync may take (one rsync from the compute node, the page waits for it)
+    early_sync_timeout: float = 300
 
     # Folders of a job folder whose files the server delivers (GET /jobs/<jr>/artifacts/<path>): HTML
     # reports, plots, JSONL data (GET /jobs/<jr>/data) ... The rest of the job folder (its script holds

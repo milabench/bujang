@@ -85,7 +85,7 @@ def _stop(procs, timeout=10):
 
 
 def run_dev(
-    host="127.0.0.1", port=8000, ui_port=5173, config_paths=(), plugins=None, ui_dir=UI_DIR, out=None, mcp=True
+    host="127.0.0.1", port=8765, ui_port=5173, config_paths=(), plugins=None, ui_dir=UI_DIR, out=None, mcp=True
 ):
     """Run both children until Ctrl-C or one of them exits; returns the exit code"""
     out = out or sys.stdout
@@ -162,7 +162,7 @@ class Dev(Command):
     def arguments(subparsers):
         parser = newparser(subparsers, Dev)
         parser.add_argument("--host", type=str, default="127.0.0.1", help="interface to listen on (127.0.0.1)")
-        parser.add_argument("--port", type=int, default=8000, help="API port (8000)")
+        parser.add_argument("--port", type=int, default=8765, help="API port (8765)")
         parser.add_argument("--ui-port", type=int, default=5173, help="UI dev server port (5173)")
         parser.add_argument("--config", action="append", default=[], help="YAML file or config directory, repeatable")
         parser.add_argument("--plugins", type=str, default=None, help="comma separated plugins to load (all)")

@@ -51,6 +51,35 @@ On submit the UI writes the value back, in double quotes if it has spaces or she
 pipeline step's `env` replaces the value of an argument the same way (single quotes), and a name that is
 not an argument of the script is exported before it.
 
+## Environment of a job
+
+bujang exports these in the job (in the `# {START}` block of a Slurm job, at the top of the runner of
+an ssh step), next to Slurm's own `SLURM_*`:
+
+| Variable | Value | Use it to |
+|---|---|---|
+| `JR_JOB_ID` | the bujang job id (`train_ab12cd34`) | name things after the job |
+| `JR_JOB_DIR` | the job folder on the cluster (`~/scratch/bujang/train_ab12cd34`, expanded) | find `script.sbatch`, `meta/`, the logs |
+| `JR_INPUT_DIR` | `$JR_JOB_DIR/input` | **read** the files attached at submission |
+| `JR_OUTPUT_DIR` | `$JR_JOB_DIR/output` (created) | **write** the results: they come back to this machine with the job folder, and the job page serves them (reports, plots, JSONL data) |
+| `JR_PIPELINE_ID`, `JR_PIPELINE_NAME`, `JR_PIPELINE_STEP`, `JR_PIPELINE_LOG` | pipeline steps only | share a work folder between the steps of a run, write to the run's log |
+
+Files attached at submission (the **Attached files** card of the submit page, or `files` in
+`POST /api/slurm/submit`: `[{"name": "data/train.csv", "content": "<base64>"}]`, sub folders allowed,
+`attachment_max_mb` in all, 100 MB by default) are written to `input/` of the local job folder and
+rsynced to the cluster before the job is submitted, so they are there when it starts. A rerun takes
+them along.
+
+```bash
+# {START}
+set -ex
+python train.py --data "$JR_INPUT_DIR/data/train.csv" --config "$JR_INPUT_DIR/config.yaml" \
+                --out "$JR_OUTPUT_DIR"
+```
+
+Big inputs (datasets) do not belong in an attachment: they go up with every submission and stay in
+the job folder. Put them on the cluster once and pass their path as a script argument.
+
 ## Script placeholders
 
 At submission bujang adds its hooks to the job script: `$JR_JOB_ID` / `$JR_JOB_DIR`, a snapshot of
@@ -59,8 +88,9 @@ node. A script chooses where with two optional lines, each at most once (a line 
 `# {START}` or `# {END}`, surrounding spaces allowed; a repeated one, or `# {END}` before
 `# {START}`, is a 400 error):
 
-* `# {START}`: exports `JR_JOB_ID` and `JR_JOB_DIR` (written in at submission), `mkdir -p
-  "$JR_JOB_DIR/meta"`, snapshots `scontrol show job --json` into `meta/job_info.json` (the job
+* `# {START}`: exports `JR_JOB_ID`, `JR_JOB_DIR` (written in at submission), `JR_INPUT_DIR` and
+  `JR_OUTPUT_DIR` (see [Environment of a job](#environment-of-a-job)), `mkdir -p "$JR_JOB_DIR/meta"
+  "$JR_OUTPUT_DIR"`, snapshots `scontrol show job --json` into `meta/job_info.json` (the job
   entry, `.jobs[0]`, with `jq`; without `jq` the raw output goes to `meta/job_info.raw.json`), then
   the proxy hook and the EXIT trap. It never fails the job, never turns on `set -x` and prints no
   secret. Put the arguments and `{{ secrets.NAME }}` lines above it and `set -x` below it: what
@@ -110,7 +140,9 @@ export FOO=<the secret>
 # --- job folder and bookkeeping (it does not turn on tracing, nothing secret is printed) ---
 export JR_JOB_ID=train_ab12cd34
 export JR_JOB_DIR="$(eval echo ~/scratch/bujang/train_ab12cd34)"
-mkdir -p "$JR_JOB_DIR/meta" 2>/dev/null || true
+# input/: the files attached at submission; output/: the results (synced back, served as artifacts)
+export JR_INPUT_DIR="$JR_JOB_DIR/input" JR_OUTPUT_DIR="$JR_JOB_DIR/output"
+mkdir -p "$JR_JOB_DIR/meta" "$JR_OUTPUT_DIR" 2>/dev/null || true
 __jr_job_info() {   # scontrol | jq '.jobs[0]' > meta/job_info.json, best effort
     ...
 }

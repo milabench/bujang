@@ -1,5 +1,5 @@
 import type { IconType } from 'react-icons';
-import { LuBot, LuCalendarClock, LuList, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
+import { LuBot, LuBrush, LuCalendarClock, LuList, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
 
 /** Names of the bujang views. */
 export type BujangView =
@@ -11,6 +11,7 @@ export type BujangView =
     | 'pipelineDetails'
     | 'scheduled'
     | 'agent'
+    | 'janitor'
     | 'settings';
 
 /** URL builders the views use to link to each other. */
@@ -25,8 +26,13 @@ export interface BujangPaths {
     scheduled: () => string;
     /** Agent activity, optionally filtered on one session. */
     agent: (session?: string) => string;
-    /** Settings: folders, database, SSH, secrets (read-only unless the server allows edits). */
-    settings: () => string;
+    /** Janitor: background tasks (running, periodic, history), sync queue, cleanups. `section`: a card id. */
+    janitor: (section?: string) => string;
+    /**
+     * Settings: folders, database, SSH, secrets (read-only unless the server allows edits).
+     * `section` links to one card: general, folders, database, ssh, secrets.
+     */
+    settings: (section?: string) => string;
 }
 
 /** Default URL layout (react-router patterns), relative to the host's basePath. */
@@ -39,6 +45,7 @@ export const defaultRoutePatterns: Record<BujangView, string> = {
     pipelineDetails: '/pipelines/:pipelineName',
     scheduled: '/scheduled',
     agent: '/agent',
+    janitor: '/janitor',
     settings: '/settings',
 };
 
@@ -62,7 +69,8 @@ export function createBujangPaths(basePath: string = ''): BujangPaths {
         pipelineDetails: (name, runId) => `${b}/pipelines/${seg(name)}${runId ? `?run=${encodeURIComponent(runId)}` : ''}`,
         scheduled: () => `${b}/scheduled`,
         agent: (session) => (session ? `${b}/agent?session=${encodeURIComponent(session)}` : `${b}/agent`),
-        settings: () => `${b}/settings`,
+        janitor: (section) => `${b}/janitor${section ? `#${encodeURIComponent(section)}` : ''}`,
+        settings: (section) => `${b}/settings${section ? `#${encodeURIComponent(section)}` : ''}`,
     };
 }
 
@@ -82,6 +90,7 @@ export function bujangNavItems(paths: BujangPaths = createBujangPaths()): Bujang
         { view: 'scheduled', label: 'Scheduled Jobs', path: paths.scheduled(), icon: LuCalendarClock },
         { view: 'pipelines', label: 'Pipelines', path: paths.pipelines(), icon: LuWorkflow },
         { view: 'agent', label: 'Agent Activity', path: paths.agent(), icon: LuBot },
+        { view: 'janitor', label: 'Janitor', path: paths.janitor(), icon: LuBrush },
         { view: 'settings', label: 'Settings', path: paths.settings(), icon: LuSettings },
     ];
 }

@@ -107,6 +107,13 @@ ROUTES: list[Route] = [
     # The index of the jobs (state.db) and the background sync with the clusters
     Route("GET", "/sync", "sync_status"),
     Route("POST", "/sync", "sync_now", request=True),
+    # Janitor: the background tasks (running, periodic, history, stats), the sync queue, the cleanups
+    Route("GET", "/janitor", "janitor_overview"),
+    Route("GET", "/janitor/history", "janitor_history", query=("name", "kind", "cluster", "status", "since", "limit")),
+    Route("GET", "/janitor/cleanup", "janitor_cleanup"),
+    Route("POST", "/janitor/archive", "janitor_archive", body=True),
+    Route("POST", "/janitor/remove-stale", "janitor_remove_stale", body=True),
+    Route("POST", "/janitor/prune", "janitor_prune"),
     # Organizers: the views of jobs/ (clusters/, experiments/, ...) and the jobs under each value
     Route("GET", "/organizers", "organizers_list"),
     # Update check (PyPI, once a day) and self-update (403 unless settings_writable)

@@ -481,7 +481,8 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
             } else {
                 toaster.create({
                     title: 'Early Sync Failed',
-                    description: 'Could not sync job results early. Job may not be running or compute node unavailable.',
+                    description: result.error
+                        || 'Could not sync job results early. Job may not be running or compute node unavailable.',
                     type: 'warning',
                     duration: 5000,
                 });

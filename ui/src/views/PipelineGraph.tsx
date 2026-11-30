@@ -160,6 +160,34 @@ export function pipelineMermaid(root: PipelineNode, states: Record<string, strin
 
 let mermaidCounter = 0;
 
+/**
+ * Run `fn` with the global AMD `define` hidden.
+ *
+ * @monaco-editor/react loads Monaco's AMD loader (vs/loader.js), which installs `window.define`.
+ * Mermaid bundles fastdom / fastdom-promised, whose UMD wrappers test `typeof define` before
+ * `module` and so call an anonymous `define(...)` when it exists. Monaco's loader then throws
+ * "Can only have one anonymous define call per script file". It happens only after an editor
+ * was opened. Hiding `define` makes them take the CommonJS branch the bundler wrapped them in.
+ * Mermaid loads its diagram chunks lazily during render, so render goes inside too.
+ */
+let amdHidden = 0;
+let savedDefine: unknown;
+async function withoutAmdDefine<T>(fn: () => Promise<T>): Promise<T> {
+    const w = window as unknown as { define?: unknown };
+    if (amdHidden++ === 0) {
+        savedDefine = w.define;
+        w.define = undefined;
+    }
+    try {
+        return await fn();
+    } finally {
+        if (--amdHidden === 0 && savedDefine !== undefined) {
+            w.define = savedDefine;
+            savedDefine = undefined;
+        }
+    }
+}
+
 /** The pipeline graph, rendered by mermaid (loaded on first use) */
 export const PipelineGraph: React.FC<{ definition: PipelineNode; states?: Record<string, string> }> = ({ definition, states }) => {
     const { colorMode } = useColorMode();
@@ -173,9 +201,11 @@ export const PipelineGraph: React.FC<{ definition: PipelineNode; states?: Record
         let cancelled = false;
         (async () => {
             try {
-                const mermaid = (await import('mermaid')).default;
-                mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict', flowchart: { htmlLabels: true } });
-                const { svg: out } = await mermaid.render(`bujang-pipeline-${baseId}-${mermaidCounter++}`, source);
+                const { svg: out } = await withoutAmdDefine(async () => {
+                    const mermaid = (await import('mermaid')).default;
+                    mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict', flowchart: { htmlLabels: true } });
+                    return mermaid.render(`bujang-pipeline-${baseId}-${mermaidCounter++}`, source);
+                });
                 if (!cancelled) { setSvg(out); setError(null); }
             } catch (e) {
                 if (!cancelled) setError((e as Error).message || String(e));

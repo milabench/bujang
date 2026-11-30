@@ -27,6 +27,21 @@ USER_FILE = "config.yaml"
 
 # fields of the user file the settings page edits; the ones read only at startup need a restart
 EDITABLE = ("local_cache", "workdir", "database_url")
+
+# what the tables of the databases hold (settings page)
+TABLES = {
+    # SQLAlchemy (database_url / the host's database)
+    "scheduled_jobs": "cron-scheduled job definitions",
+    "scheduled_job_runs": "each submission of a scheduled job",
+    # state.db
+    "jobs": "index of the job folders (rebuilt from jobs/ when deleted)",
+    "links": "what the organizer folders hold (rebuilt from jobs/)",
+    "kv": "small state: rate limits, leases, sync times, update check",
+    "activity": "agent activity log (MCP calls and notes)",
+    "tasks": "background tasks running now",
+    "task_runs": "history of the background tasks (pruned after task_history_days)",
+    "sync_queue": "rsyncs waiting for their cluster (one per cluster at a time)",
+}
 RESTART = ("local_cache", "database_url")
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -267,7 +282,35 @@ class SettingsService:
 
         if self.bujang.has_database and info["error"] is None:
             info["tables"], info["error"] = self._tables(info)
+        for table in info["tables"]:
+            table["description"] = TABLES.get(table["name"])
+        info["local"] = self._local_databases()
         return info
+
+    def _local_databases(self) -> list[dict]:
+        """The SQLite files of the local cache: state.db (index, tasks, ...) and fakeslurm.db"""
+        from .state import sqlite_tables
+
+        out = []
+        for name, what in (
+            ("state.db", "the index of jobs/, small state, agent activity, background tasks and their history"),
+            ("fakeslurm.db", "the fake Slurm of the local clusters"),
+        ):
+            path = os.path.join(self.bujang.local_cache, name)
+            entry = {"name": name, "path": path, "description": what, "exists": os.path.exists(path),
+                     "size": None, "tables": [], "error": None}  # fmt: skip
+            if entry["exists"]:
+                try:
+                    entry["size"] = sum(
+                        os.path.getsize(p) for p in (path, path + "-wal", path + "-shm") if os.path.exists(p)
+                    )
+                    entry["tables"] = [
+                        {**t, "exists": True, "description": TABLES.get(t["name"])} for t in sqlite_tables(path)
+                    ]
+                except Exception as exc:
+                    entry["error"] = f"cannot read the tables ({type(exc).__name__})"
+            out.append(entry)
+        return out
 
     def _tables(self, info) -> tuple[list[dict], str | None]:
         from sqlalchemy import func, inspect, select

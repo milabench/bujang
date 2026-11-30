@@ -3,13 +3,13 @@
     bujang slurm serve --port 8001 --shims ~/bin/fakeslurm   # the fake slurm server alone, and its shims
     bujang slurm sbatch --wrap 'echo hi'        # sbatch, squeue, sacct, scontrol, scancel, sinfo
     bujang slurm squeue
-    bujang slurm shims ~/bin/fakeslurm --url http://127.0.0.1:8000/api/fakeslurm
+    bujang slurm shims ~/bin/fakeslurm --url http://127.0.0.1:8765/api/fakeslurm
 
 The fake slurm is a server (bujang.server.fakeslurm): `bujang serve` serves it next to the bujang
 API, `bujang slurm serve` alone; it keeps its jobs in its own SQLite file (<local cache>/fakeslurm.db
 for bujang, $BUJANG_FAKE_SLURM_DB or ~/.local/share/bujang/fakeslurm.db alone) and runs them. The
 commands, here and in the shims (sbatch, squeue, ... scripts to put first in PATH), only send their
-command line to it: $BUJANG_FAKE_SLURM_URL, or --url (default http://127.0.0.1:8000/api/fakeslurm).
+command line to it: $BUJANG_FAKE_SLURM_URL, or --url (default http://127.0.0.1:8765/api/fakeslurm).
 """
 
 from __future__ import annotations

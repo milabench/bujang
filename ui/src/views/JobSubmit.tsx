@@ -16,7 +16,7 @@ import {
     Spinner,
     Icon,
 } from '@chakra-ui/react';
-import { LuCheck, LuX, LuLock, LuCalendar } from 'react-icons/lu';
+import { LuCheck, LuX, LuLock, LuCalendar, LuPaperclip } from 'react-icons/lu';
 import { toaster } from '../toast';
 import { MonacoEditor } from '../components/MonacoEditor';
 import type { MonacoCodeEditor } from '../components/MonacoEditor';
@@ -30,8 +30,76 @@ import {
     saveSlurmTemplate,
     testSlurmSecret,
     createScheduledJob,
+    fileToAttachment,
 } from '../api';
 import type { SlurmProfile, SlurmJob, ApiError, ScheduledJob } from '../types';
+
+const formatSize = (n: number) =>
+    n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`;
+
+/** Name of an attached file in input/: its path inside a picked folder, else its name */
+const attachmentName = (file: File) => (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+
+/**
+ * Files sent with the job: copied to <job folder>/input/ on the cluster before the job starts,
+ * the script finds them in $JR_INPUT_DIR.
+ */
+const AttachmentsCard: React.FC<{ files: File[]; onChange: (files: File[]) => void }> = ({ files, onChange }) => {
+    const fileInput = useRef<HTMLInputElement>(null);
+    const folderInput = useRef<HTMLInputElement>(null);
+    const add = (list: FileList | null) => {
+        if (!list) return;
+        const byName = new Map(files.map(f => [attachmentName(f), f]));
+        Array.from(list).forEach(f => byName.set(attachmentName(f), f));
+        onChange(Array.from(byName.values()));
+    };
+    const total = files.reduce((n, f) => n + f.size, 0);
+    return (
+        <Card.Root bg="var(--color-bg-card)" borderWidth="1px" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm" p={4}>
+            <VStack align="stretch" gap={3}>
+                <HStack justify="space-between" wrap="wrap" gap={2}>
+                    <Heading size="sm" fontWeight="semibold" color="var(--color-text)">
+                        <HStack gap={2}><LuPaperclip /> Attached files</HStack>
+                    </Heading>
+                    <HStack gap={2}>
+                        <Button size="xs" variant="outline" onClick={() => fileInput.current?.click()}>Add files</Button>
+                        <Button size="xs" variant="outline" onClick={() => folderInput.current?.click()}>Add a folder</Button>
+                    </HStack>
+                </HStack>
+                <input ref={fileInput} type="file" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ''; }} />
+                <input
+                    ref={folderInput}
+                    type="file"
+                    multiple
+                    hidden
+                    {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                    onChange={(e) => { add(e.target.files); e.target.value = ''; }}
+                />
+                <Text fontSize="xs" color="var(--color-text-muted)">
+                    Copied to <code>input/</code> of the job folder on the cluster before the job starts: the script reads
+                    them from <code>$JR_INPUT_DIR</code> and writes its results to <code>$JR_OUTPUT_DIR</code>.
+                </Text>
+                {files.length > 0 && (
+                    <VStack align="stretch" gap={1}>
+                        {files.map(f => (
+                            <HStack key={attachmentName(f)} justify="space-between" fontSize="sm">
+                                <Text fontFamily="mono" fontSize="xs" color="var(--color-text)" truncate>input/{attachmentName(f)}</Text>
+                                <HStack gap={2} flexShrink={0}>
+                                    <Text fontSize="xs" color="var(--color-text-muted)">{formatSize(f.size)}</Text>
+                                    <Button size="2xs" variant="ghost" aria-label={`Remove ${attachmentName(f)}`}
+                                            onClick={() => onChange(files.filter(x => x !== f))}>
+                                        <LuX />
+                                    </Button>
+                                </HStack>
+                            </HStack>
+                        ))}
+                        <Text fontSize="xs" color="var(--color-text-muted)">{files.length} files, {formatSize(total)} in all</Text>
+                    </VStack>
+                )}
+            </VStack>
+        </Card.Root>
+    );
+};
 
 const CRON_PRESETS: { label: string; cron: string }[] = [
     { label: 'Daily at midnight',       cron: '0 0 * * *' },
@@ -111,6 +179,33 @@ interface ClusterOption {
     ssh: string;
 }
 
+/** The last cluster / profile / template picked on the submit page, restored on the next visit */
+const SUBMIT_SELECTION_KEY = 'bujang-submit-selection';
+
+interface SavedSelection {
+    cluster?: string;
+    profile?: string;
+    template?: string;
+}
+
+function loadSavedSelection(): SavedSelection {
+    try {
+        const raw = localStorage.getItem(SUBMIT_SELECTION_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+function saveSelection(selection: SavedSelection): void {
+    try {
+        localStorage.setItem(SUBMIT_SELECTION_KEY, JSON.stringify(selection));
+    } catch {
+        // storage unavailable (private window, blocked site data): the URL still keeps the selection
+    }
+}
+
 interface JobSubmissionFormProps {
     templates?: string[];
     profiles: SlurmProfile[];
@@ -135,12 +230,15 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
     const queryClient = useQueryClient();
 
     const [searchParams, setSearchParams] = useSearchParams();
-    // read once: the URL is then written from the selection
-    const [urlSelection] = useState(() => ({
-        cluster: syncUrl ? searchParams.get('cluster') : null,
-        profile: syncUrl ? searchParams.get('profile') : null,
-        template: syncUrl ? searchParams.get('template') : null,
-    }));
+    // read once: the URL is then written from the selection.
+    // URL first, then the last selection saved in localStorage, then the defaults.
+    const [urlSelection] = useState(() => {
+        if (!syncUrl) return { cluster: null, profile: null, template: null };
+        const saved = loadSavedSelection();
+        const fromUrl = searchParams.has('cluster') || searchParams.has('profile') || searchParams.has('template');
+        const pick = (key: keyof SavedSelection) => (fromUrl ? searchParams.get(key) : saved[key] ?? null);
+        return { cluster: pick('cluster'), profile: pick('profile'), template: pick('template') };
+    });
 
     // No form state needed - we'll build the data on-demand from refs
 
@@ -156,6 +254,9 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
     const [exclusive, setExclusive] = useState<boolean>(false);
     // sbatch arguments without a form field (--gpus, --tmp, ...), space separated
     const [extraArgs, setExtraArgs] = useState<string>('');
+
+    // Files sent with the job (input/ of the job folder)
+    const [attachments, setAttachments] = useState<File[]>([]);
 
     // Schedule state
     const [scheduleName, setScheduleName] = useState<string>('');
@@ -176,6 +277,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
             });
             queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
             queryClient.invalidateQueries({ queryKey: ['slurm-persisted-jobs'] });
+            setAttachments([]);
             if (onClose) onClose();
         },
         onError: (error: ApiError) => {
@@ -470,13 +572,23 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
         return result;
     };
 
-    const handleSubmitJob = () => {
+    const handleSubmitJob = async () => {
+        let files;
+        try {
+            files = attachments.length
+                ? await Promise.all(attachments.map(f => fileToAttachment(f, attachmentName(f))))
+                : undefined;
+        } catch (error) {
+            toaster.create({ title: 'Cannot read the attached files', description: String(error), type: 'error', duration: 5000 });
+            return;
+        }
         submitJobMutation.mutate({
             script: editorRef.current?.getValue() || '',
             job_name: jobNameRef.current?.value || 'bujang_job',
             cluster: selectedCluster,
             sbatch_args: _collectSbatchArgs(),
             script_args: _collectScriptArgs(),
+            files,
         });
     };
 
@@ -575,8 +687,8 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
             return;
         }
 
-        // No initialData: apply the profile / template the URL selects, once they are loaded.
-        // No URL selection: nothing is preselected.
+        // No initialData: apply the profile / template the URL (or the saved selection) picks,
+        // once they are loaded. Neither: nothing is preselected.
         const defaultProfile = urlSelection.profile ?? '';
         const defaultTemplate = urlSelection.template ?? '';
 
@@ -591,7 +703,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps -- handleProfileSelect/handleTemplateSelect/selectedProfile/selectedTemplate intentionally excluded: this is a run-once (per initialData/profiles/templates arrival) effect guarded by ref flags; the handlers are recreated every render and adding them (or the state they set) as deps would just cause redundant re-invocations, not additional side effects, but wrapping them in useCallback risks changing their identity semantics elsewhere in this large form -- not worth the risk for a mount-time-only effect.
     }, [initialData, profiles, templates]);
 
-    // Selection -> URL (replace: no history entry per click)
+    // Selection -> URL (replace: no history entry per click) and localStorage
     useEffect(() => {
         if (!syncUrl) return;
         setSearchParams((prev) => {
@@ -602,6 +714,12 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
             set('template', selectedTemplate);
             return next;
         }, { replace: true });
+        // don't save while a restored profile / template waits for its list to load: it is still
+        // empty, and saving it would wipe the saved selection if the page is left before that
+        const profilePending = !selectedProfile && !!urlSelection.profile && !defaultProfileApplied.current;
+        const templatePending = !selectedTemplate && !!urlSelection.template && !defaultTemplateApplied.current;
+        if (profilePending || templatePending) return;
+        saveSelection({ cluster: selectedCluster, profile: selectedProfile, template: selectedTemplate });
     }, [syncUrl, selectedCluster, selectedProfile, selectedTemplate, setSearchParams]);
 
     // Minimal state only for displaying script args section (not for values)
@@ -1157,6 +1275,9 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
 
                             </VStack>
                         </Card.Root>
+
+                        {/* Files sent with the job */}
+                        <AttachmentsCard files={attachments} onChange={setAttachments} />
                     </VStack>
 
                     {/* Right Column - Script Editor */}

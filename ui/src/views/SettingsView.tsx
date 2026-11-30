@@ -9,7 +9,6 @@ import {
     Badge,
     Table,
     Spinner,
-    Card,
     Grid,
     Code,
     Input,
@@ -19,6 +18,7 @@ import {
     Alert,
 } from '@chakra-ui/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import {
     LuDatabase,
     LuFolder,
@@ -44,6 +44,7 @@ import {
 } from '../api';
 import type {
     ApiError,
+    SettingsDatabaseTable,
     SettingsField,
     SettingsInfo,
     SettingsOrigin,
@@ -56,6 +57,8 @@ import type {
 } from '../types';
 import { toaster } from '../toast';
 import { Tooltip } from '../components/tooltip';
+import { LinkableCard, Steps, useHashScroll } from '../components/LinkableCard';
+import { useBujangPaths } from '../context';
 import { usePageTitle } from '../hooks/usePageTitle';
 
 const SETTINGS_KEY = ['bujang-settings'];
@@ -73,30 +76,48 @@ const fail = (title: string) => (error: unknown) =>
 
 // ─── Layout pieces ──────────────────────────────────────────────────
 
-const Section: React.FC<{
-    icon: React.ReactNode;
-    title: string;
-    subtitle?: React.ReactNode;
-    actions?: React.ReactNode;
-    children: React.ReactNode;
-}> = ({ icon, title, subtitle, actions, children }) => (
-    <Card.Root bg="var(--color-bg-card)" border="1px solid" borderColor="var(--color-border)">
-        <Card.Header pb={2}>
-            <HStack justify="space-between" align="start" gap={4} wrap="wrap">
-                <VStack align="start" gap={1}>
-                    <HStack gap={2} color="var(--color-text)">
-                        {icon}
-                        <Heading size="md">{title}</Heading>
-                    </HStack>
-                    {subtitle && <Text fontSize="sm" color="var(--color-text-muted)">{subtitle}</Text>}
-                </VStack>
-                {actions}
-            </HStack>
-        </Card.Header>
-        <Card.Body pt={2}>
-            <VStack align="stretch" gap={4}>{children}</VStack>
-        </Card.Body>
-    </Card.Root>
+/** A card of the page, linkable: /settings#<id> (SECTIONS) */
+const Section = LinkableCard;
+
+/** The cards of the page, in order: their ids are the URL hashes (/settings#ssh) */
+const SECTIONS: { id: string; label: string }[] = [
+    { id: 'general', label: 'General' },
+    { id: 'ssh', label: 'SSH' },
+    { id: 'secrets', label: 'Secrets' },
+    { id: 'folders', label: 'Folders' },
+    { id: 'database', label: 'Database' },
+];
+
+const formatBytes = (n: number | null | undefined) => {
+    if (n == null) return '—';
+    if (n < 1024) return `${n} B`;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let v = n / 1024;
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+};
+
+/** Tables of a database and their rows */
+const TablesTable: React.FC<{ tables: SettingsDatabaseTable[] }> = ({ tables }) => (
+    <Table.Root size="sm" variant="outline">
+        <Table.Header>
+            <Table.Row>
+                <Table.ColumnHeader>Table</Table.ColumnHeader>
+                <Table.ColumnHeader>Holds</Table.ColumnHeader>
+                <Table.ColumnHeader textAlign="end">Rows</Table.ColumnHeader>
+            </Table.Row>
+        </Table.Header>
+        <Table.Body>
+            {tables.map(t => (
+                <Table.Row key={t.name}>
+                    <Table.Cell fontFamily="mono" fontSize="xs">{t.name}</Table.Cell>
+                    <Table.Cell fontSize="xs" color="var(--color-text-muted)">{t.description || '—'}</Table.Cell>
+                    <Table.Cell textAlign="end">{t.exists ? t.rows ?? '?' : <Badge size="sm">not created</Badge>}</Table.Cell>
+                </Table.Row>
+            ))}
+        </Table.Body>
+    </Table.Root>
 );
 
 /** Label / value rows */
@@ -177,7 +198,7 @@ const GeneralCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
     else if (mcp.disabled) mcpText = <Text>off (<Mono>--no-mcp</Mono>)</Text>;
     else mcpText = <Text color="var(--color-text-muted)">not served by this app</Text>;
     return (
-        <Section icon={<LuInfo />} title="General">
+        <Section id="general" icon={<LuInfo />} title="General">
             <KV
                 rows={[
                     ['bujang version', <Mono key="v">{g.version}</Mono>],
@@ -272,6 +293,7 @@ const FoldersCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
 
     return (
         <Section
+            id="folders"
             icon={<LuFolder />}
             title="Folders"
             subtitle={<>Saved to the user file, like <Code fontSize="xs">bujang init</Code>.</>}
@@ -374,10 +396,16 @@ const DatabaseCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
 
     return (
         <Section
+            id="database"
             icon={<LuDatabase />}
             title="Database"
-            subtitle="Scheduled jobs and their runs. Job folders do not depend on it."
+            subtitle={<>
+                The scheduled jobs live in the database below (SQLAlchemy: <Code fontSize="xs">database_url</Code> or
+                the host's); everything else bujang keeps in the SQLite files of the job folder. The job folders do not
+                depend on either: delete <Code fontSize="xs">state.db</Code> and its index is rebuilt.
+            </>}
         >
+            <SubHeading>Scheduled jobs database</SubHeading>
             <KV
                 rows={[
                     ['URL', db.url ? <Mono>{db.url}</Mono> : <Text color="var(--color-text-muted)">no database (scheduled jobs off)</Text>],
@@ -391,24 +419,7 @@ const DatabaseCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
                 ]}
             />
             {db.error && <Text fontSize="sm" color="var(--color-status-failed)">{db.error}</Text>}
-            {db.tables.length > 0 && (
-                <Table.Root size="sm" variant="outline" maxW="480px">
-                    <Table.Header>
-                        <Table.Row>
-                            <Table.ColumnHeader>Table</Table.ColumnHeader>
-                            <Table.ColumnHeader textAlign="end">Rows</Table.ColumnHeader>
-                        </Table.Row>
-                    </Table.Header>
-                    <Table.Body>
-                        {db.tables.map(t => (
-                            <Table.Row key={t.name}>
-                                <Table.Cell fontFamily="mono" fontSize="xs">{t.name}</Table.Cell>
-                                <Table.Cell textAlign="end">{t.exists ? t.rows ?? '?' : <Badge size="sm">not created</Badge>}</Table.Cell>
-                            </Table.Row>
-                        ))}
-                    </Table.Body>
-                </Table.Root>
-            )}
+            {db.tables.length > 0 && <TablesTable tables={db.tables} />}
             {!db.host_provided && (
                 <Field.Root>
                     <Field.Label color="var(--color-text)">database_url in the user file</Field.Label>
@@ -441,6 +452,19 @@ const DatabaseCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
                     </Field.HelperText>
                 </Field.Root>
             )}
+            {(db.local || []).map(local => (
+                <Box key={local.name} borderTopWidth="1px" borderColor="var(--color-border)" pt={4}>
+                    <HStack gap={2} wrap="wrap" mb={1}>
+                        <SubHeading>{local.name}</SubHeading>
+                        {local.exists ? <Badge size="sm" variant="subtle">{formatBytes(local.size)}</Badge> : <Badge size="sm">not created yet</Badge>}
+                    </HStack>
+                    <Text fontSize="sm" color="var(--color-text-muted)" mb={2}>
+                        SQLite, <Mono>{local.path}</Mono>: {local.description}.
+                    </Text>
+                    {local.error && <Text fontSize="sm" color="var(--color-status-failed)">{local.error}</Text>}
+                    {local.tables.length > 0 && <TablesTable tables={local.tables} />}
+                </Box>
+            ))}
         </Section>
     );
 };
@@ -676,10 +700,40 @@ const SshCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
 
     return (
         <Section
+            id="ssh"
             icon={<LuTerminal />}
             title="SSH"
             subtitle={<>The ssh config entries the plugins ship, like <Code fontSize="xs">bujang ssh</Code>.</>}
         >
+            <Steps
+                steps={[
+                    {
+                        title: 'Fill in your values',
+                        body: <>In each plugin below, give the values it asks for (your cluster username, ...).</>,
+                    },
+                    {
+                        title: 'Preview, then apply',
+                        body: <>
+                            <b>Preview install</b> shows what changes in your ssh config, <b>Apply install</b> writes
+                            it (the file is backed up first).
+                        </>,
+                    },
+                    {
+                        title: 'Log in once from a terminal',
+                        body: <>
+                            On clusters with two-factor authentication, run <Code fontSize="xs">ssh &lt;host&gt;</Code> once
+                            and approve the prompt: bujang reuses that connection and never prompts.
+                        </>,
+                    },
+                    {
+                        title: 'Test the connections',
+                        body: <>
+                            <b>Test</b> at the bottom of this card checks ssh, Slurm and the remote folder of each cluster;
+                            each failure comes with a hint.
+                        </>,
+                    },
+                ]}
+            />
             <Field.Root>
                 <Field.Label color="var(--color-text)">ssh config file</Field.Label>
                 <HStack w="100%">
@@ -781,6 +835,7 @@ const SecretsCard: React.FC<{ writable: boolean }> = ({ writable }) => {
 
     return (
         <Section
+            id="secrets"
             icon={<LuKeyRound />}
             title="Secrets"
             subtitle={<>Used in job scripts as <Code fontSize="xs">{'{{ secrets.NAME }}'}</Code>. Values are never shown.</>}
@@ -877,7 +932,9 @@ const SecretsCard: React.FC<{ writable: boolean }> = ({ writable }) => {
 
 export const SettingsView: React.FC = () => {
     usePageTitle('Settings');
+    const paths = useBujangPaths();
     const { data: info, isLoading, error } = useQuery<SettingsInfo>({ queryKey: SETTINGS_KEY, queryFn: getSettings });
+    useHashScroll(!!info);
 
     return (
         <Box p={6} maxW="1100px">
@@ -888,19 +945,26 @@ export const SettingsView: React.FC = () => {
                     ? <Badge colorPalette="green" variant="subtle">editable</Badge>
                     : <Badge variant="outline"><LuLock /> read-only</Badge>)}
             </HStack>
-            <Text mb={6} color="var(--color-text-muted)">
+            <Text mb={3} color="var(--color-text-muted)">
                 Where bujang keeps the jobs, its database, the ssh setup of the clusters and the secrets of the scripts.
             </Text>
+            <HStack mb={6} gap={2} wrap="wrap" fontSize="sm">
+                {SECTIONS.map(s => (
+                    <Link key={s.id} to={paths.settings(s.id)}>
+                        <Badge variant="outline" cursor="pointer">{s.label}</Badge>
+                    </Link>
+                ))}
+            </HStack>
             {isLoading && <Spinner />}
             {error && <Text color="var(--color-status-failed)">{errorMessage(error)}</Text>}
             {info && (
                 <VStack align="stretch" gap={6}>
                     {!info.writable && <ReadOnlyNote reason={info.read_only_reason} />}
                     <GeneralCard info={info} />
-                    <FoldersCard info={info} />
-                    <DatabaseCard info={info} />
                     <SshCard info={info} />
                     <SecretsCard writable={info.writable} />
+                    <FoldersCard info={info} />
+                    <DatabaseCard info={info} />
                 </VStack>
             )}
         </Box>

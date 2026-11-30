@@ -15,6 +15,7 @@
 #   PENDING RUNNING COMPLETED FAILED DEPENDENCY_FAILED
 export JR_JOB_ID=@JOB_ID@
 export JR_JOB_DIR="$(eval echo @JOB_DIR@)"
+export JR_INPUT_DIR="$JR_JOB_DIR/input" JR_OUTPUT_DIR="$JR_JOB_DIR/output"
 cd "$JR_JOB_DIR"
 mkdir -p meta
 

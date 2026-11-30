@@ -6,7 +6,7 @@ anything, install anything on the cluster, run a database server or need admin r
 
 ```bash
 uv tool install bujang
-bujang init && bujang serve      # http://127.0.0.1:8000: UI + API + MCP endpoint
+bujang init && bujang serve      # http://127.0.0.1:8765: UI + API + MCP endpoint
 ```
 
 The only requirement: `ssh <cluster>` works without a prompt (keys, an agent, or a
@@ -26,6 +26,8 @@ ControlMaster for clusters with MFA).
   jobs with the same code as the UI. The agent knows the cluster's limits before it starts,
   so it makes fewer mistakes and uses fewer turns and tokens. You follow what it does on
   the Agent Activity page.
+* **Unify multiple clusters under one UI**, no more per cluster environment management
+  
 
 ## Features
 
@@ -51,13 +53,17 @@ ControlMaster for clusters with MFA).
 ```bash
 uv tool install bujang          # the standalone server: API + UI + MCP
 uv add "bujang[mila]"           # + the Mila clusters plugin
-pip install "bujang[flask]"     # + the Flask adapter
 ```
+
+* Browse to `http://127.0.0.1:8765/settings#ssh`
+* Add SSH entries
+* Make sure ssh works
+* Add Huggingface token/secrets
 
 Connect an agent:
 
 ```bash
-claude mcp add --transport http bujang http://127.0.0.1:8000/mcp --header "X-Agent-Name: my-agent"
+claude mcp add --transport http bujang http://127.0.0.1:8765/mcp --header "X-Agent-Name: my-agent"
 ```
 
 ## Documentation

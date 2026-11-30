@@ -41,6 +41,12 @@ import type {
     SshPlan,
     SshPlanRequest,
     SshTestResponse,
+    JobAttachment,
+    JanitorOverview,
+    JanitorRun,
+    JanitorCleanupInfo,
+    JanitorArchiveResult,
+    JanitorStaleResult,
 } from './types';
 
 export const DEFAULT_API_BASE = '/api/slurm';
@@ -369,6 +375,8 @@ export const submitSlurmJob = async (request: {
     export?: string;
     nodelist?: string;
     dependency?: [string, string][];
+    /** Files for the job: <job folder>/input/<name> on the cluster before it starts ($JR_INPUT_DIR). */
+    files?: JobAttachment[];
 }): Promise<SlurmJobSubmitResponse> => {
     try {
         const response = await api.post('/submit', request);
@@ -803,6 +811,68 @@ export const getAgentActivity = async (
                 limit: params.limit ?? 500,
             },
         });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** A browser File as a submission attachment (base64). */
+export const fileToAttachment = (file: File, name: string = file.name): Promise<JobAttachment> =>
+    new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(reader.error);
+        reader.onload = () => {
+            const url = String(reader.result);
+            resolve({ name, content: url.slice(url.indexOf(',') + 1) });
+        };
+        reader.readAsDataURL(file);
+    });
+
+// ─── Janitor ───────────────────────────────────────────────────────
+
+export const getJanitor = async (): Promise<JanitorOverview> => {
+    try {
+        const response = await api.get('/janitor');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getJanitorHistory = async (
+    params: { name?: string; kind?: string; cluster?: string; status?: string; since?: number; limit?: number } = {},
+): Promise<{ runs: JanitorRun[] }> => {
+    try {
+        const response = await api.get('/janitor/history', { params });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getJanitorCleanup = async (): Promise<JanitorCleanupInfo> => {
+    try {
+        const response = await api.get('/janitor/cleanup');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const janitorArchive = async (
+    body: { organizer: string; value?: string | null; dry_run: boolean },
+): Promise<JanitorArchiveResult> => {
+    try {
+        const response = await api.post('/janitor/archive', body);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const janitorRemoveStale = async (
+    body: { older_than_days: number; dry_run: boolean },
+): Promise<JanitorStaleResult> => {
+    try {
+        const response = await api.post('/janitor/remove-stale', body);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const janitorPrune = async (): Promise<{ removed: number }> => {
+    try {
+        const response = await api.post('/janitor/prune');
         return response.data;
     } catch (error) { return handleError(error); }
 };

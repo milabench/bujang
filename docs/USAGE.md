@@ -37,7 +37,7 @@ Extras: `flask` (the Flask adapter), `mila` (`contrib/bujang-mila`), `mcp` (`req
 ```bash
 bujang init                          # pick the job folder (asks; default: the current folder)
 bujang secret add HF_TOKEN           # hidden prompt; scripts use {{ secrets.HF_TOKEN }}
-bujang serve                         # http://127.0.0.1:8000: API + UI + MCP endpoint at /mcp
+bujang serve                         # http://127.0.0.1:8765: API + UI + MCP endpoint at /mcp
 bujang serve --config ~/clusters.yaml --port 8080
 bujang serve --no-mcp                # without the MCP endpoint
 bujang cleanup --dry-run             # old job folders of the local cache without data
@@ -71,6 +71,10 @@ prompt (asked twice), or from stdin with `--stdin` (`pass show hf | bujang secre
 environment variable of the same name wins over the file: the command warns about it.
 
 ## SSH setup (`bujang ssh`)
+
+The same steps, with buttons, are on the Settings page: send someone `<server>/settings#ssh` (every
+card of the Settings and Janitor pages has such a link, the icon next to its title copies it).
+
 
 Plugins can ship the `~/.ssh/config` entries of their clusters. `bujang ssh` manages them:
 
@@ -124,6 +128,40 @@ call them. The secret routes (`/secrets/set`, `/secrets/delete/<name>`) keep the
 not look at the flag. A host that serves MCP somewhere else sets `BujangConfig(mcp_url=...)` (or the
 UI's `<BujangProvider mcpUrl=...>`) so the Agent Activity page shows where agents connect.
 
+## Janitor page
+
+`/janitor` shows what bujang does in the background and what it costs the clusters. Each card has a
+link (the icon next to its title, `/janitor#clusters`):
+
+* **Running now**: the tasks in progress (rsync, ssh, book keeping, a cleanup) and the **sync queue**: the
+  rsyncs of a cluster run one at a time, first come first served, shared by the server and the CLI
+  commands (`state.db` `sync_queue`). A page that needs a fresh copy (the logs of a job) waits 10 seconds
+  at most behind a long rsync, then shows the local copy.
+* **Periodic jobs**: what runs on its own, its next run, how the last one went and the data it moved.
+  `job sync` (every `sync_interval`, 30 s) pulls the job folders of the clusters that have unfinished jobs and
+  updates the index the jobs page reads; it is a file sync, not a database sync. It skips a cluster that had
+  a full rsync less than `0.8 × sync_interval` ago (by the book keeping, a Refresh), so a cluster sees one
+  rsync per interval at most. `book_keeping` (hourly) does the full rsync, fetches the accounting of the
+  finished jobs and removes their folders on the cluster.
+* **Cluster load**: the calls to each cluster over the last 24 hours, the time they took, the time spent
+  waiting in the queue and the data moved (↓ to this machine, ↑ to the cluster). rsyncs run with `--stats`,
+  so their bytes are exact; scp counts the files it uploads, ssh the command and its output. The early
+  syncs a user asks for on the job page (**Early sync**: the results of a running job, straight from its
+  compute node) count for the job's cluster and show as `pull ← <node>` in the runs.
+* **Tasks**: per task, the runs, failures, mean / p95 / max and total time and the data moved over a day or a
+  week (a sync or a book keeping pass adds up the bytes of its rsyncs), filtered by kind and cluster.
+  Requests slower than `slow_request_seconds` are there too, and each submission (`submit`, `rerun`,
+  `submit ssh step`) with the ssh / scp / rsync calls it made added up in it: the upload of the script and
+  hooks, the attached files, the `sbatch`. Opening a job's logs shows as `rsync job` (at most one per job
+  every 30 s).
+* **Runs**: every run, most recent first, with the filters of Tasks (or only the runs of the task clicked
+  there) and a status filter. Kept `task_history_days` (30) days.
+* **Cleanup**: archive an experiment or a group out of `jobs/`, remove the jobs that never ran (see
+  [Job folder](JOB_FOLDER.md#archiving-and-cleanup-janitor-page)).
+
+The routes are `GET /api/slurm/janitor` (the overview), `GET /api/slurm/janitor/history?kind=rsync&cluster=mila`,
+`POST /api/slurm/janitor/archive`, `/remove-stale` and `/prune`.
+
 ## MCP server
 
 `bujang serve` and `bujang dev` serve the MCP endpoint by default, on the same port as the API
@@ -131,7 +169,7 @@ and the UI. Agents submit and monitor jobs through the same code as the UI, and 
 shows up on the Agent Activity page:
 
 ```bash
-claude mcp add --transport http bujang http://127.0.0.1:8000/mcp --header "X-Agent-Name: my-agent"
+claude mcp add --transport http bujang http://127.0.0.1:8765/mcp --header "X-Agent-Name: my-agent"
 ```
 
 `--no-mcp` (or `BUJANG_SERVE_MCP=0`) turns it off. In your own FastAPI app, mount it the same
@@ -140,13 +178,13 @@ way the default server does, and run its session manager in the app lifespan:
 ```python
 from bujang import mcp_server
 
-manager = mcp_server.mount(app, host="127.0.0.1", url="http://127.0.0.1:8000")
+manager = mcp_server.mount(app, host="127.0.0.1", url="http://127.0.0.1:8765")
 # lifespan: async with manager.run(): yield
 ```
 
 It can also run on its own port, as a thread of a Flask or ASGI host
 (`mcp_server.serve_in_background(app)`, port `BUJANG_MCP_PORT`, 5002), or as a separate process
-talking to a bujang server over HTTP (`python -m bujang.mcp_server --url http://127.0.0.1:8000`,
+talking to a bujang server over HTTP (`python -m bujang.mcp_server --url http://127.0.0.1:8765`,
 stdio, or `--http`). The environment variables (`BUJANG_MCP_*`, see `bujang/mcp_server.py`) give
 the defaults, `configure()` overrides them. The MCP server object is created on first use, so
 `name` can be set by the host.

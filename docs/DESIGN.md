@@ -55,7 +55,7 @@ for MFA clusters.
 
   The filesystem is the source of truth: a job is fully described by its folder, so
   nothing depends on a central database. The optional SQLAlchemy tables only hold
-  scheduled-job definitions and run history.
+  scheduled-job definitions and run history (see "Two database layers" below).
 * **Results come back to the laptop.** bujang rsyncs the workdir into a local cache
   periodically (book-keeping), on demand when a job is opened (with rate limiting), and
   before a remote folder is cleaned up. The researcher keeps logs, accounting and
@@ -102,6 +102,8 @@ bujang/
   server/            # framework-agnostic service layer (no flask, no fastapi imports)
     service.py       # class Bujang: one method per HTTP route
     slurm.py, pipeline.py, templates.py, secrets.py, agent.py, scheduled.py, paths.py ...
+    state.py         # state.db (SQLAlchemy Core): job index, links, kv, agent activity, tasks + history, sync queue
+    janitor.py       # background task tracking, per-cluster sync queue, archive / stale cleanups
     sources.py       # YAML discovery and merge: plugins, user files, explicit config
     settings.py      # the user file (`bujang init`) and the /settings routes (SettingsService)
     sshsetup.py      # plugin ssh blocks, install plans and test targets, shared by `bujang ssh`
@@ -123,6 +125,31 @@ bujang/
   scripts/           # prologue/epilogue/runner shell scripts shipped as package data
   defaults/          # built-in config source: profiles.yaml, scripts/common/ (examples, docs/EXAMPLES.md)
 ```
+
+### Two database layers, on purpose
+
+* `bujang/models.py`, **SQLAlchemy** (`scheduled_jobs`, `scheduled_job_runs`): user data a host may
+  want in *its* database. `BujangConfig.database` takes the host's Engine / sessionmaker, the host's
+  alembic owns the migrations (`Base.metadata`), and the backend can be Postgres on a shared server.
+  Nothing else depends on it: no database, no scheduled jobs.
+* `bujang/server/state.py`, **SQLAlchemy Core on its own `MetaData`** (`<local_cache>/state.db`: `jobs`,
+  `links`, `kv`, `activity`, `tasks`, `task_runs`, `sync_queue`): the state of *one local cache*, always SQLite, next to
+  the folders it describes, shared by the server and the CLI processes (WAL, `BEGIN IMMEDIATE`, leases,
+  the sync queue). Most of it is derived from `jobs/` and rebuilt when the schema changes
+  (`INDEX_VERSION`) or the file is deleted, so it needs no alembic; the tables that are not derived
+  (`activity`, the task history) are created when missing, and a column added later is in
+  `_ADDED_COLUMNS` (an `ALTER TABLE` when the file is opened). It never depends on the host's database.
+  The fake Slurm's `fakeslurm.db` (`server/fakeslurm.py`) works the same way.
+
+The split is the point: `state.db` cannot live in a host's Postgres (it belongs to one folder, is shared
+by the local processes and is thrown away and rebuilt), and the scheduled jobs belong where the host
+keeps its data. The cross-process leases and the sync queue rely on SQLite itself: `state.sqlite_engine()` gives every
+connection WAL and a busy timeout and starts every write transaction with `BEGIN IMMEDIATE` (one writer at
+a time across processes); reads use `StateDB.read()`, outside of a transaction. Both layers are SQLAlchemy,
+on different `MetaData` and engines: `state.db`'s tables never reach `Base.metadata`, so a host's alembic
+never sees them.
+New tables go to `state.py` when they describe the local cache or its background work, to `models.py`
+only when they are user data a host would want to own.
 
 ### Rules
 * `bujang.server` must import neither flask nor fastapi. Both adapters are thin:

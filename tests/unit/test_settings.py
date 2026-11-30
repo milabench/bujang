@@ -514,7 +514,7 @@ def test_dev_prints_the_ui_url_first(home, monkeypatch, tmp_path):
     dev.run_dev(ui_dir=ui, out=out)
     lines = [line for line in out.getvalue().splitlines() if line.startswith("bujang dev:")]
     assert lines[0] == "bujang dev: open the UI at http://127.0.0.1:5173"
-    assert lines[1].startswith("bujang dev: API on http://127.0.0.1:8000")
+    assert lines[1].startswith("bujang dev: API on http://127.0.0.1:8765")
 
 
 def test_ssh_test_uses_the_real_runner_by_default(home, monkeypatch):

@@ -143,6 +143,10 @@ environment variable. The common ones:
 | `plugins` | all installed | plugins to load, `BUJANG_PLUGINS=mila`; empty: none |
 | `sync_interval` | `30` | seconds between two syncs of the clusters with running jobs |
 | `book_keeping_interval` | `3600` | seconds between two full syncs and clean-ups of the remote job folders |
+| `task_history_days` | `30` | days of history of the background tasks kept in `state.db` (Janitor page) |
+| `slow_request_seconds` | `1` | requests slower than this go in that history too, `0`: none |
+| `early_sync_timeout` | `300` | seconds the early sync (compute node → this machine) may take |
+| `attachment_max_mb` | `100` | files attached to a submission, in all, `0`: no limit |
 | `experiment_argument` | `EXPERIMENT` | script argument that names the experiment of a job |
 | `organizers` | `clusters`, `experiments` | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
 | `artifact_dirs` | `output`, `runs`, `results` | job sub-folders the UI may serve |
@@ -207,7 +211,7 @@ the regular routes, which reach the fake Slurm through the shims like they reach
 ```bash
 bujang slurm sbatch --wrap 'echo hi'      # the commands by hand, sent to $BUJANG_FAKE_SLURM_URL
 bujang slurm squeue
-bujang slurm shims ~/bin/fakeslurm --url http://127.0.0.1:8000/api/fakeslurm   # forward to a server
+bujang slurm shims ~/bin/fakeslurm --url http://127.0.0.1:8765/api/fakeslurm   # forward to a server
 bujang slurm serve --port 8001 --shims ~/bin/fakeslurm   # the fake Slurm server alone, and its shims
 ```
 

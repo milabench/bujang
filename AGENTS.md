@@ -39,6 +39,10 @@ what is easy to get wrong.
   cluster). Give new call sites a `name=` ("rsync attachments") and, when a page waits on it, a short
   `wait=`. A queued rsync that gives up returns `{"busy": True, "returncode": -1}`: callers must treat it
   like a failed rsync and use the local copy. Do not call `self.runner` directly.
+* Load on the clusters: `min_refresh_interval` (30 s) caps a full rsync per cluster (`_full_rsync_claim`,
+  in state.db, across processes; `force` does not bypass it, `rsync_jobrunner_folder` returns `RSYNC_RECENT`)
+  and the squeue / sinfo the pages trigger (`_throttled`, in memory, shared answer). A new call the UI polls
+  goes through `_throttled` too.
 * Background work: wrap it in `self.janitor.track(name, kind="periodic")` so it shows on the Janitor page;
   periodic APScheduler job ids map to task names in `janitor.PERIODIC`.
 * Job folders can be **archived**: moved out of `jobs/` into `<organizer>/<value>/<id>/` with

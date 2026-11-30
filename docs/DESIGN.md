@@ -199,6 +199,14 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   `POST /settings/ssh/install`, `POST /settings/ssh/remove`, `POST /settings/ssh/test`. The writes
   answer 403 unless `BujangConfig(settings_writable=True)` (`bujang serve` turns it on); no route
   returns a secret value or a database password.
+* ssh login routes (`bujang.sshlogin`): `GET /ssh/connections?cluster=` (the ssh hosts of the
+  clusters and their ControlMaster state, `ssh -O check`, local), `POST /ssh/login {host|cluster}`,
+  `GET /ssh/login/{id}`, `POST /ssh/login/{id}/answer {answer}`, `POST /ssh/login/{id}/cancel`.
+  A login runs `ssh -o BatchMode=no <host> true` with `SSH_ASKPASS` = `bujang/askpass.py`
+  (`SSH_ASKPASS_REQUIRE=force`): each prompt (MFA, password, host key, ProxyJump hops) reaches the
+  server over a private unix socket and the UI answers it; the master stays up (ControlPersist).
+  Only the initial connection changes: every other ssh / rsync / scp is untouched. The answers are
+  never stored or logged; the writes answer 403 unless `settings_writable`.
 * `GET /api/slurm/clusters` lists the merged clusters;
   `GET /api/slurm/config/sources` lists which plugin/file each cluster came from.
 * Scripts: `<root>/<cluster>/*.sh` and `<root>/common/*.sh` (every cluster, searched after the

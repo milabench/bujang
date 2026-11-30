@@ -35,6 +35,18 @@ Built-in organizers:
   of the submission (`POST /submit`, `/pipeline/run`, the MCP `submit_job` / `run_pipeline`
   tools, kept in `meta/experiment.txt`; a run gives it to all its steps), else the `EXPERIMENT`
   argument of the script (the `experiment_argument` setting names another one).
+* `groups`: `groups/<group>/<job id>`, the groups set from the job page (`meta/groups.txt`).
+
+A pipeline run shows once in the experiment and group folders, its steps inside it (the run folder
+links to each step): a step is left out of a folder its run is in. A step grouped on its own (its
+run is not in that group) shows on its own. The filters of the jobs page still list the steps under
+the run's experiment or group. `clusters/` keeps every job. An organizer of your own opts in with
+`nest_steps = True`.
+
+```
+experiments/exp1/run_1  -> ../../jobs/run_1     # 0-prepare -> step_a, 1-train -> step_b inside
+experiments/exp1/other  -> ../../jobs/other     # a job that is not a step
+```
 
 Your own: subclass `Organizer`, give it a folder `name` and a `paths(job)` method.
 
@@ -74,8 +86,10 @@ organize`) gets slower. The **Cleanup** card of the Janitor page (`/janitor#clea
   "value": "exp1", "dry_run": false}`): the job folders move from `jobs/` to
   `experiments/exp1/<job id>/`, replacing the link that was there, with `meta/archived.json` saying where they
   came from. The other organizers link to the new place, the pipeline runs that use them as steps follow,
-  and every page still finds them. A job that is not over, a job still on its cluster (the next rsync would
-  bring it back into `jobs/`) and a pipeline run stay where they are. bujang finds the archived folders again
+  and every page still finds them. A pipeline run moves with its steps: the run to `experiments/exp1/<run id>/`,
+  its steps inside it (`<run id>/<step id>/`, the run's step links point at them). A job that is not over or
+  still on its cluster (the next rsync would bring it back into `jobs/`) stays where it is, and so does a run
+  with such a step. bujang finds the archived folders again
   by their `meta/archived.json` when `state.db` is deleted.
 * **Remove the jobs that never ran** (`POST /api/slurm/janitor/remove-stale {"older_than_days": 7,
   "dry_run": false}`): job folders older than the limit with no log (`log.stdout` / `log.stderr` missing or

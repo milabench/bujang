@@ -92,6 +92,17 @@ class Task:
 _current: ContextVar[Task | None] = ContextVar("bujang_janitor_task", default=None)
 
 
+def _subfolders(path: str) -> list[str]:
+    try:
+        return [
+            c
+            for c in os.listdir(path)
+            if os.path.isdir(os.path.join(path, c)) and not os.path.islink(os.path.join(path, c))
+        ]
+    except OSError:
+        return []
+
+
 def has_archived(path: str) -> bool:
     return os.path.isfile(os.path.join(path, "meta", ARCHIVED_FILE))
 
@@ -323,6 +334,9 @@ class Janitor:
                         continue
                     if has_archived(path):
                         roots.append(os.path.relpath(dirpath, base))
+                        # an archived pipeline run holds its archived steps
+                        if any(has_archived(os.path.join(path, c)) for c in _subfolders(path)):
+                            roots.append(os.path.relpath(path, base))
                     else:
                         keep.append(d)
                 dirnames[:] = keep
@@ -383,8 +397,10 @@ class Janitor:
 
     def archive(self, organizer: str, value: str | None = None, dry_run: bool = True) -> dict:
         """Move the settled jobs of `<organizer>/<value>` (every value when None) out of jobs/ into
-        that folder. A job still on its cluster, not over, already archived, or a pipeline run (its
-        step links) stays where it is. Returns {"moved" | "would_move": [...], "skipped": [...]}"""
+        that folder. A pipeline run moves with its steps: the run to `<value>/<run id>/`, its steps
+        inside it. A job (or a run with a step) still on its cluster, not over or already archived
+        stays where it is. Returns {"moved" | "would_move": [...], "skipped": [...]}: one entry per
+        folder moved (a run, then its steps)"""
         names = {o.name for o in self.bujang.organizers}
         if organizer not in names:
             raise ValueError(f"unknown organizer {organizer!r} (one of {', '.join(sorted(names))})")
@@ -394,43 +410,78 @@ class Janitor:
             if not groups:
                 raise ValueError(f"{organizer}/{value}: no such folder")
         jobs_root = os.path.join(self.bujang.local_cache, JOBS)
-        rows = {r["jr_job_id"]: r for r in self._folder_rows([j for g in groups for j in g["jobs"]])}
+        index = self.bujang.organize.jobs()
+        ids = {j for g in groups for j in g["jobs"]}
+        steps_of = {j: [s.id for s in index[j].steps] for j in ids if j in index and index[j].kind == PIPELINE_KIND}
+        rows = {r["jr_job_id"]: r for r in self._folder_rows(list(ids | {s for v in steps_of.values() for s in v}))}
 
-        plan, skipped = [], []
+        def problem(jr, step=False):
+            row = rows.get(jr)
+            if row is None:
+                return "not in the index"
+            if not row["folder"].startswith(jobs_root + os.sep):
+                return "already archived"
+            if not row["settled"]:
+                return "not over"
+            return None
+
+        units, skipped = [], []
         for group in groups:
             target_root = os.path.join(self.bujang.local_cache, organizer, group["value"])
-            for jr in group["jobs"]:
-                row = rows.get(jr)
-                reason = None
-                if row is None:
-                    reason = "not in the index"
-                elif not row["folder"].startswith(jobs_root + os.sep):
-                    reason = "already archived"
-                elif row["kind"] == PIPELINE_KIND:
-                    reason = "pipeline run"
-                elif not row["settled"]:
-                    reason = "not over"
+            members = list(group["jobs"])
+            in_runs = {s for j in members for s in steps_of.get(j, [])}
+            for head in members:
+                if head in in_runs and head not in steps_of:
+                    continue  # moves with its run
+                steps = steps_of.get(head, [])
+                reason = problem(head)
+                if reason is None:
+                    for step in steps:
+                        why = problem(step, step=True)
+                        # a step archived alone already: the run links to where it is
+                        if why and why != "already archived":
+                            reason = f"step {step}: {why}"
+                            break
                 if reason:
-                    skipped.append({"jr_job_id": jr, "value": group["value"], "reason": reason})
+                    skipped.append({"jr_job_id": head, "value": group["value"], "reason": reason})
                     continue
-                plan.append({"jr_job_id": jr, "value": group["value"], "cluster": row.get("cluster"),
-                             "from": row["folder"], "to": os.path.join(target_root, jr)})  # fmt: skip
+                dst = os.path.join(target_root, head)
+                unit = [{"jr_job_id": head, "value": group["value"], "cluster": rows[head].get("cluster"),
+                         "from": rows[head]["folder"], "to": dst}]  # fmt: skip
+                for step in steps:
+                    if problem(step) is None:
+                        unit.append({"jr_job_id": step, "value": group["value"], "cluster": rows[step].get("cluster"),
+                                     "from": rows[step]["folder"], "to": os.path.join(dst, step)})  # fmt: skip
+                units.append(unit)
 
         # a job folder still on the cluster would come back into jobs/ with the next rsync
-        remote = self._on_remote({p["cluster"] or self.bujang.default_cluster_name for p in plan})
+        default = self.bujang.default_cluster_name
+
+        # what to look for on the clusters: the steps of a run (the run itself has no remote folder)
+        def on_cluster(unit):
+            return unit[1:] if len(unit) > 1 else unit
+
+        remote = self._on_remote({p["cluster"] or default for unit in units for p in on_cluster(unit)})
         ready = []
-        for p in plan:
-            listed = remote.get(p["cluster"] or self.bujang.default_cluster_name)
-            if listed is None:
-                skipped.append({"jr_job_id": p["jr_job_id"], "value": p["value"], "reason": "cluster unreachable"})
-            elif p["jr_job_id"] in listed:
-                skipped.append({"jr_job_id": p["jr_job_id"], "value": p["value"], "reason": "still on the cluster"})
+        for unit in units:
+            head = unit[0]
+            reason = None
+            for p in on_cluster(unit):
+                listed = remote.get(p["cluster"] or default)
+                if listed is None:
+                    reason = "cluster unreachable"
+                elif p["jr_job_id"] in listed:
+                    reason = "still on the cluster" if p is head else f"step {p['jr_job_id']}: still on the cluster"
+                if reason:
+                    break
+            if reason:
+                skipped.append({"jr_job_id": head["jr_job_id"], "value": head["value"], "reason": reason})
             else:
-                ready.append(p)
+                ready.append(unit)
 
         rel = lambda path: os.path.relpath(path, self.bujang.local_cache)  # noqa: E731
         if dry_run:
-            return {"would_move": [{**p, "from": rel(p["from"]), "to": rel(p["to"])} for p in ready],
+            return {"would_move": [{**p, "from": rel(p["from"]), "to": rel(p["to"])} for unit in ready for p in unit],
                     "skipped": skipped}  # fmt: skip
 
         moved = []
@@ -438,15 +489,19 @@ class Janitor:
             with self.state.lease("organize", ttl=600, wait=60) as got:
                 if not got:
                     raise RuntimeError("the organizer folders are being updated, try again")
-                for p in ready:
-                    try:
-                        self._move(p)
-                        moved.append({**p, "from": rel(p["from"]), "to": rel(p["to"])})
-                    except OSError as exc:
-                        skipped.append({"jr_job_id": p["jr_job_id"], "value": p["value"], "reason": str(exc)})
+                for unit in ready:
+                    for p in unit:
+                        try:
+                            self._move(p)
+                            moved.append({**p, "from": rel(p["from"]), "to": rel(p["to"])})
+                        except OSError as exc:
+                            skipped.append({"jr_job_id": p["jr_job_id"], "value": p["value"], "reason": str(exc)})
+                            if p is unit[0]:
+                                break  # the run did not move: its steps stay too
             if moved:
-                self._relink_runs({m["jr_job_id"] for m in moved})
                 self.bujang.index_jobs([m["jr_job_id"] for m in moved])
+                # the runs whose step links changed: indexed again (their folder changed)
+                self.bujang.index_jobs(self._relink_runs())
                 self.bujang.organize_jobs()
             task.detail.update(moved=len(moved), skipped=len(skipped))
         return {"moved": moved, "skipped": skipped}
@@ -465,21 +520,27 @@ class Janitor:
             json.dump({"from": os.path.relpath(src, self.bujang.local_cache), "at": time.time()}, fp)
         self._add_archive_root(os.path.dirname(dst))
 
-    def _relink_runs(self, ids: set[str]):
-        """The step links of the pipeline runs follow the jobs that moved"""
+    def _relink_runs(self) -> set[str]:
+        """The step links of the pipeline runs follow their steps (and the runs) that moved: a link
+        that leads nowhere is pointed again at its job folder. Returns the runs changed"""
+        changed = set()
         for run in self.state.jobs(kind=PIPELINE_KIND):
             for dirpath, dirnames, filenames in os.walk(run["folder"]):
                 for name in dirnames + filenames:
                     link = os.path.join(dirpath, name)
-                    if not os.path.islink(link):
+                    if not os.path.islink(link) or os.path.exists(link):
                         continue
                     jr = os.path.basename(os.readlink(link).rstrip("/"))
-                    if jr in ids and not os.path.exists(link):
+                    try:
                         folder = self.bujang.job_dir(jr)
-                        if os.path.isdir(folder):
-                            os.unlink(link)
-                            os.symlink(os.path.relpath(folder, dirpath), link)
+                    except Exception:
+                        continue
+                    if os.path.isdir(folder):
+                        os.unlink(link)
+                        os.symlink(os.path.relpath(folder, dirpath), link)
+                        changed.add(run["jr_job_id"])
                 dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+        return changed
 
     def _is_empty_job(self, folder: str) -> bool:
         """No log (missing or empty log.stdout / log.stderr) and no file in the artifact folders"""

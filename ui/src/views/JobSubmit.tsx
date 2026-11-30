@@ -21,6 +21,7 @@ import { toaster } from '../toast';
 import { MonacoEditor } from '../components/MonacoEditor';
 import type { MonacoCodeEditor } from '../components/MonacoEditor';
 import AutocompleteInput from '../components/AutocompleteInput';
+import { useSshConnectGate } from '../components/SshConnectDialog';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -266,6 +267,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
     const effectiveCron = isCustomCron ? cronCustom : cronPreset;
 
     // Mutations
+    const sshGate = useSshConnectGate();
     const submitJobMutation = useMutation({
         mutationFn: submitSlurmJob,
         onSuccess: (data) => {
@@ -582,14 +584,16 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
             toaster.create({ title: 'Cannot read the attached files', description: String(error), type: 'error', duration: 5000 });
             return;
         }
-        submitJobMutation.mutate({
+        const request = {
             script: editorRef.current?.getValue() || '',
             job_name: jobNameRef.current?.value || 'bujang_job',
             cluster: selectedCluster,
             sbatch_args: _collectSbatchArgs(),
             script_args: _collectScriptArgs(),
             files,
-        });
+        };
+        // a cluster without an open ssh connection (MFA): log in first, then submit
+        await sshGate.ensure(selectedCluster, () => submitJobMutation.mutate(request));
     };
 
     const handleSaveScheduled = () => {
@@ -1388,6 +1392,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                 </Grid>
 
             </VStack>
+            {sshGate.dialog}
         </Box>
     );
 };

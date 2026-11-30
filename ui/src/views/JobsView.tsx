@@ -37,7 +37,6 @@ import {
     getSlurmPersistedJobs,
     cancelSlurmJob,
     rerunSlurmJob,
-    getSlurmClusterStatus,
     getOrganizers,
     getSyncStatus,
     syncNow,
@@ -46,6 +45,7 @@ import { JobImportantStar } from './JobMarks';
 import type { SlurmJob, PersitedJobInfo, ApiError, OrganizerGroups, SyncStatus } from '../types';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { AgentBadge } from './AgentActivityView';
+import { SshConnectButton } from '../components/SshConnectDialog';
 import { NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
 
 type JobsViewProps = Record<string, never>;
@@ -238,15 +238,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         retry: false,
     });
 
-    const { data: clusterStatus, isLoading: clusterStatusLoading } = useQuery({
-        queryKey: ['slurm-cluster-status'],
-        queryFn: getSlurmClusterStatus,
-        refetchOnWindowFocus: false,
-        staleTime: 30000, // Consider data fresh for 30 seconds
-        refetchInterval: 60000, // Refetch every minute
-        retry: false, // Don't retry on error to avoid excessive requests when cluster is down
-    });
-
     // ?clusters=mila&experiments=lr-sweep: the jobs under every chosen value
     const [params, setParams] = useSearchParams();
     const organizerNames = React.useMemo(() => organizers.map((o) => o.name), [organizers]);
@@ -364,56 +355,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                             <Heading size="xl" fontWeight="bold" color="var(--color-text)">
                                 Jobs
                             </Heading>
-                            {clusterStatusLoading ? (
-                                <Tooltip
-                                    positioning={{ placement: 'bottom', offset: { mainAxis: 8 } }}
-                                    content="Checking cluster status..."
-                                >
-                                    <Spinner size="sm" />
-                                </Tooltip>
-                            ) : clusterStatus ? (
-                                <Tooltip
-                                    positioning={{ placement: 'bottom', offset: { mainAxis: 8 } }}
-                                    content={
-                                        clusterStatus.status === 'offline' && clusterStatus.reason
-                                            ? `${clusterStatus.reason}`
-                                            : clusterStatus.status === 'online'
-                                                ? 'Cluster is online and ready to accept jobs'
-                                                : 'Cluster status'
-                                    }
-                                >
-                                    <Badge
-                                        colorScheme={clusterStatus.status === 'online' ? 'green' : 'red'}
-                                        variant="solid"
-                                        fontSize="sm"
-                                        px={4}
-                                        py={1.5}
-                                        borderRadius="full"
-                                        cursor="help"
-                                        fontWeight="medium"
-                                    >
-                                        {clusterStatus.status === 'online' ? '✓ Online' : '✗ Offline'}
-                                    </Badge>
-                                </Tooltip>
-                            ) : (
-                                <Tooltip
-                                    positioning={{ placement: 'bottom', offset: { mainAxis: 8 } }}
-                                    content="Unable to determine cluster status"
-                                >
-                                    <Badge
-                                        colorScheme="gray"
-                                        variant="solid"
-                                        fontSize="sm"
-                                        px={4}
-                                        py={1.5}
-                                        borderRadius="full"
-                                        cursor="help"
-                                        fontWeight="medium"
-                                    >
-                                        Status Unknown
-                                    </Badge>
-                                </Tooltip>
-                            )}
+                            <SshConnectButton />
                         </HStack>
 
                         <HStack gap={3}>
@@ -437,7 +379,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                         variant="outline"
                                         onClick={() => refresh.mutate()}
                                         title="rsync the clusters with active jobs now"
-                                        loading={refresh.isPending || activeJobsLoading || persistedJobsLoading || clusterStatusLoading}
+                                        loading={refresh.isPending || activeJobsLoading || persistedJobsLoading}
                                         size="sm"
                                         fontWeight="medium"
                                     >
@@ -811,6 +753,8 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                     >
                                                         <Table.Cell pl={6} pr={4}>
                                                             <HStack gap={2}>
+                                                                {/* first thing of the row: the important jobs stand out */}
+                                                                <JobImportantStar jrJobId={jrJobId} important={!!persistedJobInfo.important} />
                                                                 <Tooltip
                                                                     positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
                                                                     content={formatDuration(persistedJobInfo.freshness)}
@@ -835,7 +779,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <HStack gap={2} flexWrap="wrap">
-                                                                <JobImportantStar jrJobId={jrJobId} important={!!persistedJobInfo.important} />
                                                                 <Text color="var(--color-text)">{jobName}<AgentBadge tag={persistedJobInfo.agent} /></Text>
                                                                 {(persistedJobInfo.groups || []).map((g) => (
                                                                     <Badge

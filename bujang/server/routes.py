@@ -104,6 +104,12 @@ ROUTES: list[Route] = [
     Route("POST", "/settings/ssh/install", "settings_ssh_install", body=True, request=True),
     Route("POST", "/settings/ssh/remove", "settings_ssh_remove", body=True, request=True),
     Route("POST", "/settings/ssh/test", "settings_ssh_test", body=True),
+    # ssh logins: open the shared connection (ControlMaster) of a host, MFA prompts answered in the UI
+    Route("GET", "/ssh/connections", "ssh_connections", query=("cluster",)),
+    Route("POST", "/ssh/login", "ssh_login_start", body=True, request=True),
+    Route("GET", "/ssh/login/{login_id}", "ssh_login_get"),
+    Route("POST", "/ssh/login/{login_id}/answer", "ssh_login_answer", body=True, request=True),
+    Route("POST", "/ssh/login/{login_id}/cancel", "ssh_login_cancel", request=True),
     # The index of the jobs (state.db) and the background sync with the clusters
     Route("GET", "/sync", "sync_status"),
     Route("POST", "/sync", "sync_now", request=True),

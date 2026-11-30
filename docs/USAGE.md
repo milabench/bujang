@@ -98,7 +98,7 @@ bujang ssh test    [CLUSTER ...] [--json]           # connect to each cluster, r
 * `test` checks, for every cluster and ssh executor host (data movers): an open ControlMaster
   connection (`ssh -O check`), a connection without prompts (BatchMode; auth / MFA, host key, DNS,
   timeout and refused are told apart), the Slurm commands and the remote workdir. Exit code 0 when
-  every host passes. On clusters with MFA, run `ssh <alias>` once in a terminal first.
+  every host passes. On clusters with MFA, log in once first: **Connect** on the jobs page (or `ssh <alias>` in a terminal).
 
 ## Settings page
 
@@ -137,6 +137,10 @@ link (the icon next to its title, `/janitor#clusters`):
   rsyncs of a cluster run one at a time, first come first served, shared by the server and the CLI
   commands (`state.db` `sync_queue`). A page that needs a fresh copy (the logs of a job) waits 10 seconds
   at most behind a long rsync, then shows the local copy.
+* **Load limit**: whatever the pages ask (auto refresh, several tabs, the Refresh button), a cluster gets at
+  most one full rsync, one `squeue` and one `sinfo` per `min_refresh_interval` (30 s): requests at the same
+  time share one answer, a Refresh right after a sync is answered from it. Opening a job's logs rsyncs that
+  job at most once per interval, and not at all when its cluster just had a full rsync.
 * **Periodic jobs**: what runs on its own, its next run, how the last one went and the data it moved.
   `job sync` (every `sync_interval`, 30 s) pulls the job folders of the clusters that have unfinished jobs and
   updates the index the jobs page reads; it is a file sync, not a database sync. It skips a cluster that had
@@ -150,7 +154,8 @@ link (the icon next to its title, `/janitor#clusters`):
   compute node) count for the job's cluster and show as `pull ← <node>` in the runs.
 * **Tasks**: per task, the runs, failures, mean / p95 / max and total time and the data moved over a day or a
   week (a sync or a book keeping pass adds up the bytes of its rsyncs), filtered by kind and cluster.
-  Requests slower than `slow_request_seconds` are there too, and each submission (`submit`, `rerun`,
+  Requests slower than `slow_request_seconds` are recorded too (kind `request`), shown when that kind is
+  picked in the filter; and each submission (`submit`, `rerun`,
   `submit ssh step`) with the ssh / scp / rsync calls it made added up in it: the upload of the script and
   hooks, the attached files, the `sbatch`. Opening a job's logs shows as `rsync job` (at most one per job
   every 30 s).

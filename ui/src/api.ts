@@ -41,6 +41,8 @@ import type {
     SshPlan,
     SshPlanRequest,
     SshTestResponse,
+    SshConnections,
+    SshLogin,
     JobAttachment,
     JanitorOverview,
     JanitorRun,
@@ -641,6 +643,44 @@ export const testSshConnections = async (
     } catch (error) { return handleError(error); }
 };
 
+
+/** The ssh hosts of the clusters and whether their shared connection is open (local check, fast). */
+export const getSshConnections = async (cluster?: string): Promise<SshConnections> => {
+    try {
+        const response = await api.get('/ssh/connections', { params: { cluster: cluster || undefined } });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Open the shared connection of a host (or of the login node of `cluster`); poll getSshLogin for the prompts. */
+export const startSshLogin = async (request: { host?: string; cluster?: string }): Promise<SshLogin> => {
+    try {
+        const response = await api.post('/ssh/login', request);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getSshLogin = async (id: string): Promise<SshLogin> => {
+    try {
+        const response = await api.get(`/ssh/login/${encodeURIComponent(id)}`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** The answer of the waiting prompt (MFA passcode, ...): handed to ssh, never stored. */
+export const answerSshLogin = async (id: string, answer: string): Promise<SshLogin> => {
+    try {
+        const response = await api.post(`/ssh/login/${encodeURIComponent(id)}/answer`, { answer });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const cancelSshLogin = async (id: string): Promise<SshLogin> => {
+    try {
+        const response = await api.post(`/ssh/login/${encodeURIComponent(id)}/cancel`, {});
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
 
 // Pipeline template file management (matching server endpoints)
 export const getPipelineTemplatesList = async (): Promise<string[]> => {

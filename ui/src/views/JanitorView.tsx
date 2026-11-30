@@ -278,10 +278,10 @@ const RunsTable: React.FC<{ runs: JanitorRun[] }> = ({ runs }) => (
     <Box overflowX="auto" maxH="480px" overflowY="auto">
         <Table.Root size="sm" variant="outline" stickyHeader>
             {/* the frozen header carries its own background, above the rows scrolling under it */}
-            <Table.Header bg="var(--color-bg-card)" zIndex={1}>
+            <Table.Header bg="bg.muted" zIndex={1}>
                 <Table.Row>
                     {['When', 'Task', 'Cluster', 'Way', 'Took', 'Waited', 'Data', 'Status', 'Detail'].map(h => (
-                        <Table.ColumnHeader key={h} bg="var(--color-bg-card)">{h}</Table.ColumnHeader>
+                        <Table.ColumnHeader key={h} bg="bg.muted">{h}</Table.ColumnHeader>
                     ))}
                 </Table.Row>
             </Table.Header>
@@ -368,7 +368,7 @@ const ClustersCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
 
 const KINDS: [string, string][] = [
     ['', 'All kinds'], ['periodic', 'periodic'], ['submit', 'submissions'], ['rsync', 'rsync'], ['scp', 'scp'], ['ssh', 'ssh'],
-    ['request', 'slow requests'], ['cleanup', 'cleanups'],
+    ['request', 'slow requests (> 1 s)'], ['cleanup', 'cleanups'],
 ];
 
 const TasksCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
@@ -379,7 +379,9 @@ const TasksCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
     const [status, setStatus] = useState('');
     const [selected, setSelected] = useState<JanitorStat | null>(null);
     const clusters = useMemo(() => Object.keys(data.clusters).sort(), [data.clusters]);
-    const stats = data.stats[period].filter(s => (!kind || s.kind === kind) && (!cluster || s.cluster === cluster));
+    // slow requests (the pages, not the background) only when asked for
+    const shownKind = (k: string) => (kind ? k === kind : k !== 'request');
+    const stats = data.stats[period].filter(s => shownKind(s.kind) && (!cluster || s.cluster === cluster));
 
     const { data: history, isLoading } = useQuery({
         queryKey: ['bujang-janitor-history', kind, cluster, status, selected?.name, selected?.cluster],
@@ -471,7 +473,7 @@ const TasksCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
                 {selected && <Button size="xs" variant="ghost" onClick={() => setSelected(null)}>Show every task</Button>}
             </HStack>
             {isLoading ? <Spinner /> : history && history.runs.length > 0
-                ? <RunsTable runs={history.runs} />
+                ? <RunsTable runs={selected ? history.runs : history.runs.filter(r => shownKind(r.kind))} />
                 : <Muted>None recorded.</Muted>}
         </LinkableCard>
         </>
@@ -528,7 +530,8 @@ const ArchiveTool: React.FC = () => {
             <Text fontSize="sm" color="var(--color-text-muted)" mb={3}>
                 Moves the job folders out of <Code fontSize="xs">jobs/</Code> into <Code fontSize="xs">&lt;organizer&gt;/&lt;value&gt;/</Code>:
                 the link there becomes the folder itself, so <Code fontSize="xs">jobs/</Code> keeps only what is still moving.
-                The jobs stay on every page. Jobs not over, still on their cluster, or pipeline runs are left where they are.
+                The jobs stay on every page. A pipeline run moves with its steps: the run folder, its steps inside it.
+                Jobs not over or still on their cluster are left where they are (a run with such a step too).
             </Text>
             <HStack gap={2} wrap="wrap">
                 <Select value={organizer} onChange={(v) => { setOrganizer(v); setValue(''); setPlan(null); }}

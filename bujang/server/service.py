@@ -35,6 +35,7 @@ from ..config import BujangConfig
 from ..errors import BujangError
 from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
+from ..sshlogin import LoginManager
 from . import janitor as J
 from . import jsonldata
 from . import slurm as S
@@ -74,6 +75,12 @@ FAKE_SLURM_FILE = "fakeslurm.db"
 # the leading dot keeps it out of the book keeping, which removes finished job folders while the
 # steps of a run still write its log.
 PIPELINE_RUNS = ".pipelines"
+# rsync_jobrunner_folder: not run, the cluster had a full rsync less than min_refresh_interval ago
+RSYNC_RECENT = 2
+# the timers of the background sync fire every sync_interval: a full rsync that comes a little early
+# (the previous one started late) is not turned away
+_TIMER_SLACK = 2.0
+
 # <job folder>/input/: the files attached at submission ($JR_INPUT_DIR in the job)
 INPUT_DIR = "input"
 
@@ -168,6 +175,10 @@ class Bujang:
         # the background sync (start()) keeps the index fresh, without it the requests scan jobs/
         self._syncing = False
         self._acc_updates: set[str] = set()
+        # _throttled: key -> (time, result), one lock per key
+        self._throttle: dict = {}
+        self._throttle_locks: dict = {}
+        self._throttle_guard = threading.Lock()
 
         self.secret_store: SecretStore = config.secret_store or create_default_store(
             config.secrets_root,
@@ -224,6 +235,8 @@ class Bujang:
         self.updates = UpdateService(self)
         # runs the ssh commands of /settings/ssh/test (sshcheck.Runner)
         self.ssh_check_runner = None
+        # /ssh/login: open the shared ssh connection of a host from the UI (MFA prompts included)
+        self.ssh_logins = LoginManager()
 
     #
     # Setup
@@ -318,6 +331,8 @@ class Bujang:
     def stop(self):
         # the jobs of the fake slurm go on: the next server watches them
         self.fake_slurm.stop()
+        # the ssh logins waiting for an MFA answer give up (the open connections stay)
+        self.ssh_logins.shutdown()
         # closed connections: SQLite folds state.db-wal back into state.db and removes it
         self.state.close_all()
         if self._owns_scheduler and self.scheduler is not None:
@@ -617,15 +632,12 @@ class Bujang:
             with self.janitor.track("job sync", kind="periodic", forced=bool(force)) as task:
                 self.ensure_index()
                 synced = {}
-                gap = 0.8 * float(self.config.sync_interval or 30)
                 for cluster in self.clusters_in_use():
-                    if not force and self.janitor.synced_within(cluster.name, gap):
-                        synced[cluster.name] = "recent"
-                        continue
+                    # at most one full rsync per cluster per min_refresh_interval, forced or not
                     with self.use_cluster(cluster):
-                        ok = self.rsync_jobrunner_folder(force=True, wait=60) == 0
-                    synced[cluster.name] = ok
-                    if ok:
+                        rc = self.rsync_jobrunner_folder(wait=60)
+                    synced[cluster.name] = "recent" if rc == RSYNC_RECENT else rc == 0
+                    if rc == 0:
                         self.state.set(f"sync:{cluster.name}", time.time())
                 changed = self.index_jobs()
                 self.state.set("sync:last", time.time())
@@ -836,6 +848,23 @@ class Bujang:
                 return ctx.name
         return current.name if current is not None else None
 
+    def _throttled(self, key, fetch):
+        """The result of `fetch()`, asked at most once per min_refresh_interval for `key`: callers at
+        the same time wait for the one doing it and share its answer (failures too: a cluster that
+        does not answer is not asked again right away)"""
+        gap = float(self.config.min_refresh_interval or 0)
+        if gap <= 0:
+            return fetch()
+        with self._throttle_guard:
+            lock = self._throttle_locks.setdefault(key, threading.Lock())
+        with lock:
+            hit = self._throttle.get(key)
+            if hit is not None and time.time() - hit[0] < gap:
+                return hit[1]
+            value = fetch()
+            self._throttle[key] = (time.time(), value)
+            return value
+
     def remote_command(self, host, command, timeout=5, name=None):
         """Execute a command on a cluster via SSH (timed: Janitor page)"""
         if name is None:
@@ -925,7 +954,7 @@ class Bujang:
 
     @contextmanager
     def job_rsync_limiter(self, jr_job_id, limit=30):
-        with self.cache_invalidator(jr_job_id, "limiter.json", limit=30) as r:
+        with self.cache_invalidator(jr_job_id, "limiter.json", limit=limit) as r:
             yield r
 
     def clean_remote(self):
@@ -967,50 +996,73 @@ class Bujang:
             return False
         return True
 
+    def _full_rsync_claim(self, cluster: str) -> bool:
+        """True (and the time taken) when nobody started a full rsync of `cluster` in the last
+        min_refresh_interval seconds: across threads and processes, `force` or not"""
+        gap = float(self.config.min_refresh_interval or 0)
+        if gap <= 0:
+            return True
+        return self.state.claim(f"limit:full:{cluster}", max(0.0, gap - _TIMER_SLACK))
+
     def rsync_jobrunner_folder(self, timeout=5, force=False, wait=600):
-        with self.cache_invalidator(None, f"limiter_{self.current_cluster().name}.json", limit=30) as can_run:
-            if not can_run and not force:
-                log.debug("RSYNC [full] skipped")
-                return 0
+        """rsync the remote folder of the current cluster into jobs/: 0 done, RSYNC_RECENT not run
+        (one ran less than min_refresh_interval ago, whoever asked; `force` does not change that),
+        1 failed"""
+        if not self._full_rsync_claim(self.current_cluster().name):
+            log.debug("RSYNC [full] %s: synced less than %s s ago", self.current_cluster().name,
+                      self.config.min_refresh_interval)  # fmt: skip
+            return RSYNC_RECENT
 
-            rsync_cmd = [
-                "rsync",
-                "-az",
-                # one line per changed file: the job folders to index again
-                "--itemize-changes",
-                f"--exclude=/{PIPELINE_RUNS}/",
-                f"{self.ssh_host()}:{self.remote_folder()}/",
-                f"{self.local_folder()}",
-            ]
-            os.makedirs(self.local_folder(), exist_ok=True)
+        rsync_cmd = [
+            "rsync",
+            "-az",
+            # one line per changed file: the job folders to index again
+            "--itemize-changes",
+            f"--exclude=/{PIPELINE_RUNS}/",
+            f"{self.ssh_host()}:{self.remote_folder()}/",
+            f"{self.local_folder()}",
+        ]
+        os.makedirs(self.local_folder(), exist_ok=True)
 
-            try:
-                start = time.perf_counter()
-                result = self.local_command(*rsync_cmd, timeout=timeout, name="rsync full", wait=wait)
-                elapsed = time.perf_counter() - start
-                # what came before a timeout is there too
-                self.index_jobs(_rsync_changed(result.get("stdout", "")))
+        try:
+            start = time.perf_counter()
+            result = self.local_command(*rsync_cmd, timeout=timeout, name="rsync full", wait=wait)
+            elapsed = time.perf_counter() - start
+            # what came before a timeout is there too
+            self.index_jobs(_rsync_changed(result.get("stdout", "")))
 
-                if result.get("busy"):
-                    return 1
-                if result.get("timed_out"):
-                    log.info("%s timed out after %s s", " ".join(rsync_cmd), timeout)
-                    return 1
-
-                if elapsed > 2:
-                    self.clean_remote()
-
-                log.debug("%s %s s", " ".join(rsync_cmd), elapsed)
-                return 0
-            except Exception:
-                traceback.print_exc()
+            if result.get("busy"):
                 return 1
+            if result.get("timed_out"):
+                log.info("%s timed out after %s s", " ".join(rsync_cmd), timeout)
+                return 1
+            # 23 / 24: some files could not be copied or vanished (jobs write while we copy): the rest is
+            # there. Anything else (255: ssh failed) copied nothing
+            if result.get("returncode") not in (0, 23, 24):
+                log.info("%s failed (%s): %s", " ".join(rsync_cmd), result.get("returncode"),
+                         (result.get("stderr") or "").strip()[-300:])  # fmt: skip
+                return 1
+
+            if elapsed > 2:
+                self.clean_remote()
+
+            log.debug("%s %s s", " ".join(rsync_cmd), elapsed)
+            return 0
+        except Exception:
+            traceback.print_exc()
+            return 1
 
     def rsync_jobrunner_job(self, jr_job_id, timeout=5):
         if not self.validate_jr_job_id(jr_job_id):
             return 1
 
-        with self.job_rsync_limiter(jr_job_id) as can_run:
+        gap = float(self.config.min_refresh_interval or 0)
+        cluster = self.current_cluster().name
+        if gap > 0 and self.janitor.synced_within(cluster, gap):
+            # the full rsync of its cluster just copied it
+            return 0
+
+        with self.job_rsync_limiter(jr_job_id, limit=gap or 30) as can_run:
             if not can_run:
                 log.debug("RSYNC [partial] skipped")
                 return 0
@@ -1131,7 +1183,8 @@ class Bujang:
         """
         log.info("BOOK KEEPING %s", self.current_cluster().name)
         try:
-            if self.rsync_jobrunner_folder(force=True) == 0:
+            # a full rsync that just ran (RSYNC_RECENT) is as good; each job is copied again before removal
+            if self.rsync_jobrunner_folder() in (0, RSYNC_RECENT):
                 # "<folder> <state of the ssh step>": the ssh steps of a pipeline (data mover) are not
                 # slurm jobs, squeue does not know them; they are active until their state is final
                 listing = (
@@ -1228,7 +1281,7 @@ class Bujang:
 
         status = "rsynced"
         synced = self.rsync_jobrunner_folder() if full else self.rsync_jobrunner_job(jr_job_id=jr_job_id)
-        if synced != 0:
+        if synced not in (0, RSYNC_RECENT):
             status = "stale"
 
         if os.path.exists(cache_file):
@@ -1771,7 +1824,9 @@ class Bujang:
 
     def status(self):
         # this works even during maintenance
-        result = self.remote_command(self.ssh_host(), "sinfo -h")
+        result = self._throttled(
+            ("sinfo", self.current_cluster().name), lambda: self.remote_command(self.ssh_host(), "sinfo -h")
+        )
 
         if result["success"]:
             return {"status": "online"}
@@ -1878,7 +1933,9 @@ class Bujang:
 
         def cluster_jobs(ctx):
             with self.use_cluster(ctx):
-                result = self.remote_command(self.ssh_host(), "'squeue --json -u $USER'")
+                result = self._throttled(
+                    ("squeue", ctx.name), lambda: self.remote_command(self.ssh_host(), "'squeue --json -u $USER'")
+                )
 
                 if not result["success"]:
                     return ctx.name, None, result["stderr"]
@@ -2509,6 +2566,29 @@ class Bujang:
     def settings_ssh_test(self, body=None):
         """`bujang ssh test`: connect to the clusters, read only, never prompts, with a deadline"""
         return self.settings.ssh_test(body, self.ssh_check_runner)
+
+    #
+    # Routes: ssh logins (bujang.sshlogin): open the shared connection of a host, MFA included
+    #
+    def ssh_connections(self, cluster=None):
+        """The ssh hosts of the clusters, whether their shared connection is open, the logins in progress"""
+        return self.settings.ssh_connections(cluster)
+
+    def ssh_login_start(self, body=None, request: RequestInfo | None = None):
+        """Open the shared connection of a host; the prompts (MFA) come back on GET (403 when read-only)"""
+        return self.settings.ssh_login_start(body, request)
+
+    def ssh_login_get(self, login_id):
+        """A login: its state and the prompt waiting for an answer (never an answer)"""
+        return self.settings.ssh_login_get(login_id)
+
+    def ssh_login_answer(self, login_id, body=None, request: RequestInfo | None = None):
+        """Hand the answer of the waiting prompt to ssh (403 when read-only)"""
+        return self.settings.ssh_login_answer(login_id, body, request)
+
+    def ssh_login_cancel(self, login_id, request: RequestInfo | None = None):
+        """Stop a login in progress (403 when read-only)"""
+        return self.settings.ssh_login_cancel(login_id, request)
 
     #
     # Routes: artifacts (results/, output/ of a job folder: HTML reports, plots, ...)

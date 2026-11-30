@@ -131,6 +131,9 @@ class Organizer:
     """A view of the jobs: subclass it, set `name` (its folder) and implement `paths`"""
 
     name: str = ""
+    # True: a step of a pipeline run is left out of a folder its run is in (<value>/<run id> shows it,
+    # through the step links of the run); it is still recorded there, for the filters of the UI
+    nest_steps: bool = False
 
     def paths(self, job: JobInfo) -> Iterable[str]:
         """Paths of `job` inside the organizer folder ("a/b/<job id>"), none to leave it out"""

@@ -135,14 +135,62 @@ def test_a_dead_holder_frees_the_slot(bujang):
         assert got
 
 
-def test_background_sync_skips_a_cluster_synced_lately(bujang):
+def test_one_full_rsync_per_cluster_per_interval(bujang, runner):
     _job(bujang, "run_a", settled=False)
     bujang.index_jobs(deep=True)
-    bujang.janitor.record("rsync full", "rsync", time.time(), cluster="alpha")
-    out = bujang.background_sync()
-    assert out["synced"] == {"alpha": "recent"}
-    out = bujang.sync_jobs(force=True)
-    assert out["synced"] == {"alpha": True}
+    full = lambda: [c for c in runner.calls if c[0] == "local" and c[1] == "rsync" and "--itemize-changes" in c]  # noqa: E731
+    assert bujang.sync_jobs(force=True)["synced"] == {"alpha": True}
+    # back to back, forced or not: the cluster is not asked again
+    assert bujang.sync_jobs(force=True)["synced"] == {"alpha": "recent"}
+    assert bujang.background_sync()["synced"] == {"alpha": "recent"}
+    with bujang.use_cluster("alpha"):
+        assert bujang._book_keeping() is not None
+    assert len(full()) == 1
+    # the rsync of a job right after: the full one copied it
+    calls = len(runner.calls)
+    with bujang.use_cluster("alpha"):
+        assert bujang.rsync_jobrunner_job("run_a") == 0
+    assert not [c for c in runner.calls[calls:] if c[0] == "local" and c[1] == "rsync"]
+
+
+def test_squeue_and_sinfo_once_per_interval(bujang, runner):
+    _job(bujang, "run_a", settled=False)
+    bujang.index_jobs(deep=True)
+    for _ in range(3):
+        bujang.jobs()
+        with bujang.use_cluster("alpha"):
+            bujang.status()
+    remote = [c[2] for c in runner.calls if c[0] == "remote"]
+    assert sum("squeue" in c for c in remote) == 1
+    assert sum("sinfo" in c for c in remote) == 1
+
+
+def test_no_limit_when_turned_off(tmp_path):
+    from conftest import make_bujang
+
+    bujang = make_bujang(tmp_path, min_refresh_interval=0)
+    _job(bujang, "run_a", settled=False)
+    bujang.index_jobs(deep=True)
+    assert bujang.sync_jobs()["synced"] == {"alpha": True}
+    assert bujang.sync_jobs()["synced"] == {"alpha": True}
+
+
+def test_a_failed_full_rsync_is_not_a_sync(bujang, runner):
+    _job(bujang, "run_a", settled=False)
+    bujang.index_jobs(deep=True)
+    local = runner.local
+
+    def failing(*args, timeout=10):
+        if args[0] == "rsync":
+            runner.calls.append(("local",) + args)
+            return {"success": False, "stdout": "", "stderr": "Permission denied (publickey)", "returncode": 255,
+                    "timed_out": False}  # fmt: skip
+        return local(*args, timeout=timeout)
+
+    runner.local = failing
+    assert bujang.sync_jobs()["synced"] == {"alpha": False}
+    (run,) = bujang.state.task_runs(name="job sync")
+    assert run["status"] == "failed"
 
 
 #
@@ -194,18 +242,83 @@ def test_archive_keeps_what_is_still_on_the_cluster(bujang):
     assert out["skipped"] == [{"jr_job_id": "job_a", "value": "exp1", "reason": "still on the cluster"}]
 
 
-def test_archive_relinks_the_pipeline_runs(bujang):
-    _job(bujang, "step_1", experiment="exp1", logs=True)
-    run = os.path.join(bujang.jobs_folder, "run_1")
+def _run(bujang, run_id, steps, experiment):
+    run = os.path.join(bujang.jobs_folder, run_id)
     os.makedirs(os.path.join(run, "meta"))
+    with open(os.path.join(run, "meta", "kind.txt"), "w") as fp:
+        fp.write("pipeline")
+    with open(os.path.join(run, "meta", "experiment.txt"), "w") as fp:
+        fp.write(experiment)
     with open(os.path.join(run, "pipeline.json"), "w") as fp:
-        json.dump({"definition": {"type": "job"}}, fp)
-    os.symlink("step_1", os.path.join(run, "step"))
+        json.dump({"definition": {"type": "sequential", "jobs": [{"type": "job", "job_id": s} for s in steps]}}, fp)
+    for i, step in enumerate(steps):
+        os.symlink(f"../{step}", os.path.join(run, f"{i}-step"))
+    return run
+
+
+def test_steps_show_inside_their_run_only(bujang):
+    for step in ("step_1", "step_2"):
+        _job(bujang, step, experiment="exp1", logs=True)
+    _job(bujang, "alone", experiment="exp1", logs=True)
+    _run(bujang, "run_1", ["step_1", "step_2"], "exp1")
     bujang.index_jobs(deep=True)
     bujang.organize_jobs()
-    bujang.janitor.archive("experiments", "exp1", dry_run=False)
-    assert os.path.isdir(os.path.join(run, "step"))
-    assert os.path.exists(os.path.join(run, "step", "log.stdout"))
+    exp = os.path.join(bujang.local_cache, "experiments", "exp1")
+    assert sorted(os.listdir(exp)) == ["alone", "run_1"]
+    assert os.path.exists(os.path.join(exp, "run_1", "0-step", "log.stdout"))
+    # the filters still list the steps under the experiment
+    (group,) = bujang.state.groups("experiments")
+    assert group["jobs"] == ["alone", "run_1", "step_1", "step_2"]
+
+    # a group: the run in it brings its steps, a step grouped alone shows on its own
+    bujang.job_set_marks("run_1", {"groups": ["g"]})
+    bujang.job_set_marks("step_2", {"groups": ["g", "solo"]})
+    bujang.organize_jobs()
+    assert sorted(os.listdir(os.path.join(bujang.local_cache, "groups", "g"))) == ["run_1"]
+    assert sorted(os.listdir(os.path.join(bujang.local_cache, "groups", "solo"))) == ["step_2"]
+
+
+def test_archive_moves_a_run_with_its_steps(bujang):
+    for step in ("step_1", "step_2"):
+        _job(bujang, step, experiment="exp1", logs=True)
+    _run(bujang, "run_1", ["step_1", "step_2"], "exp1")
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+
+    preview = bujang.janitor.archive("experiments", "exp1", dry_run=True)
+    assert [p["jr_job_id"] for p in preview["would_move"]] == ["run_1", "step_1", "step_2"]
+    out = bujang.janitor.archive("experiments", "exp1", dry_run=False)
+    assert [m["to"] for m in out["moved"]] == [
+        "experiments/exp1/run_1", "experiments/exp1/run_1/step_1", "experiments/exp1/run_1/step_2",
+    ]  # fmt: skip
+
+    run = os.path.join(bujang.local_cache, "experiments", "exp1", "run_1")
+    exp = os.path.dirname(run)
+    assert os.listdir(exp) == ["run_1"] and not os.path.islink(run)
+    # the step links of the run lead to the steps, now inside it
+    assert os.path.exists(os.path.join(run, "0-step", "log.stdout"))
+    assert os.readlink(os.path.join(run, "0-step")) == "step_1"
+    assert bujang.job_dir("step_1") == os.path.join(run, "step_1")
+    assert os.path.realpath(os.path.join(bujang.local_cache, "clusters", "alpha", "step_1")) == os.path.join(
+        run, "step_1"
+    )
+    # found again without state.db's list of archive folders
+    bujang.state.delete(J.ARCHIVE_ROOTS_KEY)
+    assert {"run_1", "step_1", "step_2"} <= set(bujang._job_folders())
+    assert bujang.index_jobs(deep=True) == set()
+    bujang.organize_jobs()
+    assert os.listdir(exp) == ["run_1"]
+
+
+def test_a_run_with_a_step_on_the_cluster_stays(bujang):
+    _job(bujang, "step_1", experiment="exp1", logs=True)
+    _job(bujang, "job_a", experiment="exp1", logs=True)  # the fake `ls` lists job_a on the cluster
+    _run(bujang, "run_1", ["step_1", "job_a"], "exp1")
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    out = bujang.janitor.archive("experiments", "exp1", dry_run=True)
+    assert out["would_move"] == []
+    assert out["skipped"] == [{"jr_job_id": "run_1", "value": "exp1", "reason": "step job_a: still on the cluster"}]
 
 
 def test_archive_unknown_organizer(bujang):

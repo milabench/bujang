@@ -27,6 +27,8 @@ class GroupsOrganizer(Organizer):
     """
 
     name = "groups"
+    # a run in a group brings its steps, inside it; a step grouped alone shows on its own
+    nest_steps = True
 
     def paths(self, job):
         return [f"{g}/{job.id}" for g in read_groups(job)]

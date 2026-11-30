@@ -113,7 +113,11 @@ def test_a_pipeline_run_is_placed_like_a_job(tmp_path):
     assert _target(tmp_path / "clusters" / "alpha" / "pipe_r1") == run
     assert _target(tmp_path / "clusters" / "beta" / "pipe_r1") == run
     assert _target(tmp_path / "experiments" / "e1" / "pipe_r1") == run
-    assert {_target(tmp_path / "experiments" / "e1" / n) for n in ("prep_a", "train_b")} == {a, b}
+    # the steps show inside their run, not next to it
+    assert sorted(p.name for p in (tmp_path / "experiments" / "e1").iterdir()) == ["pipe_r1"]
+    # the clusters keep every job
+    assert _target(tmp_path / "clusters" / "alpha" / "prep_a") == a
+    assert _target(tmp_path / "clusters" / "beta" / "train_b") == b
 
 
 def test_job_info_argument():
@@ -323,7 +327,11 @@ def test_a_run_and_its_jobs_share_the_experiment(bujang, runner):
     assert (step / "meta" / "experiment.txt").read_text() == "ablation-3"
     assert json.loads((run / "pipeline.json").read_text())["experiment"] == "ablation-3"
     folder = Path(bujang.local_cache) / "experiments" / "ablation-3"
-    assert {p.resolve() for p in folder.iterdir()} == {run, step}
+    # the run only: its step is inside it
+    assert {p.resolve() for p in folder.iterdir()} == {run}
+    # the filters of the jobs page still find the step under the experiment
+    (group,) = [g for g in bujang.state.groups("experiments") if g["value"] == "ablation-3"]
+    assert set(group["jobs"]) == {run_id, step.name}
     assert [r["experiment"] for r in bujang.pipeline_runs()] == ["ablation-3"]
 
     # through the route of a saved pipeline

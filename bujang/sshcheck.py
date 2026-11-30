@@ -101,22 +101,28 @@ def _remote_script(remote_folder: str | None) -> str:
     return "; ".join(lines)
 
 
+def master_state(host: str, timeout: float = 5, run: Runner = _run, ssh_config: str | None = None) -> str:
+    """``ssh -O check <host>``: open (a ControlMaster connection is up), none (the ssh config gives
+    the host no ControlPath) or no (no connection open). Local: it does not connect."""
+    ssh = ["ssh", "-F", ssh_config] if ssh_config else ["ssh"]
+    try:
+        r = run([*ssh, "-O", "check", host], timeout)
+    except subprocess.TimeoutExpired:
+        return "no"
+    if r.returncode == 0:
+        return "open"
+    if "no controlpath" in (r.stderr or "").lower():
+        return "none"
+    return "no"
+
+
 def check(target: Target, timeout: float = 15, run: Runner = _run, ssh_config: str | None = None) -> Result:
     result = Result(host=target.host, cluster=target.cluster)
     alias = target.host
     ssh = ["ssh", "-F", ssh_config] if ssh_config else ["ssh"]
 
     # 1. an open ControlMaster connection
-    try:
-        r = run([*ssh, "-O", "check", alias], timeout)
-        if r.returncode == 0:
-            result.master = "open"
-        elif "no controlpath" in (r.stderr or "").lower():
-            result.master = "none"
-        else:
-            result.master = "no"
-    except subprocess.TimeoutExpired:
-        result.master = "no"
+    result.master = master_state(alias, timeout, run, ssh_config)
 
     # 2. reachable without a prompt
     start = time.monotonic()

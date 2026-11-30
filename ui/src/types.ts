@@ -790,6 +790,43 @@ export interface SshTestResponse {
     results: SshCheckResult[];
 }
 
+/** An ssh login started from the UI (POST /ssh/login): ssh's prompts (MFA, password, host key) come back here */
+export type SshLoginState = 'starting' | 'prompt' | 'waiting' | 'ok' | 'failed' | 'cancelled';
+
+export interface SshLogin {
+    id: string;
+    host: string;
+    cluster: string | null;
+    state: SshLoginState;
+    /** the prompt waiting for an answer (state "prompt") */
+    prompt: string | null;
+    /** secret: masked input; confirm: a yes / no question (host key) */
+    kind: 'secret' | 'confirm' | null;
+    /** what ssh printed so far: the instructions of the server (Duo menu, ...) */
+    info: string[];
+    message: string;
+    prompts: number;
+    started: number;
+    finished: number | null;
+}
+
+/** GET /ssh/connections: the ssh hosts of the clusters and their shared connection (ControlMaster) */
+export interface SshConnection {
+    host: string;
+    cluster: string;
+    /** the login node of the cluster (else an ssh executor host: data mover) */
+    login_node: boolean;
+    /** open: connected; no: not connected; none: the ssh config keeps no shared connection for the host */
+    master: 'open' | 'no' | 'none';
+    login: SshLogin | null;
+}
+
+export interface SshConnections {
+    writable: boolean;
+    read_only_reason: string | null;
+    hosts: SshConnection[];
+}
+
 /** GET /update: the running version against the latest release on PyPI (checked once a day). */
 export interface UpdateCheck {
     /** BUJANG_UPDATE_CHECK=0 turns the check off */
@@ -870,7 +907,8 @@ export interface SyncStatus {
     /** seconds between two background syncs, null when the server does not run them */
     interval: number | null;
     jobs: number;
-    synced?: Record<string, boolean>;
+    /** per cluster: true synced, false failed, 'recent': not asked, a full rsync ran less than min_refresh_interval ago */
+    synced?: Record<string, boolean | 'recent'>;
     skipped?: string;
 }
 

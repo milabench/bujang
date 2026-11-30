@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import yaml
 
@@ -20,7 +21,9 @@ from .. import sshcheck
 from .. import sshconfig as sc
 from ..config import BujangConfig
 from ..errors import BujangError
+from ..sshlogin import LoginError
 from . import sshsetup
+from .slurm import LOCAL
 
 # file written by `bujang init` in the user config dir
 USER_FILE = "config.yaml"
@@ -632,6 +635,92 @@ class SettingsService:
             "file": ssh_config,
             "results": [r.as_dict() for r in results],
         }
+
+    #
+    # /ssh/connections, /ssh/login: open the shared connection of a host (bujang.sshlogin)
+    #
+    def ssh_connections(self, cluster: str | None = None) -> dict:
+        """The ssh hosts of the clusters (login nodes first, then ssh executor hosts) and the
+        state of their ControlMaster connection (``ssh -O check``: local, it does not connect)"""
+        logins = self.bujang.ssh_logins
+        try:
+            targets = sshsetup.ssh_targets(
+                self.bujang.clusters, self.bujang.config_sources.cluster_sources, [cluster] if cluster else []
+            )
+        except sc.SshConfigError as exc:
+            raise BujangError(400, str(exc)) from None
+        targets = [t for t in targets if t.host != LOCAL]
+        with ThreadPoolExecutor(max_workers=max(1, min(16, len(targets)))) as pool:
+            masters = list(pool.map(lambda t: logins.master(t.host), targets))
+        hosts = []
+        for target, master in zip(targets, masters, strict=True):
+            active = logins.active(target.host)
+            hosts.append(
+                {
+                    "host": target.host,
+                    "cluster": target.cluster,
+                    "login_node": target.needs_slurm,
+                    "master": master,
+                    "login": active.as_dict() if active else None,
+                }
+            )
+        writable = bool(self.bujang.settings_writable)
+        return {"writable": writable, "read_only_reason": None if writable else READ_ONLY, "hosts": hosts}
+
+    def _ssh_host(self, body) -> tuple[str, str | None]:
+        """{host} or {cluster} (its login node) -> (ssh alias, cluster); only the configured hosts"""
+        if not isinstance(body, dict):
+            raise BujangError(400, "expected a JSON object")
+        host, cluster = body.get("host"), body.get("cluster")
+        if host is not None and not isinstance(host, str) or cluster is not None and not isinstance(cluster, str):
+            raise BujangError(400, "host, cluster: expected strings")
+        if not host and not cluster:
+            raise BujangError(400, "give a host or a cluster")
+        try:
+            targets = sshsetup.ssh_targets(self.bujang.clusters, self.bujang.config_sources.cluster_sources)
+        except sc.SshConfigError as exc:
+            raise BujangError(400, str(exc)) from None
+        if host:
+            found = next((t for t in targets if t.host == host and (not cluster or t.cluster == cluster)), None)
+        else:
+            found = next((t for t in targets if t.cluster == cluster), None)
+        if found is None:
+            raise BujangError(404, f"not an ssh host of the clusters: {host or cluster}")
+        if found.host == LOCAL:
+            raise BujangError(400, f"{found.cluster} is a local cluster: there is nothing to connect to")
+        return found.host, found.cluster
+
+    def _login(self, login_id: str):
+        try:
+            return self.bujang.ssh_logins.get(login_id)
+        except KeyError:
+            raise BujangError(404, f"no ssh login {login_id}") from None
+
+    def ssh_login_start(self, body, request=None) -> dict:
+        self.require_writable(request)
+        host, cluster = self._ssh_host(body)
+        try:
+            return self.bujang.ssh_logins.start(host, cluster).as_dict()
+        except LoginError as exc:
+            raise BujangError(400, str(exc)) from None
+
+    def ssh_login_get(self, login_id: str) -> dict:
+        return self._login(login_id).as_dict()
+
+    def ssh_login_answer(self, login_id: str, body, request=None) -> dict:
+        self.require_writable(request)
+        login = self._login(login_id)
+        answer = body.get("answer") if isinstance(body, dict) else None
+        if not isinstance(answer, str) or len(answer) > 1024 or "\n" in answer or "\r" in answer:
+            raise BujangError(400, "answer: expected one line of text")
+        try:
+            return self.bujang.ssh_logins.answer(login.id, answer).as_dict()
+        except LoginError as exc:
+            raise BujangError(409, str(exc)) from None
+
+    def ssh_login_cancel(self, login_id: str, request=None) -> dict:
+        self.require_writable(request)
+        return self.bujang.ssh_logins.cancel(self._login(login_id).id).as_dict()
 
 
 def _mcp_served_url() -> str | None:

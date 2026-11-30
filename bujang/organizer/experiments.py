@@ -14,6 +14,8 @@ class ExperimentsOrganizer(Organizer):
     """
 
     name = "experiments"
+    # the steps of a run show inside it, not next to it
+    nest_steps = True
 
     def __init__(self, argument: str = "EXPERIMENT"):
         self.argument = argument

@@ -11,6 +11,7 @@ import importlib
 import importlib.util
 import logging
 import os
+import posixpath
 import re
 import shutil
 import threading
@@ -211,16 +212,62 @@ class Organize:
                 index[name] = JobInfo(name, path, index)
         return index
 
-    def _wanted(self, organizer: Organizer, jobs: Iterable[JobInfo]) -> dict[str, str]:
-        """link path -> job folder"""
+    @staticmethod
+    def _runs_of(index: dict[str, JobInfo]) -> dict[str, list[JobInfo]]:
+        """step job id -> the pipeline runs it is a step of"""
+        out: dict[str, list[JobInfo]] = {}
+        for job in index.values():
+            if job.kind == PIPELINE_KIND:
+                for step in job.steps:
+                    out.setdefault(step.id, []).append(job)
+        return out
+
+    @staticmethod
+    def _step_link(run: JobInfo, step_id: str) -> str:
+        """Where the step shows inside its run folder: its link ("0-prepare"), or the step folder
+        itself (archived with the run)"""
+        links = run.__dict__.get("_step_links")
+        if links is None:
+            links = {}
+            for dirpath, dirnames, filenames in os.walk(run.path):
+                for name in dirnames + filenames:
+                    path = os.path.join(dirpath, name)
+                    if os.path.islink(path):
+                        target = os.path.basename(os.readlink(path).rstrip("/"))
+                        links.setdefault(target, os.path.relpath(path, run.path).replace(os.sep, "/"))
+                dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+            run.__dict__["_step_links"] = links
+        return links.get(step_id, step_id)
+
+    def _paths(self, organizer: Organizer, job: JobInfo) -> list[str] | None:
+        try:
+            return [str(p).strip("/") for p in organizer.paths(job) or []]
+        except Exception as exc:
+            log.warning("organizer %s failed on %s: %s", organizer.name, job.id, exc)
+            return None
+
+    def _wanted(
+        self, organizer: Organizer, jobs: Iterable[JobInfo], index: dict[str, JobInfo] | None = None
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """(link path -> job folder, nested): `nested` are the steps left out because their run is in
+        the same folder (`nest_steps`): path inside the run -> step job id"""
         root = self.folder(organizer)
-        wanted = {}
+        wanted: dict[str, str] = {}
+        nested: dict[str, str] = {}
+        runs_of = self._runs_of(index) if getattr(organizer, "nest_steps", False) and index else {}
+        run_paths: dict[str, list[str]] = {}
         for job in jobs:
-            try:
-                paths = list(organizer.paths(job) or [])
-            except Exception as exc:
-                log.warning("organizer %s failed on %s: %s", organizer.name, job.id, exc)
+            paths = self._paths(organizer, job)
+            if paths is None:
                 continue
+            for run in runs_of.get(job.id, ()):
+                if run.id not in run_paths:
+                    run_paths[run.id] = self._paths(organizer, run) or []
+                for run_path in run_paths[run.id]:
+                    parent = posixpath.dirname(run_path)
+                    for rel in [p for p in paths if posixpath.dirname(p) == parent]:
+                        paths.remove(rel)
+                        nested[f"{run_path}/{self._step_link(run, job.id)}"] = job.id
             for rel in paths:
                 link = _inside(root, str(rel))
                 if link is None:
@@ -228,7 +275,7 @@ class Organize:
                     continue
                 # link == job.path: the archived job folder itself (recorded, nothing to make)
                 wanted[link] = job.path
-        return wanted
+        return wanted, nested
 
     def _ours(self, link: str) -> bool:
         """A symlink bujang manages: it points into jobs/, to an archived job folder, or nowhere (a
@@ -252,8 +299,9 @@ class Organize:
         os.symlink(relative, link)
         return True
 
-    def _record(self, organizer, wanted: dict[str, str], job_ids=None):
-        """The links of `organizer` in state.db (all of them, or the ones of `job_ids`)"""
+    def _record(self, organizer, wanted: dict[str, str], nested: dict[str, str] | None = None, job_ids=None):
+        """The links of `organizer` in state.db (all of them, or the ones of `job_ids`); the nested steps
+        too, at their path inside their run: the filters of the UI list them under the run's value"""
         if self.state is None:
             return
         root = self.folder(organizer)
@@ -261,7 +309,21 @@ class Organize:
         for link, target in wanted.items():
             rel = os.path.relpath(link, root).split(os.sep)
             links.append((rel[0] if len(rel) > 1 else "", os.path.basename(target), "/".join(rel)))
+        for rel, job_id in (nested or {}).items():
+            parts = rel.split("/")
+            links.append((parts[0] if len(parts) > 1 else "", job_id, rel))
         self.state.set_links(organizer.name, links, job_ids)
+
+    @staticmethod
+    def _under_link(root: str, path: str) -> bool:
+        """`path` is inside a job folder below `root`: reached through a linked run or job folder, or
+        inside an archived one (the step links of a run are the run's, never the organizer's)"""
+        folder = os.path.dirname(path)
+        while folder != root and folder.startswith(root + os.sep):
+            if os.path.islink(folder) or is_archived(folder):
+                return True
+            folder = os.path.dirname(folder)
+        return False
 
     def groups(self) -> list[dict]:
         """What the organizer folders hold: per organizer, its values (the first folder of a link
@@ -303,26 +365,36 @@ class Organize:
         job = jobs.get(job_id)
         if job is None:
             return 0
+        # a run: its steps too (they leave the folders the run is in)
+        targets = [job] + (list(job.steps) if job.kind == PIPELINE_KIND else [])
+        ids = [t.id for t in targets]
         made = 0
         for organizer in self.organizers:
-            wanted = self._wanted(organizer, [job])
+            wanted, nested = self._wanted(organizer, targets, jobs)
             if self.state is not None:
                 root = self.folder(organizer)
-                for rel in self.state.job_links(organizer.name, job_id):
-                    link = _inside(root, rel)
-                    if link is None or link in wanted or not os.path.islink(link) or not self._ours(link):
-                        continue
-                    try:
-                        os.unlink(link)
-                        self._prune(root, os.path.dirname(link))
-                    except OSError as exc:
-                        log.warning("organizer %s: cannot remove %s: %s", organizer.name, link, exc)
+                for target_id in ids:
+                    for rel in self.state.job_links(organizer.name, target_id):
+                        link = _inside(root, rel)
+                        if (
+                            link is None
+                            or link in wanted
+                            or self._under_link(root, link)
+                            or not os.path.islink(link)
+                            or not self._ours(link)
+                        ):
+                            continue
+                        try:
+                            os.unlink(link)
+                            self._prune(root, os.path.dirname(link))
+                        except OSError as exc:
+                            log.warning("organizer %s: cannot remove %s: %s", organizer.name, link, exc)
             for link, target in wanted.items():
                 try:
                     made += self._link(link, target)
                 except OSError as exc:
                     log.warning("organizer %s: cannot link %s: %s", organizer.name, link, exc)
-            self._record(organizer, wanted, [job_id])
+            self._record(organizer, wanted, nested, ids)
         return made
 
     @staticmethod
@@ -345,9 +417,10 @@ class Organize:
             if not got:
                 log.info("organize: another sync is running, skipped")
                 return report
-            jobs = list(self.jobs().values())
+            index = self.jobs()
+            jobs = list(index.values())
             for organizer in self.organizers:
-                report[organizer.name] = self._sync_one(organizer, jobs, dry_run)
+                report[organizer.name] = self._sync_one(organizer, jobs, dry_run, index)
         return report
 
     @contextmanager
@@ -359,9 +432,9 @@ class Organize:
             with self.state.lease("organize", ttl=600, wait=30) as got:
                 yield got
 
-    def _sync_one(self, organizer, jobs, dry_run):
+    def _sync_one(self, organizer, jobs, dry_run, index=None):
         root = self.folder(organizer)
-        wanted = self._wanted(organizer, jobs)
+        wanted, nested = self._wanted(organizer, jobs, index)
         added, removed = [], []
 
         existing = set()
@@ -397,7 +470,7 @@ class Organize:
                     log.warning("organizer %s: cannot link %s: %s", organizer.name, link, exc)
 
         if not dry_run:
-            self._record(organizer, wanted)
+            self._record(organizer, wanted, nested)
         if not dry_run and os.path.isdir(root):
             # folders left empty by the removed links
             for dirpath, _, _ in sorted(_walk(root), key=lambda w: -len(w[0])):

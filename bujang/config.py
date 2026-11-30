@@ -102,6 +102,10 @@ class BujangConfig:
     # Seconds between two background syncs (rsync of the clusters with active jobs, index of what changed:
     # the jobs page reads the index), 0: none, the requests look at the folders themselves
     sync_interval: float = 30
+    # The clusters are asked the same thing at most once per this many seconds, whoever asks (the
+    # background job sync, the Refresh button, the book keeping, every open page): a full rsync of a
+    # cluster, its squeue and sinfo, the rsync of one job. 0: no limit
+    min_refresh_interval: float = 30
     # Run the scheduled-job checker (needs a database)
     scheduled_jobs: bool = True
     # Days of history of the background tasks (rsync, ssh, book keeping, ...) kept in state.db (Janitor page)

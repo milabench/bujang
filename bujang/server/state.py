@@ -170,7 +170,7 @@ _JSON_COLUMNS = ("info", "acc", "agent", "groups")
 _JOB_COLUMNS = tuple(c.name for c in jobs_table.columns)
 
 # task names that changed: (old, new, kind), renamed in the history when the file is opened
-_RENAMED_TASKS = (("sync", "job sync", "periodic"),)
+_RENAMED_TASKS = (("sync", "full sync", "periodic"), ("job sync", "full sync", "periodic"))
 
 # (table, column, type) added after the table was first shipped
 _ADDED_COLUMNS = (

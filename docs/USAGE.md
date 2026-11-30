@@ -142,7 +142,7 @@ link (the icon next to its title, `/janitor#clusters`):
   time share one answer, a Refresh right after a sync is answered from it. Opening a job's logs rsyncs that
   job at most once per interval, and not at all when its cluster just had a full rsync.
 * **Periodic jobs**: what runs on its own, its next run, how the last one went and the data it moved.
-  `job sync` (every `sync_interval`, 30 s) pulls the job folders of the clusters that have unfinished jobs and
+  `full sync` (every `sync_interval`, 30 s) pulls the job folders of the clusters that have unfinished jobs and
   updates the index the jobs page reads; it is a file sync, not a database sync. It skips a cluster that had
   a full rsync less than `0.8 × sync_interval` ago (by the book keeping, a Refresh), so a cluster sees one
   rsync per interval at most. `book_keeping` (hourly) does the full rsync, fetches the accounting of the

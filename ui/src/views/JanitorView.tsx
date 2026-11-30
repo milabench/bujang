@@ -207,7 +207,7 @@ const RunningCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
 // ─── Periodic jobs ──────────────────────────────────────────────────
 
 const PERIODIC_HELP: Record<string, string> = {
-    'job sync': 'pulls the job folders of the clusters that have unfinished jobs (rsync), then updates the index of the jobs page for what changed. Not a database sync.',
+    'full sync': 'pulls the job folders of the clusters that have unfinished jobs (rsync), then updates the index of the jobs page for what changed. Not a database sync.',
     book_keeping: 'hourly: full rsync of each cluster, accounting of the finished jobs, then removal of their folders on the cluster',
     scheduled_check: 'submits the scheduled jobs that are due',
     janitor_prune: 'removes the history older than the retention',

@@ -189,7 +189,7 @@ def test_a_failed_full_rsync_is_not_a_sync(bujang, runner):
 
     runner.local = failing
     assert bujang.sync_jobs()["synced"] == {"alpha": False}
-    (run,) = bujang.state.task_runs(name="job sync")
+    (run,) = bujang.state.task_runs(name="full sync")
     assert run["status"] == "failed"
 
 
@@ -450,13 +450,13 @@ def test_bytes_of_an_rsync_roll_up_into_its_sync(bujang, runner):
         return {"success": True, "stdout": RSYNC_STATS, "stderr": "", "returncode": 0, "timed_out": False}
 
     runner.local = local
-    with bujang.janitor.track("job sync", kind="periodic"):
+    with bujang.janitor.track("full sync", kind="periodic"):
         with bujang.use_cluster("alpha"):
             bujang.local_command("rsync", "-az", "alpha-login:~/scratch/bujang/", "/tmp/x", name="rsync full")
     assert "--stats" in runner.calls[-1]
     runs = {r["name"]: r for r in bujang.state.task_runs()}
     assert runs["rsync full"]["bytes_in"] == 300193 and runs["rsync full"]["bytes_out"] == 62
-    assert runs["job sync"]["bytes_in"] == 300193
+    assert runs["full sync"]["bytes_in"] == 300193
     assert bujang.janitor.overview()["clusters"]["alpha"]["bytes_in"] == 300193
 
 
@@ -485,11 +485,15 @@ def test_renamed_tasks_follow_in_the_history(tmp_path):
 
     state = StateDB(str(tmp_path / "state.db"))
     now = time.time()
-    state.task_end({"id": "a", "name": "sync", "kind": "periodic", "started": now, "ended": now, "duration": 0,
-                    "status": "ok"})  # fmt: skip
+    for i, name in enumerate(("sync", "job sync")):
+        state.task_end({"id": f"p{i}", "name": name, "kind": "periodic", "started": now - i, "ended": now - i,
+                        "duration": 0, "status": "ok"})  # fmt: skip
+    # the rsync of one job is not the periodic full sync
+    state.task_end({"id": "r", "name": "rsync job", "kind": "rsync", "started": now - 5, "ended": now - 5,
+                    "duration": 0, "status": "ok"})  # fmt: skip
     state.close_all()
     state = StateDB(str(tmp_path / "state.db"))
-    assert [r["name"] for r in state.task_runs()] == ["job sync"]
+    assert sorted(r["name"] for r in state.task_runs()) == ["full sync", "full sync", "rsync job"]
 
 
 def test_early_sync_is_recorded_with_its_compute_node(tmp_path):

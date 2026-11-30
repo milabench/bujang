@@ -304,6 +304,7 @@ class Bujang:
                 "interval",
                 seconds=self.config.book_keeping_interval,
                 id="bujang_book_keeping",
+                name=J.PERIODIC["bujang_book_keeping"],
                 replace_existing=True,
                 **kwargs,
             )
@@ -314,6 +315,8 @@ class Bujang:
                 "interval",
                 seconds=self.config.sync_interval,
                 id="bujang_sync",
+                # the name of the logs of APScheduler: the one of the Janitor page
+                name=J.PERIODIC["bujang_sync"],
                 replace_existing=True,
                 max_instances=1,
                 coalesce=True,
@@ -629,7 +632,7 @@ class Bujang:
         with self.state.lease("sync", ttl=600) as got:
             if not got:
                 return {"skipped": "another sync is running"}
-            with self.janitor.track("job sync", kind="periodic", forced=bool(force)) as task:
+            with self.janitor.track("full sync", kind="periodic", forced=bool(force)) as task:
                 self.ensure_index()
                 synced = {}
                 for cluster in self.clusters_in_use():

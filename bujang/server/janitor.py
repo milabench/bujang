@@ -46,7 +46,7 @@ PRUNE_JOB_ID = "bujang_janitor_prune"
 
 # APScheduler job ids -> the task name their runs are recorded under
 PERIODIC = {
-    "bujang_sync": "job sync",
+    "bujang_sync": "full sync",
     "bujang_book_keeping": "book_keeping",
     "check_scheduled_jobs": "scheduled_check",
     PRUNE_JOB_ID: "janitor_prune",
@@ -234,7 +234,15 @@ class Janitor:
             self.prune()
         except Exception:
             log.exception("janitor: pruning the history failed")
-        scheduler.add_job(self.prune, "interval", hours=24, id=PRUNE_JOB_ID, replace_existing=True, coalesce=True)
+        scheduler.add_job(
+            self.prune,
+            "interval",
+            hours=24,
+            id=PRUNE_JOB_ID,
+            name=PERIODIC[PRUNE_JOB_ID],
+            replace_existing=True,
+            coalesce=True,
+        )
 
     def _periodic(self) -> list[dict]:
         """The periodic jobs of the scheduler bujang uses, with their last run"""

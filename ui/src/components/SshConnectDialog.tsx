@@ -323,12 +323,17 @@ export const SshConnectButton: React.FC = () => {
                     ? `${connected} of ${shared.length} clusters connected${missing ? ': log in to the others' : ''}`
                     : 'Open the ssh connections of the clusters'}
             >
-                <LuPlug />
-                Connect
-                {connected > 0 && (
-                    <Badge colorPalette="green" variant="solid" size="xs" ml={1}>
-                        {connected}
-                    </Badge>
+                {connected > 0 ? (
+                    <>
+                        <Box as="span" w="8px" h="8px" borderRadius="full" flexShrink={0}
+                             bg="var(--color-status-running, #22c55e)" />
+                        {connected} connected
+                    </>
+                ) : (
+                    <>
+                        <LuPlug />
+                        Connect
+                    </>
                 )}
             </Button>
             <SshConnectDialog open={open} onClose={() => setOpen(false)} />

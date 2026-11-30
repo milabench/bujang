@@ -143,7 +143,7 @@ environment variable. The common ones:
 | `plugins` | all installed | plugins to load, `BUJANG_PLUGINS=mila`; empty: none |
 | `sync_interval` | `30` | seconds between two syncs of the clusters with running jobs |
 | `book_keeping_interval` | `3600` | seconds between two full syncs and clean-ups of the remote job folders |
-| `min_refresh_interval` | `30` | the clusters are asked the same thing at most once per this many seconds, whoever asks: a full rsync (job sync, Refresh, book keeping), `squeue`, `sinfo`, the rsync of one job; `0`: no limit |
+| `min_refresh_interval` | `30` | the clusters are asked the same thing at most once per this many seconds, whoever asks: a full rsync (full sync, Refresh, book keeping), `squeue`, `sinfo`, the rsync of one job; `0`: no limit |
 | `task_history_days` | `30` | days of history of the background tasks kept in `state.db` (Janitor page) |
 | `slow_request_seconds` | `1` | requests slower than this go in that history too, `0`: none |
 | `early_sync_timeout` | `300` | seconds the early sync (compute node → this machine) may take |

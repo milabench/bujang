@@ -126,6 +126,7 @@ class ScheduledJobs:
                     self.check_scheduled_jobs,
                     trigger=DateTrigger(run_date=wake_at),
                     id=CHECKER_JOB_ID,
+                    name="scheduled_check",
                     replace_existing=True,
                 )
         except Exception as exc:

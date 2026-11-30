@@ -103,7 +103,7 @@ class BujangConfig:
     # the jobs page reads the index), 0: none, the requests look at the folders themselves
     sync_interval: float = 30
     # The clusters are asked the same thing at most once per this many seconds, whoever asks (the
-    # background job sync, the Refresh button, the book keeping, every open page): a full rsync of a
+    # background full sync, the Refresh button, the book keeping, every open page): a full rsync of a
     # cluster, its squeue and sinfo, the rsync of one job. 0: no limit
     min_refresh_interval: float = 30
     # Run the scheduled-job checker (needs a database)

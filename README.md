@@ -26,8 +26,12 @@ ControlMaster for clusters with MFA).
   jobs with the same code as the UI. The agent knows the cluster's limits before it starts,
   so it makes fewer mistakes and uses fewer turns and tokens. You follow what it does on
   the Agent Activity page.
-* **Unify multiple clusters under one UI**, no more per cluster environment management
-  
+* **One setup for all your clusters.** Clusters, profiles, scripts and secrets are
+  configured once, on your machine. Moving a job to another cluster means picking another
+  profile, not rebuilding an environment, copying scripts or re-exporting tokens there.
+* **One workspace for all your experiments.** Scripts, configs and results live in a local
+  folder instead of being spread across home and scratch directories on each cluster. The
+  `experiments/` view groups the runs of an experiment, whichever cluster they ran on.
 
 ## Features
 

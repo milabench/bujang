@@ -106,6 +106,10 @@ class BujangConfig:
     # background full sync, the Refresh button, the book keeping, every open page): a full rsync of a
     # cluster, its squeue and sinfo, the rsync of one job. 0: no limit
     min_refresh_interval: float = 30
+    # No connection, no sync: the full sync and the book keeping skip a cluster bujang cannot reach
+    # without a prompt (no open ControlMaster, and `ssh -o BatchMode=yes` fails). A cluster found
+    # unreachable is tried again after this many seconds; a Connect login or a Refresh tries at once
+    connection_recheck: float = 600
     # Run the scheduled-job checker (needs a database)
     scheduled_jobs: bool = True
     # Days of history of the background tasks (rsync, ssh, book keeping, ...) kept in state.db (Janitor page)

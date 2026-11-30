@@ -652,9 +652,15 @@ class SettingsService:
         targets = [t for t in targets if t.host != LOCAL]
         with ThreadPoolExecutor(max_workers=max(1, min(16, len(targets)))) as pool:
             masters = list(pool.map(lambda t: logins.master(t.host), targets))
+        # the clusters with unfinished jobs: the ones the syncs need a connection to
+        try:
+            busy = {c.name for c in self.bujang.clusters_in_use(fallback=False)}
+        except Exception:
+            busy = set()
         hosts = []
         for target, master in zip(targets, masters, strict=True):
             active = logins.active(target.host)
+            known = self.bujang.known_connection(target.cluster) if target.needs_slurm else None
             hosts.append(
                 {
                     "host": target.host,
@@ -662,6 +668,10 @@ class SettingsService:
                     "login_node": target.needs_slurm,
                     "master": master,
                     "login": active.as_dict() if active else None,
+                    "active_jobs": target.cluster in busy,
+                    # what the last sync found when it had no open connection (None: not probed)
+                    "reachable": None if master == "open" or known is None else known["ok"],
+                    "reason": None if master == "open" or known is None else known["reason"],
                 }
             )
         writable = bool(self.bujang.settings_writable)

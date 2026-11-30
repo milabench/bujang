@@ -18,17 +18,36 @@ const inputStyle = {
     color: 'var(--color-text)',
 } as const;
 
-/** The state of a host's shared connection as a badge */
-export const MasterBadge: React.FC<{ master: SshConnection['master'] }> = ({ master }) => {
+/** Connected: an open shared connection, or a host without one that the last sync could reach */
+export const isConnected = (c: SshConnection) => c.master === 'open' || (c.master === 'none' && c.reachable === true);
+
+/** A cluster with unfinished jobs bujang cannot reach: its sync is paused until a login */
+export const needsLogin = (c: SshConnection) =>
+    c.login_node && c.active_jobs && c.master !== 'open' && (c.master === 'no' || c.reachable === false);
+
+/** The state of a host's connection as a badge */
+export const MasterBadge: React.FC<{ connection: SshConnection }> = ({ connection }) => {
+    const { master, reachable, reason } = connection;
     if (master === 'open') return <Badge colorPalette="green" variant="subtle">connected</Badge>;
-    if (master === 'none') {
+    // the host itself fails (DNS, refused, timeout); "not connected" (a login is needed) is below
+    if (reachable === false && reason?.startsWith('unreachable')) {
+        return <Badge colorPalette="red" variant="subtle" title={reason}>unreachable</Badge>;
+    }
+    if (master === 'none' && reachable === true) {
+        return (
+            <Badge colorPalette="green" variant="subtle" title="Reachable without a prompt; the ssh config keeps no shared connection (ControlMaster) for this host">
+                reachable
+            </Badge>
+        );
+    }
+    if (master === 'none' && reachable !== false) {
         return (
             <Badge colorPalette="gray" variant="subtle" title="The ssh config keeps no shared connection (ControlMaster) for this host: each ssh connects on its own">
                 no shared connection
             </Badge>
         );
     }
-    return <Badge colorPalette="orange" variant="subtle">not connected</Badge>;
+    return <Badge colorPalette="orange" variant="subtle" title={reason || undefined}>not connected</Badge>;
 };
 
 /** One login in progress: the prompt of ssh (MFA passcode, password, host key) and its answer */
@@ -147,6 +166,8 @@ export interface SshConnectDialogProps {
     cluster?: string | null;
     /** The login to `cluster` succeeded: the dialog closes itself */
     onConnected?: () => void;
+    /** Why the dialog opened on `cluster`: a submit waits for it, or its jobs run without a sync */
+    purpose?: 'submit' | 'reconnect';
 }
 
 /**
@@ -154,7 +175,7 @@ export interface SshConnectDialogProps {
  * Connect button each; the prompts of ssh (MFA passcode / Duo option, password, host key) are
  * answered here. Every other ssh of bujang reuses the connection and never prompts.
  */
-export const SshConnectDialog: React.FC<SshConnectDialogProps> = ({ open, onClose, cluster, onConnected }) => {
+export const SshConnectDialog: React.FC<SshConnectDialogProps> = ({ open, onClose, cluster, onConnected, purpose = 'submit' }) => {
     const queryClient = useQueryClient();
     const [loginId, setLoginId] = useState<string | null>(null);
     const autoStarted = useRef(false);
@@ -213,7 +234,14 @@ export const SshConnectDialog: React.FC<SshConnectDialogProps> = ({ open, onClos
 
     const connect = (c: SshConnection) => start.mutate({ host: c.host, cluster: c.cluster });
     const busy = !!login && ACTIVE.includes(login.state);
-    const hosts = connections?.hosts || [];
+    // the clusters whose jobs run without a sync first
+    const hosts = [...(connections?.hosts || [])].sort((a, b) => Number(needsLogin(b)) - Number(needsLogin(a)));
+    const paused = hosts.filter(needsLogin);
+    const intro = !cluster
+        ? 'Log in once per cluster (two-factor authentication included): bujang reuses the connection for every ssh, rsync and scp until it expires.'
+        : purpose === 'reconnect'
+            ? `Jobs are running on ${cluster} but bujang has no connection to it: their sync is paused until you log in.`
+            : `${cluster} has no open connection: log in once (two-factor authentication included), then the job is submitted.`;
 
     return (
         <Dialog.Root open={open} onOpenChange={(d) => { if (!d.open) close(); }} size="lg">
@@ -226,11 +254,13 @@ export const SshConnectDialog: React.FC<SshConnectDialogProps> = ({ open, onClos
                     </Dialog.Header>
                     <Dialog.Body>
                         <VStack align="stretch" gap={4}>
-                            <Text fontSize="sm" color="var(--color-text-muted)">
-                                {cluster
-                                    ? `${cluster} has no open connection: log in once (two-factor authentication included), then the job is submitted.`
-                                    : 'Log in once per cluster (two-factor authentication included): bujang reuses the connection for every ssh, rsync and scp until it expires.'}
-                            </Text>
+                            <Text fontSize="sm" color="var(--color-text-muted)">{intro}</Text>
+                            {!cluster && paused.length > 0 && (
+                                <Text fontSize="sm" color="var(--color-status-failed)">
+                                    Jobs are running on {paused.map(p => p.cluster).join(', ')} without a connection: their sync is
+                                    paused until you log in.
+                                </Text>
+                            )}
 
                             {login && (
                                 <LoginPanel
@@ -264,12 +294,17 @@ export const SshConnectDialog: React.FC<SshConnectDialogProps> = ({ open, onClos
                                     <Table.Body>
                                         {hosts.map(c => (
                                             <Table.Row key={`${c.cluster}/${c.host}`}>
-                                                <Table.Cell>{c.cluster}</Table.Cell>
+                                                <Table.Cell>
+                                                    {c.cluster}
+                                                    {c.login_node && c.active_jobs && (
+                                                        <Badge ml={2} size="xs" variant="outline" title="This cluster has unfinished jobs">jobs running</Badge>
+                                                    )}
+                                                </Table.Cell>
                                                 <Table.Cell fontFamily="mono" fontSize="xs">
                                                     {c.host}
                                                     {!c.login_node && <Badge ml={2} size="xs" variant="outline">data mover</Badge>}
                                                 </Table.Cell>
-                                                <Table.Cell><MasterBadge master={c.master} /></Table.Cell>
+                                                <Table.Cell><MasterBadge connection={c} /></Table.Cell>
                                                 <Table.Cell textAlign="end">
                                                     <Button
                                                         size="xs"
@@ -308,9 +343,17 @@ export const SshConnectButton: React.FC = () => {
         retry: false,
     });
     const logins = (data?.hosts || []).filter(h => h.login_node);
-    const shared = logins.filter(h => h.master !== 'none');
-    const connected = shared.filter(h => h.master === 'open').length;
-    const missing = shared.length - connected;
+    const connected = logins.filter(isConnected).length;
+    // jobs running without a connection: the button asks for a login (one cluster: straight to it)
+    const paused = logins.filter(needsLogin);
+    const reconnect = paused.length === 1 ? paused[0].cluster : null;
+
+    const dot = (color: string) => <Box as="span" w="8px" h="8px" borderRadius="full" flexShrink={0} bg={color} />;
+    const title = !data
+        ? 'Open the ssh connections of the clusters'
+        : paused.length > 0
+            ? `Jobs are running on ${paused.map(p => p.cluster).join(', ')} without a connection: their sync is paused. Log in to resume it.`
+            : `${connected} of ${logins.length} clusters connected`;
 
     return (
         <>
@@ -319,14 +362,17 @@ export const SshConnectButton: React.FC = () => {
                 variant="outline"
                 borderRadius="full"
                 onClick={() => setOpen(true)}
-                title={data
-                    ? `${connected} of ${shared.length} clusters connected${missing ? ': log in to the others' : ''}`
-                    : 'Open the ssh connections of the clusters'}
+                title={title}
+                borderColor={paused.length > 0 ? 'var(--color-status-pending)' : undefined}
             >
-                {connected > 0 ? (
+                {paused.length > 0 ? (
                     <>
-                        <Box as="span" w="8px" h="8px" borderRadius="full" flexShrink={0}
-                             bg="var(--color-status-running, #22c55e)" />
+                        {dot('var(--color-status-pending)')}
+                        {reconnect ? `Reconnect ${reconnect}` : `Reconnect ${paused.length} clusters`}
+                    </>
+                ) : connected > 0 ? (
+                    <>
+                        {dot('var(--color-status-running)')}
                         {connected} connected
                     </>
                 ) : (
@@ -336,7 +382,14 @@ export const SshConnectButton: React.FC = () => {
                     </>
                 )}
             </Button>
-            <SshConnectDialog open={open} onClose={() => setOpen(false)} />
+            <SshConnectDialog
+                open={open}
+                onClose={() => setOpen(false)}
+                // one cluster to reconnect: its login starts at once (MFA prompt in the dialog)
+                cluster={reconnect}
+                purpose="reconnect"
+                onConnected={() => setOpen(false)}
+            />
         </>
     );
 };

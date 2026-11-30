@@ -144,6 +144,7 @@ environment variable. The common ones:
 | `sync_interval` | `30` | seconds between two syncs of the clusters with running jobs |
 | `book_keeping_interval` | `3600` | seconds between two full syncs and clean-ups of the remote job folders |
 | `min_refresh_interval` | `30` | the clusters are asked the same thing at most once per this many seconds, whoever asks: a full rsync (full sync, Refresh, book keeping), `squeue`, `sinfo`, the rsync of one job; `0`: no limit |
+| `connection_recheck` | `600` | no connection, no sync: the full sync and the book keeping skip a cluster that cannot be reached without a prompt (no open ControlMaster and `ssh -o BatchMode=yes` fails); it is tried again after this many seconds, at once after a Connect login or a Refresh |
 | `task_history_days` | `30` | days of history of the background tasks kept in `state.db` (Janitor page) |
 | `slow_request_seconds` | `1` | requests slower than this go in that history too, `0`: none |
 | `early_sync_timeout` | `300` | seconds the early sync (compute node → this machine) may take |

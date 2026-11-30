@@ -43,6 +43,10 @@ what is easy to get wrong.
   in state.db, across processes; `force` does not bypass it, `rsync_jobrunner_folder` returns `RSYNC_RECENT`)
   and the squeue / sinfo the pages trigger (`_throttled`, in memory, shared answer). A new call the UI polls
   goes through `_throttled` too.
+* No jobs, no sync; no connection, no sync: the full sync and the book keeping use
+  `clusters_in_use(fallback=False)` and skip a cluster when `cluster_connection(cluster)` is not ok (open
+  ControlMaster, else a BatchMode probe cached `connection_recheck` s). A new periodic job that talks to the
+  clusters checks the same; a Connect login calls `forget_connection(host)`.
 * Background work: wrap it in `self.janitor.track(name, kind="periodic")` so it shows on the Janitor page;
   periodic APScheduler job ids map to task names in `janitor.PERIODIC`.
 * Job folders can be **archived**: moved out of `jobs/` into `<organizer>/<value>/<id>/` with

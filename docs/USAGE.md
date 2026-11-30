@@ -147,6 +147,13 @@ link (the icon next to its title, `/janitor#clusters`):
   a full rsync less than `0.8 × sync_interval` ago (by the book keeping, a Refresh), so a cluster sees one
   rsync per interval at most. `book_keeping` (hourly) does the full rsync, fetches the accounting of the
   finished jobs and removes their folders on the cluster.
+* **No jobs, no sync; no connection, no sync**: both only visit the clusters that have jobs, and only the
+  ones bujang can reach without a prompt: an open shared connection (ControlMaster), else a
+  `ssh -o BatchMode=yes` probe, which never prompts (it also reopens the shared connection of a host that
+  needs no MFA). A cluster that fails the probe shows as skipped (`ssh connection check`) and is tried again
+  after `connection_recheck` (10 min), at once after a Connect login or a Refresh. When jobs run on a
+  cluster bujang cannot reach, the Connect button of the jobs page turns into **Reconnect** and opens the
+  login of that cluster.
 * **Cluster load**: the calls to each cluster over the last 24 hours, the time they took, the time spent
   waiting in the queue and the data moved (↓ to this machine, ↑ to the cluster). rsyncs run with `--stats`,
   so their bytes are exact; scp counts the files it uploads, ssh the command and its output. The early

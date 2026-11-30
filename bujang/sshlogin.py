@@ -102,6 +102,7 @@ class LoginManager:
         max_prompts: int = 5,
         connect_timeout: int = 30,
         keep: float = 900,
+        on_connected: Callable[[str], None] | None = None,
     ):
         self.ssh = ssh
         self.master = master or (lambda host: sshcheck.master_state(host))
@@ -111,6 +112,8 @@ class LoginManager:
         self.connect_timeout = connect_timeout
         # finished logins are kept this long (the UI reads their outcome)
         self.keep = keep
+        # called with the host once a login succeeded (the syncs ask the connection again)
+        self.on_connected = on_connected
         self._lock = threading.Lock()
         self._logins: dict[str, Login] = {}
         self._dir: str | None = None
@@ -201,6 +204,11 @@ class LoginManager:
             self._login(login)
         except Exception as exc:  # a bug, not a failure of the host: still an outcome
             self._finish(login, "failed", f"{type(exc).__name__}: {exc}")
+        if login.state == "ok" and self.on_connected is not None:
+            try:
+                self.on_connected(login.host)
+            except Exception:
+                pass
 
     def _login(self, login: Login):
         if self.master(login.host) == "open":

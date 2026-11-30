@@ -31,6 +31,7 @@ from datetime import datetime
 
 import yaml
 
+from .. import sshcheck
 from ..config import BujangConfig
 from ..errors import BujangError
 from ..organizer import JobInfo, safe_segment
@@ -236,7 +237,9 @@ class Bujang:
         # runs the ssh commands of /settings/ssh/test (sshcheck.Runner)
         self.ssh_check_runner = None
         # /ssh/login: open the shared ssh connection of a host from the UI (MFA prompts included)
-        self.ssh_logins = LoginManager()
+        self.ssh_logins = LoginManager(on_connected=self.forget_connection)
+        # cluster name -> the last BatchMode probe of cluster_connection {ok, reason, master, checked}
+        self._connections: dict[str, dict] = {}
 
     #
     # Setup
@@ -635,7 +638,15 @@ class Bujang:
             with self.janitor.track("full sync", kind="periodic", forced=bool(force)) as task:
                 self.ensure_index()
                 synced = {}
-                for cluster in self.clusters_in_use():
+                skipped = {}
+                # no jobs, no sync
+                for cluster in self.clusters_in_use(fallback=False):
+                    # no connection, no sync (a Refresh asks again)
+                    connection = self.cluster_connection(cluster, force=bool(force))
+                    if not connection["ok"]:
+                        synced[cluster.name] = "not connected"
+                        skipped[cluster.name] = connection["reason"]
+                        continue
                     # at most one full rsync per cluster per min_refresh_interval, forced or not
                     with self.use_cluster(cluster):
                         rc = self.rsync_jobrunner_folder(wait=60)
@@ -645,8 +656,12 @@ class Bujang:
                 changed = self.index_jobs()
                 self.state.set("sync:last", time.time())
                 task.detail.update(clusters=synced, changed=len(changed))
+                if skipped:
+                    task.detail["not_connected"] = skipped
                 if synced and not any(v is True for v in synced.values()) and any(v is False for v in synced.values()):
                     task.fail("no cluster could be synced")
+                elif skipped and len(skipped) == len(synced):
+                    task.fail("; ".join(f"{k}: {v}" for k, v in skipped.items()), status=J.SKIPPED)
                 return {"synced": synced, "changed": len(changed)}
 
     def sync_status(self):
@@ -772,20 +787,87 @@ class Bujang:
         except OSError:
             return True
 
-    def clusters_in_use(self, active_only=True) -> list[ClusterContext]:
+    def clusters_in_use(self, active_only=True, fallback=True) -> list[ClusterContext]:
         """Clusters that have jobs, so we do not ssh into clusters that were never used.
 
         active_only: only the clusters with a job that is not over. The job folders are kept
         locally forever, without it a cluster used once is polled forever.
+        fallback: no such cluster, the default one (the jobs page lists its squeue); the syncs pass
+        False: no jobs, no sync.
 
         Jobs saved before multi cluster support have no cluster file and belong to the default cluster.
         """
         self.ensure_index()
         default = self.default_cluster_name
         names = {name or default for name in self.state.clusters(active_only)}
-        if not names and default is not None:
+        if not names and default is not None and fallback:
             names.add(default)
         return [self.clusters[n] for n in sorted(n for n in names if n is not None) if n in self.clusters]
+
+    #
+    # Connections: no connection, no sync
+    #
+    def _master_state(self, host: str) -> str:
+        """``ssh -O check <host>``: open | none (no ControlPath for the host) | no. Local, fast"""
+        result = self.local_command("ssh", "-O", "check", host, timeout=5)
+        if result.get("returncode") == 0:
+            return "open"
+        if "no controlpath" in (result.get("stderr") or "").lower():
+            return "none"
+        return "no"
+
+    def cluster_connection(self, cluster: ClusterContext, force: bool = False) -> dict:
+        """Can bujang reach `cluster` without a prompt? {ok, reason, master, checked}
+
+        An open ControlMaster connection: yes, nothing goes over the network. Else a probe that
+        never prompts, ``ssh -o BatchMode=yes <host> true``: with ``ControlMaster auto`` it also
+        opens the shared connection of a host that needs no MFA. The answer of a probe is kept
+        `connection_recheck` seconds (a host without ControlPath: either answer, else only a
+        failure); `force` (Refresh) and a Connect login ask again at once.
+        """
+        if cluster.is_local:
+            return {"ok": True, "reason": "local", "master": None, "checked": time.time()}
+        host = cluster.ssh
+        master = self._master_state(host)
+        if master == "open":
+            return {"ok": True, "reason": "connected", "master": master, "checked": time.time()}
+
+        cached = self._connections.get(cluster.name)
+        recheck = float(self.config.connection_recheck or 0)
+        if (
+            cached is not None
+            and not force
+            and time.time() - cached["checked"] < recheck
+            and (not cached["ok"] or master == "none")
+        ):
+            return {**cached, "master": master}
+
+        with self.janitor.track("ssh connection check", kind="ssh", cluster=cluster.name) as task:
+            result = self.local_command(
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "true", timeout=25
+            )  # fmt: skip
+            ok = result.get("returncode") == 0
+            if ok:
+                reason = "reachable"
+            else:
+                kind, last = sshcheck.classify(result.get("stderr") or "")
+                if result.get("timed_out"):
+                    kind, last = "timeout", "no answer"
+                reason = "not connected: log in with Connect" if kind == "auth" else f"unreachable: {last}"
+                task.fail(reason, status=J.SKIPPED)
+        answer = {"ok": ok, "reason": reason, "master": master, "checked": time.time()}
+        self._connections[cluster.name] = answer
+        return answer
+
+    def forget_connection(self, host: str | None = None):
+        """Ask again at the next sync (a Connect login to `host` succeeded; None: every cluster)"""
+        for name, ctx in self.clusters.items():
+            if host is None or ctx.ssh == host:
+                self._connections.pop(name, None)
+
+    def known_connection(self, cluster: str) -> dict | None:
+        """The last probe of `cluster` (no new one)"""
+        return self._connections.get(cluster)
 
     def find_cluster_of_slurm_job(self, job_id):
         """Cluster of a slurm job id (the jobs list only gives the slurm id), None if unknown or ambiguous"""
@@ -1109,9 +1191,9 @@ class Bujang:
         A cluster whose jobs are all over is visited until its remote folder is cleaned up
         (last rsync of the finished jobs, then removal), then left alone until it has a new job.
         """
-        active = {c.name for c in self.clusters_in_use()}
+        active = {c.name for c in self.clusters_in_use(fallback=False)}
 
-        for cluster in self.clusters_in_use(active_only=False):
+        for cluster in self.clusters_in_use(active_only=False, fallback=False):
             with self.use_cluster(cluster):
                 with self.system_file(None, f"bookkeeping_{cluster.name}.json", {"remaining": None}) as state:
                     if state is False:
@@ -1119,6 +1201,14 @@ class Bujang:
 
                     if cluster.name not in active and state.get("remaining") == 0:
                         log.info("BOOK KEEPING %s: nothing left, skipped", cluster.name)
+                        continue
+
+                    # no connection, no book keeping
+                    connection = self.cluster_connection(cluster)
+                    if not connection["ok"]:
+                        log.info("BOOK KEEPING %s: skipped, %s", cluster.name, connection["reason"])
+                        with self.janitor.track("book_keeping", kind="periodic", cluster=cluster.name) as task:
+                            task.fail(connection["reason"], status=J.SKIPPED)
                         continue
 
                     with self.janitor.track("book_keeping", kind="periodic", cluster=cluster.name) as task:
@@ -1935,6 +2025,10 @@ class Bujang:
         """Pending slurm jobs of one cluster (?cluster=) or of all the clusters in use"""
 
         def cluster_jobs(ctx):
+            # no connection, no squeue (the probe is cached: a page poll does not ssh every time)
+            connection = self.cluster_connection(ctx)
+            if not connection["ok"]:
+                return ctx.name, None, connection["reason"]
             with self.use_cluster(ctx):
                 result = self._throttled(
                     ("squeue", ctx.name), lambda: self.remote_command(self.ssh_host(), "'squeue --json -u $USER'")

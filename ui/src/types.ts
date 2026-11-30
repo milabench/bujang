@@ -819,6 +819,11 @@ export interface SshConnection {
     /** open: connected; no: not connected; none: the ssh config keeps no shared connection for the host */
     master: 'open' | 'no' | 'none';
     login: SshLogin | null;
+    /** the cluster has unfinished jobs: the syncs need a connection to it */
+    active_jobs: boolean;
+    /** without an open connection: what the last sync probe found (null: not probed) */
+    reachable: boolean | null;
+    reason: string | null;
 }
 
 export interface SshConnections {

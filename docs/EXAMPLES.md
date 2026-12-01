@@ -50,7 +50,8 @@ scratch, shared by the next jobs.
 
 ```
 scripts/
-  mila/          mila_gpu_example.sh                                  (internet: clones, downloads itself)
+  mila/          mila_gpu_example.sh  mila_download_example.sh        (internet: clones, downloads itself)
+                 pipeline/mila_split_example.json                     (downloads on CPU, then trains on GPU)
   fir/           fir_gpu_example.sh                                   (internet)
   nibi/          nibi_gpu_example.sh                                  (internet)
   rorqual/       rorqual_gpu_example.sh  rorqual_download_example.sh  (no internet)
@@ -64,7 +65,7 @@ scripts/
 
 | Cluster | Compute nodes | Environment | Job example | Download step first |
 |---|---|---|---|---|
-| mila | internet | uv, from PyPI | `mila_gpu_example.sh` | no: the job clones the code, `mnist/main.py` downloads MNIST |
+| mila | internet | uv, from PyPI (virtualenv on scratch) | `mila_gpu_example.sh` | no: the job clones the code, `mnist/main.py` downloads MNIST; optional in `mila_split_example`, a CPU job |
 | fir, nibi | internet | Alliance wheelhouse (`pip --no-index`) | `<cluster>_gpu_example.sh` | no (same) |
 | rorqual, tamia | no internet | Alliance wheelhouse (CVMFS, offline) | `<cluster>_gpu_example.sh` | yes, on the login node (`<cluster>/login/login`) |
 | trillium-gpu | no internet | Alliance wheelhouse | `trillium-gpu_gpu_example.sh` | yes, on the data mover (`trillium-gpu/datamover/datamover`, host `tri-dm1`) |
@@ -116,6 +117,25 @@ They differ in where step 1 gets internet:
 
 A step's `"proxy"` (true / false) overrides the cluster's `proxy` setting for that job. The job
 steps set `"proxy": false`: they need no internet.
+
+### Mila: partition profiles and the split pipeline
+
+The `mila/partitions/<partition>` profiles ask for the most a job of each partition may use
+([partition details](https://docs.mila.quebec/technical_reference/clusters/mila/partitions/#partition-details)),
+time included: `unkillable` (1 GPU, 6 CPUs, 32G, 2 days), `unkillable-cpu` (2 CPUs, 16G),
+`short-unkillable` (4 GPUs, 1000G, 3 hours), `main` (2 GPUs, 8 CPUs, 48G, 5 days), `main-cpu`
+(8 CPUs, 64G), `long` and `long-cpu` (no limit, 7 days; one GPU, 8 CPUs, 48G / 64G here).
+
+The compute nodes have internet, so `mila_gpu_example.sh` alone does everything; `mila_split_example`
+moves what needs no GPU to a CPU job:
+
+1. `mila_download_example.sh` (`mila/partitions/unkillable-cpu`): the code, MNIST and the
+   virtualenv `VENV` (torch, torchvision from PyPI) on scratch.
+2. `mila_gpu_example.sh` (`mila/partitions/unkillable`), `afterok` step 1: finds the checkout at
+   `REPO_REF`, the data and the packages there, and only trains.
+
+`mila_gpu_example.sh` keeps its virtualenv in `VENV` on scratch too (empty: one per job in
+`$SLURM_TMPDIR`), so a second run of the job alone installs nothing either.
 
 ## Pipeline JSON
 

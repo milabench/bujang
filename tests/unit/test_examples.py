@@ -353,6 +353,9 @@ MILA_PIPELINES = sorted(p.stem for p in (_mila_scripts() or Path("/nonexistent")
 OFFLINE_CLUSTERS = {"rorqual": "gpu", "tamia": "gpu", "trillium-gpu": "gpu", "trillium": "cpu", "lynx": "gpu"}
 # with a proxy pipeline too (the download step as a Slurm job through the SOCKS proxy)
 PROXY_CLUSTERS = ["rorqual", "tamia", "trillium-gpu", "lynx"]
+# clusters with internet and a split pipeline anyway: the downloads in a CPU job, then the GPU job
+SPLIT_CLUSTERS = {"mila": "gpu"}
+DOWNLOAD_CLUSTERS = {**OFFLINE_CLUSTERS, **SPLIT_CLUSTERS}
 # names the download step and the job read from "env": the same value in both
 SHARED_ENV = {"REPO_REF", "CODE_DIR", "DATA_DIR", "VENV"}
 
@@ -370,7 +373,7 @@ def test_mila_pipeline_graph(tmp_path, name):
     pipeline, scheduler = _schedule(bujang, name)
 
     cluster = name.rsplit("_", 2)[0]
-    kind = OFFLINE_CLUSTERS[cluster]
+    kind = DOWNLOAD_CLUSTERS[cluster]
     steps = [job for _, job in pipeline.step_links()]
     assert len(steps) == 2
     assert {job.cluster for job in steps} == {cluster}
@@ -378,11 +381,19 @@ def test_mila_pipeline_graph(tmp_path, name):
     assert [job.script for job in steps] == [f"{cluster}_download_example.sh", f"{cluster}_{kind}_example.sh"]
 
     (job,) = [s for s in scheduler.slurm if 'python "$CODE_DIR/mnist/main.py"' in s["script"]]
-    assert job["proxy"] is False
     if kind == "gpu":
         assert any("--gpus" in a or "--gres" in a for a in job["sbatch_args"])
 
-    if name == f"{cluster}_{kind}_example":
+    if cluster in SPLIT_CLUSTERS:
+        assert name == f"{cluster}_split_example"
+        # two slurm jobs, the download on a CPU partition, the job after it
+        assert scheduler.ssh == []
+        assert [s["dependency"] for s in scheduler.slurm] == [[], [("afterok", "1001")]]
+        assert not any("--gpus" in a or "--gres" in a for a in scheduler.slurm[0]["sbatch_args"])
+        assert any(a.startswith("--partition=") and a.endswith("-cpu") for a in scheduler.slurm[0]["sbatch_args"])
+        download_script = scheduler.slurm[0]["script"]
+    elif name == f"{cluster}_{kind}_example":
+        assert job["proxy"] is False
         # the download on the login node or the data mover, the job held until it succeeds
         assert len(scheduler.ssh) == 1 and scheduler.slurm == [job]
         (download,) = scheduler.ssh
@@ -393,6 +404,7 @@ def test_mila_pipeline_graph(tmp_path, name):
         download_script = download["script"]
     else:
         assert name == f"{cluster}_proxy_example"
+        assert job["proxy"] is False
         # only slurm jobs, the download with the SOCKS proxy
         assert scheduler.ssh == []
         assert [s.get("proxy") for s in scheduler.slurm] == [True, False]
@@ -423,7 +435,7 @@ def test_download_and_job_defaults_agree():
     same folders and commit"""
     if (root := _mila_scripts()) is None:
         pytest.skip("bujang-mila is not installed")
-    for cluster, kind in OFFLINE_CLUSTERS.items():
+    for cluster, kind in DOWNLOAD_CLUSTERS.items():
         download = dict(ui_arguments((root / cluster / f"{cluster}_download_example.sh").read_text()))
         job = dict(ui_arguments((root / cluster / f"{cluster}_{kind}_example.sh").read_text()))
         shared = set(download) & set(job) & SHARED_ENV
@@ -480,8 +492,11 @@ def test_every_mila_cluster_has_an_example(tmp_path):
         assert f"{cluster}_download_example.sh" in names, cluster
     for cluster in PROXY_CLUSTERS:
         assert f"{cluster}_proxy_example" in pipelines, cluster
-    # the clusters whose compute nodes have internet need no download step
-    assert not {f"{c}_download_example.sh" for c in ("mila", "fir", "nibi")} & set(names)
+    for cluster in SPLIT_CLUSTERS:
+        assert f"{cluster}_split_example" in pipelines, cluster
+        assert f"{cluster}_download_example.sh" in names, cluster
+    # the other clusters whose compute nodes have internet need no download step
+    assert not {f"{c}_download_example.sh" for c in ("fir", "nibi")} & set(names)
 
 
 def test_pipeline_job_proxy_round_trip():

@@ -100,6 +100,16 @@ bujang ssh test    [CLUSTER ...] [--json]           # connect to each cluster, r
   timeout and refused are told apart), the Slurm commands and the remote workdir. Exit code 0 when
   every host passes. On clusters with MFA, log in once first: **Connect** on the jobs page (or `ssh <alias>` in a terminal).
 
+## Setup guide
+
+The **Setup Guide** entry of the UI's side panel (`/setup`) walks a new user through the first setup,
+one step per page: the folders, the ssh config of the clusters, a first login (MFA prompts answered in
+the page), a first job (the built-in `hello_world.sh`, submitted and followed until it ends), secrets,
+and an agent connected to the MCP endpoint. The folder, SSH and secret steps are the Settings cards
+below. The step list checks what bujang sees by itself (ssh entries installed, a connection open, a job
+in the job folder, an agent session); the other steps get their check once passed with **Next**
+(remembered by the browser). Each step has its link: `<server>/setup#connect`.
+
 ## Settings page
 
 The UI's Settings page (`/settings`) shows and edits what `bujang init`, `bujang ssh` and

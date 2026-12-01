@@ -61,7 +61,7 @@ import { LinkableCard, Steps, useHashScroll } from '../components/LinkableCard';
 import { useBujangPaths } from '../context';
 import { usePageTitle } from '../hooks/usePageTitle';
 
-const SETTINGS_KEY = ['bujang-settings'];
+export const SETTINGS_KEY = ['bujang-settings'];
 
 const inputStyle = {
     bg: 'var(--color-input-bg)',
@@ -231,7 +231,7 @@ const GeneralCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
 
 // ─── Folders ────────────────────────────────────────────────────────
 
-const FoldersCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
+export const FoldersCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
     const queryClient = useQueryClient();
     const { local_cache, workdir } = info.fields;
     const initial = useMemo(
@@ -681,7 +681,7 @@ const SshResults: React.FC<{ results: SshCheckResult[] }> = ({ results }) => (
     </Box>
 );
 
-const SshCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
+export const SshCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
     const [fileInput, setFileInput] = useState('');
     const [file, setFile] = useState('');
     const [cluster, setCluster] = useState('');
@@ -803,7 +803,7 @@ const SshCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
 
 const SECRET_NAME = /^\w+$/;
 
-const SecretsCard: React.FC<{ writable: boolean }> = ({ writable }) => {
+export const SecretsCard: React.FC<{ writable: boolean }> = ({ writable }) => {
     const queryClient = useQueryClient();
     const { data, isLoading, error } = useQuery<SettingsSecrets>({
         queryKey: ['bujang-settings-secrets'],

@@ -1,5 +1,5 @@
 import type { IconType } from 'react-icons';
-import { LuBot, LuBrush, LuCalendarClock, LuList, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
+import { LuBot, LuBrush, LuCalendarClock, LuList, LuRocket, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
 
 /** Names of the bujang views. */
 export type BujangView =
@@ -12,6 +12,7 @@ export type BujangView =
     | 'scheduled'
     | 'agent'
     | 'janitor'
+    | 'setup'
     | 'settings';
 
 /** URL builders the views use to link to each other. */
@@ -33,6 +34,8 @@ export interface BujangPaths {
      * `section` links to one card: general, folders, database, ssh, secrets.
      */
     settings: (section?: string) => string;
+    /** First-time setup wizard. `step`: welcome, folders, ssh, connect, first-job, secrets, mcp, next. */
+    setup: (step?: string) => string;
 }
 
 /** Default URL layout (react-router patterns), relative to the host's basePath. */
@@ -46,6 +49,7 @@ export const defaultRoutePatterns: Record<BujangView, string> = {
     scheduled: '/scheduled',
     agent: '/agent',
     janitor: '/janitor',
+    setup: '/setup',
     settings: '/settings',
 };
 
@@ -71,6 +75,7 @@ export function createBujangPaths(basePath: string = ''): BujangPaths {
         agent: (session) => (session ? `${b}/agent?session=${encodeURIComponent(session)}` : `${b}/agent`),
         janitor: (section) => `${b}/janitor${section ? `#${encodeURIComponent(section)}` : ''}`,
         settings: (section) => `${b}/settings${section ? `#${encodeURIComponent(section)}` : ''}`,
+        setup: (step) => `${b}/setup${step ? `#${encodeURIComponent(step)}` : ''}`,
     };
 }
 
@@ -85,6 +90,7 @@ export interface BujangNavItem {
 /** Sidebar entries for the top-level bujang views. */
 export function bujangNavItems(paths: BujangPaths = createBujangPaths()): BujangNavItem[] {
     return [
+        { view: 'setup', label: 'Setup Guide', path: paths.setup(), icon: LuRocket },
         { view: 'jobs', label: 'Jobs', path: paths.jobs(), icon: LuList },
         { view: 'submitJob', label: 'Submit Job', path: paths.submitJob(), icon: LuSend },
         { view: 'scheduled', label: 'Scheduled Jobs', path: paths.scheduled(), icon: LuCalendarClock },

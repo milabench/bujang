@@ -373,7 +373,7 @@ const SweepDialog: React.FC<SweepDialogProps> = ({
         <Dialog.Root open={isOpen} onOpenChange={(details) => { if (!details.open) onClose(); }} size="cover">
             <Dialog.Backdrop />
             <Dialog.Positioner>
-                <Dialog.Content maxW="1200px" h="min(760px, 90vh)" display="flex" flexDirection="column">
+                <Dialog.Content className="bujang-dialog" maxW="1200px" h="min(760px, 90vh)" display="flex" flexDirection="column">
                     <Dialog.Header py={3} px={4} borderBottom="1px solid" borderColor="var(--color-border)">
                         <Dialog.Title fontSize="md" color="var(--color-text)">Sweep: a pipeline from this job</Dialog.Title>
                     </Dialog.Header>

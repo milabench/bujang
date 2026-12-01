@@ -32,7 +32,7 @@ const ScheduleDialog: React.FC<ScheduleDialogProps> = ({ onClose, onSave, isSavi
         <Dialog.Root open onOpenChange={(details) => { if (!details.open) onClose(); }} size="md">
             <Dialog.Backdrop />
             <Dialog.Positioner>
-                <Dialog.Content>
+                <Dialog.Content className="bujang-dialog">
                     <Dialog.Header py={3} px={4} borderBottom="1px solid" borderColor="var(--color-border)">
                         <Dialog.Title fontSize="md" color="var(--color-text)">Schedule this job</Dialog.Title>
                     </Dialog.Header>

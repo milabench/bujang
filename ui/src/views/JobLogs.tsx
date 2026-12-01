@@ -858,7 +858,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
             >
                 <Dialog.Backdrop />
                 <Dialog.Positioner>
-                    <Dialog.Content maxW="95vw" maxH="95vh" overflow="hidden" display="flex" flexDirection="column">
+                    <Dialog.Content className="bujang-dialog" maxW="95vw" maxH="95vh" overflow="hidden" display="flex" flexDirection="column">
                         <Dialog.Header>
                             <Dialog.Title>Edit & Resubmit Job</Dialog.Title>
                             <Dialog.CloseTrigger />

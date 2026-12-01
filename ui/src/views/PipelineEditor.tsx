@@ -692,7 +692,7 @@ export const PipelineBuilder: React.FC<{
         <Dialog.Root open={isOpen} onOpenChange={(details) => { if (!details.open) onClose(); }} size="cover">
             <Dialog.Backdrop />
             <Dialog.Positioner>
-                <Dialog.Content maxW="1100px" h="min(760px, 90vh)" display="flex" flexDirection="column">
+                <Dialog.Content className="bujang-dialog" maxW="1100px" h="min(760px, 90vh)" display="flex" flexDirection="column">
                     <Dialog.Header py={3} px={4} borderBottom="1px solid" borderColor="var(--color-border)">
                         <HStack gap={3} w="100%" pr={8} align="flex-start">
                             <Input

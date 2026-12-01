@@ -116,7 +116,7 @@ export const JobGroupsButton: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
             <Dialog.Root open={open} onOpenChange={(details) => setOpen(details.open)}>
                 <Dialog.Backdrop />
                 <Dialog.Positioner>
-                    <Dialog.Content>
+                    <Dialog.Content className="bujang-dialog">
                         <Dialog.Header>
                             <Dialog.Title>Groups of this job</Dialog.Title>
                             <Dialog.CloseTrigger />

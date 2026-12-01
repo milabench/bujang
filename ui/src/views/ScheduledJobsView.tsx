@@ -176,7 +176,7 @@ const TemplateSyncDialog: React.FC<{
         >
             <Dialog.Backdrop />
             <Dialog.Positioner>
-                <Dialog.Content maxW="95vw" maxH="95vh" overflow="hidden" display="flex" flexDirection="column">
+                <Dialog.Content className="bujang-dialog" maxW="95vw" maxH="95vh" overflow="hidden" display="flex" flexDirection="column">
                     <Dialog.Header>
                         <Dialog.Title>
                             Update "{job?.name}" from template {job?.source_template ? <Code>{job.source_template}</Code> : null}
@@ -348,7 +348,7 @@ const EditScheduledJobDialog: React.FC<{
         >
             <Dialog.Backdrop />
             <Dialog.Positioner>
-                <Dialog.Content maxW="95vw" maxH="95vh" overflow="hidden" display="flex" flexDirection="column">
+                <Dialog.Content className="bujang-dialog" maxW="95vw" maxH="95vh" overflow="hidden" display="flex" flexDirection="column">
                     <Dialog.Header>
                         <Dialog.Title>Edit scheduled job</Dialog.Title>
                         <Dialog.CloseTrigger />

@@ -247,7 +247,7 @@ export const SshConnectDialog: React.FC<SshConnectDialogProps> = ({ open, onClos
         <Dialog.Root open={open} onOpenChange={(d) => { if (!d.open) close(); }} size="lg">
             <Dialog.Backdrop />
             <Dialog.Positioner>
-                <Dialog.Content>
+                <Dialog.Content className="bujang-dialog">
                     <Dialog.Header>
                         <Dialog.Title>{cluster ? `Connect to ${cluster}` : 'Connect to the clusters'}</Dialog.Title>
                         <Dialog.CloseTrigger />

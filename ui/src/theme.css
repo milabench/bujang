@@ -70,3 +70,29 @@
   --color-pipeline-par-bg: #1a202c;
   --color-pipeline-par-border: #4a5568;
 }
+
+/*
+ * Dialogs (Dialog.Content className="bujang-dialog"): Chakra paints them with its own
+ * neutral palette (bg.panel, border, fg...). Inside a bujang dialog, those Chakra
+ * tokens point at the bujang colours above, so the panel, its inputs, selects,
+ * tables and buttons match the cards of the pages. Only bujang dialogs change:
+ * a host's own dialogs keep its Chakra theme.
+ */
+:where(.bujang-dialog) {
+  --chakra-colors-bg: var(--color-bg-card);
+  --chakra-colors-bg-panel: var(--color-bg-card);
+  --chakra-colors-bg-subtle: var(--color-bg-header);
+  --chakra-colors-bg-muted: var(--color-bg-hover);
+  --chakra-colors-bg-emphasized: var(--color-bg-hover);
+  --chakra-colors-fg: var(--color-text);
+  --chakra-colors-fg-muted: var(--color-text-muted);
+  --chakra-colors-fg-subtle: var(--color-text-muted);
+  --chakra-colors-border: var(--color-input-border);
+  --chakra-colors-border-subtle: var(--color-border);
+  --chakra-colors-border-muted: var(--color-border);
+  --chakra-colors-border-emphasized: var(--color-input-border);
+  --chakra-colors-gray-subtle: var(--color-bg-hover);
+  --chakra-colors-gray-muted: var(--color-bg-hover);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+}

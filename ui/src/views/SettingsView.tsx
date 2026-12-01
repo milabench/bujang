@@ -31,6 +31,7 @@ import {
     LuSettings,
     LuTerminal,
     LuTrash2,
+    LuTable,
 } from 'react-icons/lu';
 import {
     deleteSlurmSecret,
@@ -84,6 +85,7 @@ const Section = LinkableCard;
 /** The cards of the page, in order: their ids are the URL hashes (/settings#ssh) */
 const SECTIONS: { id: string; label: string }[] = [
     { id: 'general', label: 'General' },
+    { id: 'display', label: 'Display' },
     { id: 'ssh', label: 'SSH' },
     { id: 'secrets', label: 'Secrets' },
     { id: 'folders', label: 'Folders' },
@@ -228,6 +230,43 @@ const GeneralCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
                     ],
                 ]}
             />
+        </Section>
+    );
+};
+
+// ─── Display ────────────────────────────────────────────────────────
+
+/** jobs_merged: one table for the active and the persisted jobs on the Jobs page; saved at once */
+export const DisplayCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
+    const queryClient = useQueryClient();
+    const field = info.fields.jobs_merged;
+    const editable = info.writable && !!info.user_file.path && !field.overridden;
+    const save = useMutation({
+        mutationFn: (value: boolean) => updateSettings({ jobs_merged: value }),
+        onSuccess: (out) => queryClient.setQueryData(SETTINGS_KEY, out.settings),
+        onError: fail('Could not save jobs_merged'),
+    });
+    return (
+        <Section id="display" icon={<LuTable />} title="Display" subtitle="Saved to the user file, applies now.">
+            <Field.Root>
+                <HStack justify="space-between" w="100%" wrap="wrap" gap={2}>
+                    <Checkbox.Root
+                        checked={field.value !== false}
+                        disabled={!editable || save.isPending}
+                        onCheckedChange={(e) => save.mutate(!!e.checked)}
+                    >
+                        <Checkbox.HiddenInput />
+                        <Checkbox.Control />
+                        <Checkbox.Label color="var(--color-text)" fontSize="sm">
+                            One table for the active and the persisted jobs (jobs_merged)
+                        </Checkbox.Label>
+                    </Checkbox.Root>
+                    <FieldBadges field={field} />
+                </HStack>
+                <Field.HelperText color="var(--color-text-muted)">
+                    Jobs page. Unchecked: a table for the active jobs and one for the persisted jobs.
+                </Field.HelperText>
+            </Field.Root>
         </Section>
     );
 };
@@ -1090,6 +1129,7 @@ export const SettingsView: React.FC = () => {
                 <VStack align="stretch" gap={6}>
                     {!info.writable && <ReadOnlyNote reason={info.read_only_reason} />}
                     <GeneralCard info={info} />
+                    <DisplayCard info={info} />
                     <SshCard info={info} />
                     <SecretsCard writable={info.writable} />
                     <FoldersCard info={info} />

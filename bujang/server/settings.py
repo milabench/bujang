@@ -30,7 +30,15 @@ from .slurm import LOCAL
 USER_FILE = "config.yaml"
 
 # fields of the user file the settings page edits; the ones read only at startup need a restart
-EDITABLE = ("local_cache", "workdir", "database_url", "show_examples", "mcp_instructions", "overview_layout")
+EDITABLE = (
+    "local_cache",
+    "workdir",
+    "database_url",
+    "show_examples",
+    "jobs_merged",
+    "mcp_instructions",
+    "overview_layout",
+)
 
 # what the tables of the databases hold (settings page)
 TABLES = {
@@ -439,10 +447,11 @@ class SettingsService:
         if "workdir" in body:
             # a folder of the clusters: kept as given (~ is the remote home)
             settings["workdir"] = one_line("workdir", body["workdir"])
-        if "show_examples" in body:
-            if not isinstance(body["show_examples"], bool):
-                raise BujangError(400, "show_examples: expected true or false")
-            settings["show_examples"] = body["show_examples"]
+        for key in ("show_examples", "jobs_merged"):
+            if key in body:
+                if not isinstance(body[key], bool):
+                    raise BujangError(400, f"{key}: expected true or false")
+                settings[key] = body[key]
         if "mcp_instructions" in body:
             settings["mcp_instructions"] = mcp_instructions(body["mcp_instructions"])
         if "overview_layout" in body:
@@ -496,7 +505,7 @@ class SettingsService:
                 self.config.workdir = value
                 self.bujang.reload()
                 applied.append(key)
-            elif key in ("show_examples", "overview_layout"):
+            elif key in ("show_examples", "jobs_merged", "overview_layout"):
                 self._applied[key] = value
                 setattr(self.config, key, value)
                 applied.append(key)

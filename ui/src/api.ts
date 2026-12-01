@@ -514,6 +514,7 @@ export const updateSettings = async (
     values: Partial<
         Record<'local_cache' | 'workdir' | 'database_url' | 'mcp_instructions', string | null> & {
             show_examples: boolean;
+            jobs_merged: boolean;
             overview_layout: OverviewLayout | null;
         }
     >,

@@ -638,6 +638,8 @@ export type SettingsFieldName = 'local_cache' | 'workdir' | 'database_url';
 
 export type SettingsFields = Record<SettingsFieldName, SettingsField> & {
     show_examples: SettingsField<boolean>;
+    /** Jobs page: the active and the persisted jobs in one table (false: one table each). */
+    jobs_merged: SettingsField<boolean>;
     /** What the MCP server tells the agents when they connect (null: general.mcp.default_instructions). */
     mcp_instructions: SettingsField;
     /** The default layout of the Overview tab (null: the built-in one). */

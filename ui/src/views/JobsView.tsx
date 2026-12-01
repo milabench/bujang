@@ -12,7 +12,7 @@ import {
     NativeSelect,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
-import { LuPlus, LuRefreshCw, LuStar, LuTimer, LuRows2, LuTable } from 'react-icons/lu';
+import { LuPlus, LuRefreshCw, LuStar, LuTimer } from 'react-icons/lu';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     getSlurmJobs,
@@ -22,27 +22,18 @@ import {
     getOrganizers,
     getSyncStatus,
     syncNow,
+    getSettings,
 } from '../api';
-import type { SlurmJob, PersitedJobInfo, ApiError, OrganizerGroups, SyncStatus } from '../types';
+import type { SlurmJob, PersitedJobInfo, ApiError, OrganizerGroups, SyncStatus, SettingsInfo } from '../types';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { SshConnectButton } from '../components/SshConnectDialog';
 import { JobsTable, fromActive, fromPersisted, mergeRows } from './JobsTable';
+import { SETTINGS_KEY } from './SettingsView';
 
 type JobsViewProps = Record<string, never>;
 
 const AUTO_REFRESH_KEY = 'bujang-jobs-auto-refresh';
 const AUTO_REFRESH_MS = 30_000;
-const MERGED_KEY = 'bujang-jobs-merged';
-
-/** One table for the active and the persisted jobs unless split on this browser */
-function readMerged(): boolean {
-    try {
-        return localStorage.getItem(MERGED_KEY) !== '0';
-    } catch {
-        return true;
-    }
-}
-
 /** On unless turned off on this browser: the page follows the background sync of the server */
 function readAutoRefresh(): boolean {
     try {
@@ -81,11 +72,11 @@ const OrganizerFilters: React.FC<{
     const shown = organizers.filter((o) => o.groups.length > 0 || selected[o.name]);
     if (shown.length === 0) return null;
     return (
-        <HStack gap={4} flexWrap="wrap">
+        <HStack gap={3} flexWrap="wrap">
             {shown.map((o) => (
                 <HStack key={o.name} gap={2}>
                     <Text fontSize="sm" color="var(--color-text-muted)">{filterLabel(o.name)}:</Text>
-                    <NativeSelect.Root size="sm" w="auto" minW="140px">
+                    <NativeSelect.Root size="xs" w="auto" minW="120px">
                         <NativeSelect.Field
                             value={selected[o.name] ?? ''}
                             onChange={(e) => onChange(o.name, e.target.value)}
@@ -127,15 +118,9 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         }
         setAutoRefresh(on);
     };
-    const [merged, setMerged] = React.useState(readMerged);
-    const toggleMerged = (on: boolean) => {
-        try {
-            localStorage.setItem(MERGED_KEY, on ? '1' : '0');
-        } catch {
-            // private mode: for this page only
-        }
-        setMerged(on);
-    };
+    // jobs_merged setting (Settings page, Display card): one table, or one for the active and one for the persisted jobs
+    const { data: settings } = useQuery<SettingsInfo>({ queryKey: SETTINGS_KEY, queryFn: getSettings, staleTime: 60_000 });
+    const merged = settings?.fields.jobs_merged?.value !== false;
     // Queries
     const { data: sync } = useQuery<SyncStatus>({
         queryKey: ['bujang-sync'],
@@ -311,6 +296,21 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         onRerun: handleRerunJob,
         onGroup: (g: string) => setFilter('groups', g),
     };
+    // quick filters, in the header of the (first) table; they apply to both tables when split
+    const quickFilters = (
+        <>
+            <Button
+                size="xs"
+                variant={importantOnly ? 'solid' : 'outline'}
+                colorPalette="yellow"
+                onClick={() => setFilter('important', importantOnly ? '' : '1')}
+                title="Only the jobs marked important"
+            >
+                <LuStar fill={importantOnly ? 'currentColor' : 'none'} /> Important
+            </Button>
+            <OrganizerFilters organizers={organizers} selected={selected} onChange={setFilter} onClear={clearFilters} />
+        </>
+    );
 
 
 
@@ -396,42 +396,10 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                     </HStack>
                 </Box>
 
-                <HStack gap={4} flexWrap="wrap">
-                    <Button
-                        size="sm"
-                        variant={importantOnly ? 'solid' : 'outline'}
-                        colorPalette="yellow"
-                        onClick={() => setFilter('important', importantOnly ? '' : '1')}
-                        title="Only the jobs marked important"
-                    >
-                        <LuStar fill={importantOnly ? 'currentColor' : 'none'} /> Important
-                    </Button>
-                    <OrganizerFilters organizers={organizers} selected={selected} onChange={setFilter} onClear={clearFilters} />
-                    <Group attached ml="auto">
-                        <Button
-                            size="sm"
-                            variant={merged ? 'solid' : 'outline'}
-                            onClick={() => toggleMerged(true)}
-                            aria-pressed={merged}
-                            title="The active and the persisted jobs in one table"
-                        >
-                            <LuTable /> Merged
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant={merged ? 'outline' : 'solid'}
-                            onClick={() => toggleMerged(false)}
-                            aria-pressed={!merged}
-                            title="One table for the active jobs, one for the persisted jobs"
-                        >
-                            <LuRows2 /> Split
-                        </Button>
-                    </Group>
-                </HStack>
 
                 {merged ? (
                     <JobsTable
-                        title="Jobs"
+                        title=""
                         rows={allRows}
                         total={allActiveJobs.length + allPersistedJobs.length - duplicates}
                         loading={activeJobsLoading || persistedJobsLoading}
@@ -440,6 +408,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                         emptyHint="Submit a new job to get started"
                         maxH="75vh"
                         cardProps={{ flex: '1', minH: '300px', display: 'flex', flexDirection: 'column' }}
+                        quickFilters={quickFilters}
                         {...tableActions}
                     />
                 ) : (
@@ -453,6 +422,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                             empty="No active jobs found"
                             emptyHint="Submit a new job to get started"
                             maxH="35vh"
+                            quickFilters={quickFilters}
                             {...tableActions}
                         />
                         <JobsTable

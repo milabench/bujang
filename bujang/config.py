@@ -74,6 +74,8 @@ class BujangConfig:
     # other folders) in the template and pipeline lists. Off: hidden from the lists, still found by
     # name. The saved ones (cluster_scripts) are always listed
     show_examples: bool = True
+    # Jobs page: one table for the active and the persisted jobs; False: one table for each
+    jobs_merged: bool = True
     # Organizers keeping <local_cache>/<name>/ views of jobs/ (bujang.organizer, bujang.server.organize). None: the
     # built-in ones (clusters, experiments) and the installed ones (entry points `bujang.organizers`);
     # else a list of names, "module:Class", "file.py[:Class]" (relative to user_config_dir) or

@@ -145,6 +145,7 @@ environment variable. The common ones:
 | `local_cache` | `~/.local/share/bujang` | the job folder on this machine (`bujang init`) |
 | `workdir` | `~/scratch/bujang` | job folders on the clusters that do not set `remote_folder` |
 | `show_examples` | `true` | list the example scripts and pipelines (built-in, `*_example*`); `false`: hidden from the lists, still found by name |
+| `jobs_merged` | `true` | Jobs page: the active and the persisted jobs in one table; `false`: one table for each (Settings page, Display card) |
 | `mcp_instructions` | built-in text | what the MCP server tells an agent when it connects (Settings page, Agents card; at most 4000 characters); empty: the built-in instructions |
 | `overview_layout` | built-in | the default layout of the Overview tab of the jobs (`{panels: [...]}`, see [Overview layout](JOB_FOLDER.md#overview-layout)); a layout saved for an experiment or a script, or given by a plugin, wins over it |
 | `default_cluster` | the first one | cluster used when a request does not name one |

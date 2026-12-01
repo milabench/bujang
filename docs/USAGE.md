@@ -120,6 +120,8 @@ The UI's Settings page (`/settings`) shows and edits what `bujang init`, `bujang
   applies now), each cluster's `remote_folder` and where it comes from, the user file
   and the config sources. Saving writes `~/.config/bujang/config.yaml` like `bujang init`. A badge says
   when a `BUJANG_*` variable or the host's code sets the field, so the file has no effect.
+* **Display**: whether the Jobs page shows the active and the persisted jobs in one table
+  (`jobs_merged`, applies now).
 * **Database**: the URL with its password masked, the backend, the row counts of bujang's tables.
   `database_url` is editable (restart needed) unless the host passes `database=` in code.
 * **SSH**: per plugin, whether its block is in the ssh config (version, remembered values,

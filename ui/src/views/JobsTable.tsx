@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
     Alert,
     Badge,
@@ -263,6 +263,32 @@ type Filters = Partial<Record<ColumnId, string | string[]>>;
 
 const isSet = (f: string | string[] | undefined) => (Array.isArray(f) ? f.length > 0 : !!f);
 
+const FILTER_PREFIX = 'f.';
+const SORT_PARAM = 'sort';
+
+const readFilters = (params: URLSearchParams): Filters => {
+    const out: Filters = {};
+    for (const c of COLUMNS) {
+        if (c.filter === 'text') {
+            const value = params.get(FILTER_PREFIX + c.id);
+            if (value) out[c.id] = value;
+        } else if (c.filter === 'values') {
+            const values = params.getAll(FILTER_PREFIX + c.id);
+            if (values.length) out[c.id] = values;
+        }
+    }
+    return out;
+};
+
+/** ?sort=time (ascending), ?sort=-time (descending) */
+const readSort = (params: URLSearchParams): Sort => {
+    const raw = params.get(SORT_PARAM);
+    if (!raw) return null;
+    const desc = raw.startsWith('-');
+    const column = (desc ? raw.slice(1) : raw) as ColumnId;
+    return COLUMNS.some((c) => c.id === column) ? { column, dir: desc ? 'desc' : 'asc' } : null;
+};
+
 /** The funnel of a column header: a small popover with the filter of the column */
 const ColumnFilter: React.FC<{
     column: Column;
@@ -369,6 +395,8 @@ interface JobsTableProps {
     onCancel: (jobId: string) => void;
     onRerun: (jrJobId: string) => void;
     onGroup: (group: string) => void;
+    /** quick filters (important, organizers), in the header next to the title */
+    quickFilters?: React.ReactNode;
 }
 
 export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentProps<typeof Card.Root> }> = ({
@@ -383,11 +411,24 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
     onCancel,
     onRerun,
     onGroup,
+    quickFilters,
     cardProps,
 }) => {
     const paths = useBujangPaths();
-    const [filters, setFilters] = React.useState<Filters>({});
-    const [sort, setSort] = React.useState<Sort>(null);
+    // in the URL (?f.status=RUNNING&f.status=PENDING&f.name=train&sort=-time): back from a job brings
+    // them back; the split tables share them
+    const [params, setParams] = useSearchParams();
+    const filters = React.useMemo(() => readFilters(params), [params]);
+    const sort = React.useMemo(() => readSort(params), [params]);
+    const update = (change: (next: URLSearchParams) => void) =>
+        setParams(
+            (prev) => {
+                const next = new URLSearchParams(prev);
+                change(next);
+                return next;
+            },
+            { replace: true },
+        );
 
     const options = React.useMemo(() => {
         const out: Partial<Record<ColumnId, string[]>> = {};
@@ -421,10 +462,18 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
 
     const filtering = Object.values(filters).some(isSet);
     const cycleSort = (column: ColumnId) =>
-        setSort((s) =>
-            s?.column !== column ? { column, dir: 'asc' } : s.dir === 'asc' ? { column, dir: 'desc' } : null,
-        );
-    const setFilter = (column: ColumnId, value: string | string[]) => setFilters((f) => ({ ...f, [column]: value }));
+        update((next) => {
+            const s = readSort(next);
+            const to: Sort = s?.column !== column ? { column, dir: 'asc' } : s.dir === 'asc' ? { column, dir: 'desc' } : null;
+            if (to) next.set(SORT_PARAM, `${to.dir === 'desc' ? '-' : ''}${to.column}`);
+            else next.delete(SORT_PARAM);
+        });
+    const setFilter = (column: ColumnId, value: string | string[]) =>
+        update((next) => {
+            next.delete(FILTER_PREFIX + column);
+            for (const v of Array.isArray(value) ? value : value ? [value] : []) next.append(FILTER_PREFIX + column, v);
+        });
+    const clearFilters = () => update((next) => COLUMNS.forEach((c) => next.delete(FILTER_PREFIX + c.id)));
     const narrowed = filtering || shown.length !== total;
     const count = `${narrowed ? `${shown.length} of ${total}` : shown.length} ${total === 1 ? 'job' : 'jobs'}`;
 
@@ -440,10 +489,13 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
             {...cardProps}
         >
             <Card.Header bg="var(--color-bg-header)" borderBottomWidth="1px" borderBottomColor="var(--color-border)" py={4} px={6}>
-                <HStack justify="space-between" align="center">
-                    <Heading size="md" fontWeight="semibold" color="var(--color-text)">
-                        {title}
-                    </Heading>
+                <HStack justify="space-between" align="center" gap={4} flexWrap="wrap">
+                    <HStack gap={4} flexWrap="wrap">
+                        <Heading size="md" fontWeight="semibold" color="var(--color-text)">
+                            {title}
+                        </Heading>
+                        {quickFilters}
+                    </HStack>
                     <Badge variant="subtle" fontSize="xs" px={2} py={1}>
                         {count}
                     </Badge>
@@ -529,7 +581,7 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
                                                     variant="ghost"
                                                     minW="18px"
                                                     h="18px"
-                                                    onClick={() => setFilters({})}
+                                                    onClick={clearFilters}
                                                 >
                                                     <LuX />
                                                 </IconButton>

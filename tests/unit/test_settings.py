@@ -543,6 +543,18 @@ def test_put_show_examples_applies_now(home):
         bujang.settings.update({"show_examples": "no"})
 
 
+def test_put_jobs_merged_applies_now(home):
+    from bujang import BujangError
+
+    bujang = make_bujang(home / "one", user_config_dir=str(home / "cfg"), settings_writable=True)
+    assert bujang.settings.info()["fields"]["jobs_merged"]["value"] is True
+    out = bujang.settings.update({"jobs_merged": False})
+    assert out["applied"] == ["jobs_merged"] and bujang.config.jobs_merged is False
+    assert yaml.safe_load((home / "cfg" / "config.yaml").read_text()) == {"jobs_merged": False}
+    with pytest.raises(BujangError):
+        bujang.settings.update({"jobs_merged": "split"})
+
+
 def test_put_mcp_instructions_applies_now(home, monkeypatch):
     pytest.importorskip("mcp")
     from bujang import BujangError, mcp_server

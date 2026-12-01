@@ -233,8 +233,7 @@ def test_a_pipeline_run_is_a_job_folder(bujang, runner):
 
     # listed as a run, not as a job
     assert [r["run_id"] for r in bujang.pipeline_runs()] == [run_id]
-    listed = bujang.persisted()
-    assert run_id not in json.dumps(listed if not hasattr(listed, "path") else open(listed.path).read())
+    assert run_id not in [job["name"] for job in bujang.persisted()]
 
 
 def test_a_failed_run_leaves_no_folder(bujang, runner):
@@ -448,3 +447,14 @@ def test_save_needs_git(bujang, runner):
     (Path(bujang.local_cache) / ".gitignore").write_text("jobs/\n")
     bujang._in_git = None
     assert bujang.save_job(a, "msg")[1] == 400
+
+
+def test_the_steps_of_a_run_link_to_it(bujang, runner):
+    with open(bujang.templates.find_pipeline("simple")) as fp:
+        definition = json.load(fp)
+    run_id = bujang.run_pipeline_definition(definition, wait=True, template="simple")["run_id"]
+    [step] = [p.resolve().name for p in Path(bujang.run_folder(run_id)).iterdir() if p.is_symlink()]
+
+    jobs = {job["name"]: job for job in bujang.persisted()}
+    assert jobs[step]["pipeline"] == {"run_id": run_id, "name": "simple"}
+    assert all(job["pipeline"] is None for name, job in jobs.items() if name != step)

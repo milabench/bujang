@@ -591,12 +591,9 @@ export const PipelinesView: React.FC = () => {
                                                     </Table.Cell>
                                                     <Table.Cell px={4} whiteSpace="nowrap">
                                                         {last ? (
-                                                            <>
-                                                                <Badge colorPalette={runStateColor(last.status, states[last.run_id] ?? undefined)}>
-                                                                    {runLabel(last, states[last.run_id])}
-                                                                </Badge>
-                                                                <AgentBadge tag={last.agent} />
-                                                            </>
+                                                            <Badge colorPalette={runStateColor(last.status, states[last.run_id] ?? undefined)}>
+                                                                {runLabel(last, states[last.run_id])}
+                                                            </Badge>
                                                         ) : <Text fontSize="xs" color="var(--color-text-muted)">-</Text>}
                                                     </Table.Cell>
                                                     <Table.Cell px={4} fontSize="xs" whiteSpace="nowrap">

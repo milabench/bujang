@@ -270,6 +270,8 @@ class Bujang:
         # login node), it happens in a thread and the UI polls the run status.
         #   run id -> {"status": submitting | submitted | failed, "error", "name", "started"}
         self._pipeline_submissions: dict = {}
+        # run id -> ((folder, signature), {run_id, name}, step ids): what _step_runs read
+        self._step_runs_cache: dict = {}
         self._pipeline_status_cache: dict = {}
 
         # Settings page: the write routes answer 403 unless writable (`bujang serve` turns it on).
@@ -2082,6 +2084,7 @@ class Bujang:
             self.ensure_index()
             now = time.time()
             jobs = []
+            runs_of = self._step_runs()
             pending: dict[str, list[tuple[str, str]]] = {}
             for row in self.state.jobs(kind="job", limit=limit):
                 info = row["info"] or {}
@@ -2106,6 +2109,8 @@ class Bujang:
                         # marked by the user: important, its manual groups (groups/<group>/)
                         "important": bool(row["important"]),
                         "groups": row["groups"] or [],
+                        # a step of a pipeline run: {run_id, name} (name: the saved pipeline, else the run's)
+                        "pipeline": runs_of.get(row["jr_job_id"]),
                     }
                 )
             self._queue_acc_updates(pending)
@@ -2113,6 +2118,35 @@ class Bujang:
         except Exception as e:
             traceback.print_exc()
             return {"error": str(e)}, 500
+
+    def _step_runs(self) -> dict[str, dict]:
+        """step jr_job_id -> {run_id, name} of its pipeline run, from the pipeline.json of the indexed runs.
+
+        A run's definition does not change once persisted: each one is read once (again if its
+        folder changed).
+        """
+        cache = self._step_runs_cache
+        out, seen = {}, set()
+        for row in self.state.jobs(kind=PIPELINE_KIND):
+            run_id, folder = row["jr_job_id"], row["folder"]
+            seen.add(run_id)
+            key = (folder, row["signature"])
+            cached = cache.get(run_id)
+            if cached is None or cached[0] != key:
+                steps = []
+                try:
+                    with open(os.path.join(folder, "pipeline.json")) as fp:
+                        run = json.load(fp)
+                    name = run.get("template") or run.get("name") or run_id
+                    steps = [s["job_id"] for s in _run_steps(run.get("definition") or {}) if s.get("job_id")]
+                except (OSError, ValueError, TypeError):
+                    name = run_id
+                cached = cache[run_id] = (key, {"run_id": run_id, "name": name}, steps)
+            for step in cached[2]:
+                out.setdefault(step, cached[1])
+        for run_id in set(cache) - seen:
+            del cache[run_id]
+        return out
 
     def _queue_acc_updates(self, pending: dict[str, list[tuple[str, str]]]):
         """sacct of the listed jobs that are not over (cluster -> [(jr_job_id, slurm id)]): one batched

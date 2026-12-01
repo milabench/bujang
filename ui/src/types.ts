@@ -260,6 +260,8 @@ export interface PersitedJobInfo {
     important?: boolean;
     /** The manual groups of the job (groups/<group>/<job id>) */
     groups?: string[];
+    /** A step of a pipeline run: the run, and the saved pipeline it was started from (else the run's name) */
+    pipeline?: { run_id: string; name: string } | null;
 }
 
 /** GET/POST /jobs/<jr>/marks: whether a job is important, its groups, every group, git */

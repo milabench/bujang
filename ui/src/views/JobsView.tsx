@@ -30,6 +30,7 @@ import {
     LuTriangleAlert,
     LuClock,
     LuTimer,
+    LuWorkflow,
 } from 'react-icons/lu';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -533,9 +534,12 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                         bg={index % 2 === 0 ? 'transparent' : 'var(--color-bg-stripe)'}
                                                     >
                                                         <Table.Cell pl={6} pr={4}>
-                                                            <Text fontWeight="semibold" color="var(--color-text)">
-                                                                {job.job_id}
-                                                            </Text>
+                                                            <HStack gap={1}>
+                                                                <Text fontWeight="semibold" color="var(--color-text)">
+                                                                    {job.job_id}
+                                                                </Text>
+                                                                <AgentBadge tag={job.agent} />
+                                                            </HStack>
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <Text fontFamily="mono" fontSize="sm" color="var(--color-text-muted)">
@@ -543,7 +547,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                             </Text>
                                                         </Table.Cell>
                                                         <Table.Cell>
-                                                            <Text color="var(--color-text)">{job.name || 'N/A'}<AgentBadge tag={job.agent} /></Text>
+                                                            <Text color="var(--color-text)">{job.name || 'N/A'}</Text>
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <HStack gap={2}>
@@ -783,6 +787,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                                     />
                                                                 </Tooltip>
                                                                 <Text fontWeight="semibold" color="var(--color-text)">{jobId}</Text>
+                                                                <AgentBadge tag={persistedJobInfo.agent} />
                                                             </HStack>
                                                         </Table.Cell>
                                                         <Table.Cell>
@@ -792,7 +797,16 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <HStack gap={2} flexWrap="wrap">
-                                                                <Text color="var(--color-text)">{jobName}<AgentBadge tag={persistedJobInfo.agent} /></Text>
+                                                                <Text color="var(--color-text)">{jobName}</Text>
+                                                                {persistedJobInfo.pipeline && (
+                                                                    <Tooltip content={`Step of the run ${persistedJobInfo.pipeline.run_id}`} showArrow>
+                                                                        <Link to={paths.pipelineDetails(persistedJobInfo.pipeline.name, persistedJobInfo.pipeline.run_id)}>
+                                                                            <Badge size="sm" variant="subtle" colorPalette="blue">
+                                                                                <LuWorkflow /> {persistedJobInfo.pipeline.name}
+                                                                            </Badge>
+                                                                        </Link>
+                                                                    </Tooltip>
+                                                                )}
                                                                 {(persistedJobInfo.groups || []).map((g) => (
                                                                     <Badge
                                                                         key={g}

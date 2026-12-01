@@ -49,16 +49,25 @@ function jobLink(paths: BujangPaths, jrJobId: string, jobId?: unknown) {
     return paths.jobDetails(String(jobId || 0), jrJobId);
 }
 
-/** Badge for the jobs submitted by an agent, its reason on hover */
+// one color per agent name, the same on every page
+const AGENT_COLORS = ['purple', 'blue', 'teal', 'orange', 'pink', 'cyan', 'green', 'red', 'yellow'];
+
+export const agentColor = (agent: string): string => {
+    let hash = 0;
+    for (const c of agent) hash = (hash * 31 + c.charCodeAt(0)) | 0;
+    return `${AGENT_COLORS[Math.abs(hash) % AGENT_COLORS.length]}.500`;
+};
+
+/** Robot icon of what an agent submitted or started, colored per agent; its name and reason on hover */
 export const AgentBadge: React.FC<{ tag?: AgentTag | null }> = ({ tag }) => {
     const paths = useBujangPaths();
     if (!tag) return null;
     return (
         <Tooltip content={tag.reason ? `${tag.agent}: ${tag.reason}` : tag.agent} showArrow>
-            <RouterLink to={paths.agent(tag.session)}>
-                <Badge colorPalette="purple" variant="subtle" ml={2}>
-                    <LuBot /> {tag.agent}
-                </Badge>
+            <RouterLink to={paths.agent(tag.session)} aria-label={`Started by ${tag.agent}`} onClick={(e) => e.stopPropagation()}>
+                <Box as="span" display="inline-flex" verticalAlign="middle" color={agentColor(tag.agent)}>
+                    <LuBot />
+                </Box>
             </RouterLink>
         </Tooltip>
     );

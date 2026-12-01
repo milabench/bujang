@@ -859,10 +859,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 <Dialog.Backdrop />
                 <Dialog.Positioner>
                     <Dialog.Content className="bujang-dialog" maxW="95vw" maxH="95vh" overflow="hidden" display="flex" flexDirection="column">
-                        <Dialog.Header>
-                            <Dialog.Title>Edit & Resubmit Job</Dialog.Title>
-                            <Dialog.CloseTrigger />
-                        </Dialog.Header>
+                        {/* the form has the title ("Edit & Resubmit Job"): no header of the dialog */}
                         <Dialog.Body flex="1" overflow="auto" p={0}>
                             <JobSubmissionForm
                                 templates={templateNames}

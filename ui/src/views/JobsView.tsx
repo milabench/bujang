@@ -406,7 +406,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                         error={activeJobsError || persistedJobsError}
                         empty="No jobs found"
                         emptyHint="Submit a new job to get started"
-                        maxH="75vh"
                         cardProps={{ flex: '1', minH: '300px', display: 'flex', flexDirection: 'column' }}
                         quickFilters={quickFilters}
                         {...tableActions}
@@ -433,7 +432,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                             error={persistedJobsError}
                             empty="No persisted jobs found"
                             emptyHint="Completed jobs will appear here"
-                            maxH="70vh"
                             cardProps={{ flex: '1', minH: '300px', display: 'flex', flexDirection: 'column' }}
                             {...tableActions}
                         />

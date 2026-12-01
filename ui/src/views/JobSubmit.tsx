@@ -913,25 +913,30 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                     </Heading>
 
                     <HStack gap={2} flex={1} justify="flex-end" minW={0} flexWrap="wrap">
-                        <Button
-                            variant="outline"
-                            onClick={() => setScheduleOpen(true)}
-                            fontWeight="medium"
-                            size="sm"
-                            flexShrink={0}
-                        >
-                            <LuCalendar /> Schedule
-                        </Button>
-                        <Button
-                            variant="outline"
-                            onClick={() => setSweepArgs(_collectScriptArgs())}
-                            fontWeight="medium"
-                            size="sm"
-                            flexShrink={0}
-                            title="Make a pipeline out of this job: one job per combination of argument values"
-                        >
-                            <LuWorkflow /> Sweep
-                        </Button>
+                        {/* resubmitting one job: no schedule nor sweep */}
+                        {!initialData && (
+                            <>
+                                <Button
+                                    variant="outline"
+                                    onClick={() => setScheduleOpen(true)}
+                                    fontWeight="medium"
+                                    size="sm"
+                                    flexShrink={0}
+                                >
+                                    <LuCalendar /> Schedule
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    onClick={() => setSweepArgs(_collectScriptArgs())}
+                                    fontWeight="medium"
+                                    size="sm"
+                                    flexShrink={0}
+                                    title="Make a pipeline out of this job: one job per combination of argument values"
+                                >
+                                    <LuWorkflow /> Sweep
+                                </Button>
+                            </>
+                        )}
                         <Button
                             onClick={handleSubmitJob}
                             loading={submitJobMutation.isPending}

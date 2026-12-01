@@ -190,6 +190,10 @@ const getStatusIcon = (status: string) => {
 };
 
 const isLive = (status: string) => ['running', 'pending', 'r', 'pd'].includes(status.toLowerCase());
+/** still in slurm's hands (not only running/pending): rerunning it now would duplicate it */
+const UNFINISHED = ['running', 'pending', 'r', 'pd', 'configuring', 'cf', 'completing', 'cg', 'suspended', 's',
+                    'requeued', 'rq', 'requeue_hold', 'rh', 'requeue_fed', 'rf', 'resizing', 'rs', 'stage_out', 'so', 'signaling', 'si'];
+const isFinal = (status: string) => !UNFINISHED.includes(status.toLowerCase());
 
 const hexToRgb = (hex: string): [number, number, number] => {
     const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
@@ -391,7 +395,8 @@ interface JobsTableProps {
     error?: { message?: string } | null;
     empty: string;
     emptyHint: string;
-    maxH: string;
+    /** caps the rows' height; without it they fill the card (give the card a height, e.g. flex: 1) */
+    maxH?: string;
     onCancel: (jobId: string) => void;
     onRerun: (jrJobId: string) => void;
     onGroup: (group: string) => void;
@@ -501,7 +506,7 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
                     </Badge>
                 </HStack>
             </Card.Header>
-            <Card.Body p={0} flex="1" minH={0}>
+            <Card.Body p={0} flex="1" minH={0} display="flex" flexDirection="column">
                 {error ? (
                     <Alert.Root status="error">
                         <Alert.Indicator />
@@ -527,7 +532,7 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
                         </Text>
                     </Box>
                 ) : (
-                    <Table.ScrollArea maxH={maxH} overflowY="auto">
+                    <Table.ScrollArea maxH={maxH} flex="1" minH={0} overflowY="auto">
                         <Table.Root variant="line" size="sm" stickyHeader css={COMPACT_ROWS}>
                             <Table.Header bg="var(--color-bg-header)">
                                 {/* the name sorts (again to reverse, a third time for the default order), the funnel filters */}
@@ -661,6 +666,14 @@ const JobRowView: React.FC<{
         </Table.Cell>
         <Table.Cell>
             <HStack gap={2} flexWrap="wrap">
+                {/* the view before the name, away from cancel at the end of the row: no misclick */}
+                <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="View Logs">
+                    <Link to={logsPath}>
+                        <IconButton aria-label="View job logs" size="xs" variant="ghost">
+                            <LuEye />
+                        </IconButton>
+                    </Link>
+                </Tooltip>
                 <Text color="var(--color-text)">{row.name}</Text>
                 {row.groups.map((g) => (
                     <Badge
@@ -713,24 +726,17 @@ const JobRowView: React.FC<{
         </Table.Cell>
         <Table.Cell>
             <HStack gap={2}>
-                <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="View Logs">
-                    <Link to={logsPath}>
-                        <IconButton aria-label="View job logs" size="xs" variant="ghost">
-                            <LuEye />
+                {row.persisted && row.jrJobId && isFinal(row.status) && (
+                    <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="Rerun Job">
+                        <IconButton aria-label="Rerun job" size="xs" variant="ghost" colorScheme="blue" onClick={() => onRerun(row.jrJobId!)}>
+                            <LuRefreshCw />
                         </IconButton>
-                    </Link>
-                </Tooltip>
+                    </Tooltip>
+                )}
                 {row.active && isLive(row.status) && row.jobId !== NO_JOB_ID && (
                     <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="Cancel Job">
                         <IconButton aria-label="Cancel job" size="xs" variant="ghost" colorScheme="red" onClick={() => onCancel(row.jobId)}>
                             <LuTrash2 />
-                        </IconButton>
-                    </Tooltip>
-                )}
-                {row.persisted && row.jrJobId && (
-                    <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="Rerun Job">
-                        <IconButton aria-label="Rerun job" size="xs" variant="ghost" colorScheme="blue" onClick={() => onRerun(row.jrJobId!)}>
-                            <LuRefreshCw />
                         </IconButton>
                     </Tooltip>
                 )}

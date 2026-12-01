@@ -226,6 +226,55 @@ rtx:
     - --ntasks-per-node=1
     - --exclusive
     - --export=ALL
+    # long runs (sizing: 27 passes of one benchmark); the partition allows 5 days
+    1x8xRTXPRO6000-24h:
+    - --job-name=1x8xRTXPRO6000-24h_run
+    - --partition=gpubase_main_rtx
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=256
+    - --mem=0
+    - --time=1-00:00:00
+    - --gpus-per-task=rtx:8
+    - --ntasks-per-node=1
+    - --exclusive
+    - --export=ALL
+    1x8xRTXPRO6000-48h:
+    - --job-name=1x8xRTXPRO6000-48h_run
+    - --partition=gpubase_main_rtx
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=256
+    - --mem=0
+    - --time=2-00:00:00
+    - --gpus-per-task=rtx:8
+    - --ntasks-per-node=1
+    - --exclusive
+    - --export=ALL
+    2x8xRTXPRO6000-24h:
+    - --job-name=2x8xRTXPRO6000-24h_run
+    - --partition=gpubase_main_rtx
+    - --nodes=2
+    - --ntasks=2
+    - --cpus-per-task=256
+    - --mem=0
+    - --time=1-00:00:00
+    - --gpus-per-task=rtx:8
+    - --ntasks-per-node=1
+    - --exclusive
+    - --export=ALL
+    2x8xRTXPRO6000-48h:
+    - --job-name=2x8xRTXPRO6000-48h_run
+    - --partition=gpubase_main_rtx
+    - --nodes=2
+    - --ntasks=2
+    - --cpus-per-task=256
+    - --mem=0
+    - --time=2-00:00:00
+    - --gpus-per-task=rtx:8
+    - --ntasks-per-node=1
+    - --exclusive
+    - --export=ALL
 
 # The login node (lynx1), not managed by Slurm: internet access and the same filesystem
 # ($HOME is on lustre). Use it for install / prepare steps (downloads, pip install, dataset prep),

@@ -1,0 +1,688 @@
+import React from 'react';
+import { Link } from 'react-router-dom';
+import {
+    Alert,
+    Badge,
+    Box,
+    Button,
+    Card,
+    Checkbox,
+    Heading,
+    HStack,
+    IconButton,
+    Input,
+    Popover,
+    Portal,
+    Spinner,
+    VStack,
+    Table,
+    Text,
+} from '@chakra-ui/react';
+import {
+    LuArrowDown,
+    LuArrowUp,
+    LuArrowUpDown,
+    LuCircleCheck,
+    LuClock,
+    LuEye,
+    LuFilter,
+    LuInfo,
+    LuRefreshCw,
+    LuTrash2,
+    LuTriangleAlert,
+    LuWorkflow,
+    LuX,
+} from 'react-icons/lu';
+import { useBujangPaths } from '../context';
+import { Tooltip } from '../components/tooltip';
+import { JobImportantStar } from './JobMarks';
+import { AgentBadge } from './AgentActivityView';
+import { COMPACT_ROWS, NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
+import type { AgentTag, PersitedJobInfo, SlurmJob } from '../types';
+
+/** One row of the jobs table: a job in squeue, a job folder, or both (same jr job id) */
+export interface JobRow {
+    key: string;
+    /** in squeue now: its state is live */
+    active: boolean;
+    /** has a job folder in the local cache (marks, groups, rerun) */
+    persisted: boolean;
+    jobId: string;
+    jrJobId: string | null;
+    name: string;
+    status: string;
+    cluster: string;
+    partition: string;
+    user: string;
+    timeLimit: string;
+    /** minutes, for sorting */
+    timeLimitMin: number | null;
+    agent?: AgentTag | null;
+    important: boolean;
+    groups: string[];
+    pipeline?: { run_id: string; name: string } | null;
+    /** seconds since the job folder last changed */
+    freshness: number | null;
+}
+
+export const fromActive = (job: SlurmJob): JobRow => {
+    const status = job.job_state?.[0] || NO_JOB_STATE;
+    const limit = typeof job.time_limit === 'string' ? null : job.time_limit?.number ?? null;
+    return {
+        key: `active-${job.cluster ?? ''}-${job.job_id}`,
+        active: true,
+        persisted: false,
+        jobId: job.job_id || NO_JOB_ID,
+        jrJobId: job.jr_job_id || null,
+        name: job.name || 'N/A',
+        status,
+        cluster: job.cluster || 'mila',
+        partition: job.partition || 'N/A',
+        user: job.user_name || 'N/A',
+        timeLimit: typeof job.time_limit === 'string' ? job.time_limit : limit ? `${limit}min` : 'N/A',
+        timeLimitMin: limit,
+        agent: job.agent,
+        important: false,
+        groups: [],
+        pipeline: null,
+        freshness: null,
+    };
+};
+
+export const fromPersisted = (p: PersitedJobInfo): JobRow => {
+    const job = p.info;
+    const acc = p.acc;
+    // accounting data when available, else the info of the submission
+    let limit: number | null = null;
+    let timeLimit = 'N/A';
+    if (acc?.time?.limit?.number) {
+        limit = acc.time.limit.number;
+        timeLimit = `${limit}min`;
+    } else if (typeof job.time_limit === 'string') {
+        timeLimit = job.time_limit;
+    } else if (job.time_limit?.number) {
+        limit = job.time_limit.number;
+        timeLimit = `${limit}min`;
+    }
+    return {
+        key: `persisted-${p.name}`,
+        active: false,
+        persisted: true,
+        jobId: acc?.job_id?.toString() || job.job_id || '-',
+        jrJobId: p.name,
+        name: p.label || acc?.name || job.name || job.job_name || 'Persisted Job',
+        status: acc?.state?.current?.[0] || job.job_state?.[0] || 'PENDING',
+        cluster: p.cluster || 'mila',
+        partition: acc?.partition || job.partition || 'N/A',
+        user: acc?.user || job.user_name || job.user || 'N/A',
+        timeLimit,
+        timeLimitMin: limit,
+        agent: p.agent,
+        important: !!p.important,
+        groups: p.groups || [],
+        pipeline: p.pipeline,
+        freshness: p.freshness,
+    };
+};
+
+/** One row per job: the squeue state wins, the job folder brings its marks, groups and pipeline */
+export const mergeRows = (active: SlurmJob[], persisted: PersitedJobInfo[]): JobRow[] => {
+    const byJr = new Map<string, JobRow>();
+    for (const p of persisted) byJr.set(p.name, fromPersisted(p));
+    const live: JobRow[] = [];
+    for (const job of active) {
+        const row = fromActive(job);
+        const folder = row.jrJobId ? byJr.get(row.jrJobId) : undefined;
+        if (folder && row.jrJobId) {
+            byJr.delete(row.jrJobId);
+            live.push({
+                ...folder,
+                key: row.key,
+                active: true,
+                jobId: row.jobId,
+                status: row.status,
+                agent: row.agent ?? folder.agent,
+            });
+        } else {
+            live.push(row);
+        }
+    }
+    // active first, then the job folders in the order of the server
+    return [...live, ...byJr.values()];
+};
+
+const getStatusColor = (status: string) => {
+    switch (status?.toLowerCase()) {
+        case 'running':
+        case 'r':
+            return 'green';
+        case 'pending':
+        case 'pd':
+            return 'yellow';
+        case 'completed':
+        case 'cd':
+            return 'blue';
+        case 'failed':
+        case 'f':
+            return 'red';
+        default:
+            return 'gray';
+    }
+};
+
+const getStatusIcon = (status: string) => {
+    switch (status?.toLowerCase()) {
+        case 'running':
+        case 'r':
+            return <LuCircleCheck color="var(--color-status-running)" />;
+        case 'pending':
+        case 'pd':
+            return <LuClock color="var(--color-status-pending)" />;
+        case 'completed':
+        case 'cd':
+            return <LuCircleCheck color="var(--color-status-completed)" />;
+        case 'failed':
+        case 'f':
+            return <LuTriangleAlert color="var(--color-status-failed)" />;
+        default:
+            return <LuInfo color="var(--color-status-cancelled)" />;
+    }
+};
+
+const isLive = (status: string) => ['running', 'pending', 'r', 'pd'].includes(status.toLowerCase());
+
+const hexToRgb = (hex: string): [number, number, number] => {
+    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+    return result ? [parseInt(result[1], 16), parseInt(result[2], 16), parseInt(result[3], 16)] : [72, 187, 120];
+};
+
+/** green (fresh) to brown (two weeks old) */
+const freshnessColor = (seconds: number) => {
+    const css = getComputedStyle(document.documentElement);
+    const green = css.getPropertyValue('--color-freshness-good').trim() || '#48bb78';
+    const brown = css.getPropertyValue('--color-freshness-stale').trim() || '#7b341e';
+    const ratio = Math.min(seconds / (14 * 24 * 60 * 60), 1);
+    if (ratio <= 0) return green;
+    if (ratio >= 1) return brown;
+    const [g, b] = [hexToRgb(green), hexToRgb(brown)];
+    const mix = (i: number) => Math.round(g[i] + (b[i] - g[i]) * ratio);
+    return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
+};
+
+const formatAge = (seconds: number) => {
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (days > 0) return `${days}d ${hours}h ${minutes}m ago`;
+    if (hours > 0) return `${hours}h ${minutes}m ago`;
+    return `${minutes}m ago`;
+};
+
+// --- header: filters | sort ----------------------------------------------------------------------
+
+type ColumnId = 'jobId' | 'jrJobId' | 'name' | 'pipeline' | 'status' | 'cluster' | 'partition' | 'user' | 'time';
+
+interface Column {
+    id: ColumnId;
+    label: string;
+    /** 'values': tick any of the values in the rows; 'text': a substring */
+    filter: 'text' | 'values' | null;
+    /** what the filter looks at */
+    text: (r: JobRow) => string;
+    sort: (r: JobRow) => string | number | null;
+}
+
+const COLUMNS: Column[] = [
+    { id: 'jobId', label: 'Job ID', filter: 'text', text: (r) => r.jobId, sort: (r) => (Number.isFinite(+r.jobId) ? +r.jobId : r.jobId) },
+    { id: 'jrJobId', label: 'JR Job ID', filter: 'text', text: (r) => r.jrJobId ?? '', sort: (r) => r.jrJobId },
+    {
+        id: 'name',
+        label: 'Name',
+        filter: 'text',
+        text: (r) => [r.name, ...r.groups].join(' '),
+        sort: (r) => r.name,
+    },
+    {
+        id: 'pipeline',
+        label: 'Pipeline',
+        filter: 'text',
+        text: (r) => (r.pipeline ? `${r.pipeline.name} ${r.pipeline.run_id}` : ''),
+        // the jobs outside a pipeline last
+        sort: (r) => r.pipeline?.run_id ?? null,
+    },
+    { id: 'status', label: 'Status', filter: 'values', text: (r) => r.status, sort: (r) => r.status },
+    { id: 'cluster', label: 'Cluster', filter: 'values', text: (r) => r.cluster, sort: (r) => r.cluster },
+    { id: 'partition', label: 'Partition', filter: 'values', text: (r) => r.partition, sort: (r) => r.partition },
+    { id: 'user', label: 'User', filter: 'text', text: (r) => r.user, sort: (r) => r.user },
+    { id: 'time', label: 'Time', filter: null, text: (r) => r.timeLimit, sort: (r) => r.timeLimitMin },
+];
+
+type Sort = { column: ColumnId; dir: 'asc' | 'desc' } | null;
+/** a substring for the text columns, the ticked values for the others */
+type Filters = Partial<Record<ColumnId, string | string[]>>;
+
+const isSet = (f: string | string[] | undefined) => (Array.isArray(f) ? f.length > 0 : !!f);
+
+/** The funnel of a column header: a small popover with the filter of the column */
+const ColumnFilter: React.FC<{
+    column: Column;
+    value: string | string[] | undefined;
+    values: string[];
+    onChange: (value: string | string[]) => void;
+}> = ({ column, value, values, onChange }) => {
+    const on = isSet(value);
+    const ticked = Array.isArray(value) ? value : [];
+    // a ticked value that is no longer in the rows stays visible, to untick it
+    const choices = [...values, ...ticked.filter((v) => !values.includes(v))];
+    const label = column.label.toLowerCase();
+    return (
+        <Popover.Root positioning={{ placement: 'bottom-start' }} lazyMount>
+            <Popover.Trigger asChild>
+                <IconButton
+                    aria-label={`Filter by ${label}`}
+                    title={on ? `Filtered by ${label}` : `Filter by ${label}`}
+                    size="2xs"
+                    variant={on ? 'solid' : 'ghost'}
+                    bg={on ? 'var(--color-primary)' : undefined}
+                    color={on ? 'var(--color-primary-text)' : 'var(--color-text-muted)'}
+                    minW="18px"
+                    h="18px"
+                    onClick={(e) => e.stopPropagation()}
+                >
+                    <LuFilter />
+                </IconButton>
+            </Popover.Trigger>
+            <Portal>
+                <Popover.Positioner>
+                    <Popover.Content
+                        w="auto"
+                        minW="180px"
+                        maxW="280px"
+                        bg="var(--color-bg-card)"
+                        borderWidth="1px"
+                        borderColor="var(--color-border)"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <Popover.Body p={3}>
+                            {column.filter === 'text' ? (
+                                <Input
+                                    size="sm"
+                                    autoFocus
+                                    placeholder={`${column.label} contains…`}
+                                    value={typeof value === 'string' ? value : ''}
+                                    onChange={(e) => onChange(e.target.value)}
+                                    aria-label={`Filter by ${label}`}
+                                />
+                            ) : (
+                                <VStack align="stretch" gap={1.5} maxH="260px" overflowY="auto">
+                                    {choices.map((v) => (
+                                        <Checkbox.Root
+                                            key={v}
+                                            size="sm"
+                                            checked={ticked.includes(v)}
+                                            onCheckedChange={(e) =>
+                                                onChange(e.checked ? [...ticked, v] : ticked.filter((t) => t !== v))
+                                            }
+                                        >
+                                            <Checkbox.HiddenInput />
+                                            <Checkbox.Control />
+                                            <Checkbox.Label color="var(--color-text)" fontSize="sm">
+                                                {v}
+                                            </Checkbox.Label>
+                                        </Checkbox.Root>
+                                    ))}
+                                </VStack>
+                            )}
+                            {on && (
+                                <Button size="xs" variant="ghost" mt={2} color="var(--color-text-muted)" onClick={() => onChange(column.filter === 'text' ? '' : [])}>
+                                    Clear
+                                </Button>
+                            )}
+                        </Popover.Body>
+                    </Popover.Content>
+                </Popover.Positioner>
+            </Portal>
+        </Popover.Root>
+    );
+};
+
+const compare = (a: string | number | null, b: string | number | null): number => {
+    if (a === b) return 0;
+    if (a === null || a === '') return 1; // empty last, whatever the direction
+    if (b === null || b === '') return -1;
+    if (typeof a === 'number' && typeof b === 'number') return a - b;
+    return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+};
+
+const headerCell = { fontWeight: 'semibold', color: 'var(--color-text)', fontSize: 'sm' } as const;
+
+interface JobsTableProps {
+    title: string;
+    rows: JobRow[];
+    /** before the organizer filters: "3 of 12 jobs" */
+    total: number;
+    loading: boolean;
+    error?: { message?: string } | null;
+    empty: string;
+    emptyHint: string;
+    maxH: string;
+    onCancel: (jobId: string) => void;
+    onRerun: (jrJobId: string) => void;
+    onGroup: (group: string) => void;
+}
+
+export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentProps<typeof Card.Root> }> = ({
+    title,
+    rows,
+    total,
+    loading,
+    error,
+    empty,
+    emptyHint,
+    maxH,
+    onCancel,
+    onRerun,
+    onGroup,
+    cardProps,
+}) => {
+    const paths = useBujangPaths();
+    const [filters, setFilters] = React.useState<Filters>({});
+    const [sort, setSort] = React.useState<Sort>(null);
+
+    const options = React.useMemo(() => {
+        const out: Partial<Record<ColumnId, string[]>> = {};
+        for (const c of COLUMNS) {
+            if (c.filter === 'values') out[c.id] = [...new Set(rows.map(c.text))].sort(compare);
+        }
+        return out;
+    }, [rows]);
+
+    const shown = React.useMemo(() => {
+        const active = COLUMNS.filter((c) => isSet(filters[c.id]));
+        let out = rows.filter((r) =>
+            active.every((c) => {
+                const want = filters[c.id]!;
+                const value = c.text(r);
+                return Array.isArray(want) ? want.includes(value) : value.toLowerCase().includes(want.toLowerCase());
+            }),
+        );
+        if (sort) {
+            const col = COLUMNS.find((c) => c.id === sort.column)!;
+            const sign = sort.dir === 'asc' ? 1 : -1;
+            out = [...out].sort((a, b) => {
+                const [x, y] = [col.sort(a), col.sort(b)];
+                // empty values stay last in both directions
+                if (x === null || x === '' || y === null || y === '') return compare(x, y);
+                return sign * compare(x, y);
+            });
+        }
+        return out;
+    }, [rows, filters, sort]);
+
+    const filtering = Object.values(filters).some(isSet);
+    const cycleSort = (column: ColumnId) =>
+        setSort((s) =>
+            s?.column !== column ? { column, dir: 'asc' } : s.dir === 'asc' ? { column, dir: 'desc' } : null,
+        );
+    const setFilter = (column: ColumnId, value: string | string[]) => setFilters((f) => ({ ...f, [column]: value }));
+    const narrowed = filtering || shown.length !== total;
+    const count = `${narrowed ? `${shown.length} of ${total}` : shown.length} ${total === 1 ? 'job' : 'jobs'}`;
+
+    return (
+        <Card.Root
+            bg="var(--color-bg-card)"
+            borderWidth="1px"
+            borderColor="var(--color-border)"
+            borderRadius="lg"
+            boxShadow="sm"
+            overflow="hidden"
+            padding="10px"
+            {...cardProps}
+        >
+            <Card.Header bg="var(--color-bg-header)" borderBottomWidth="1px" borderBottomColor="var(--color-border)" py={4} px={6}>
+                <HStack justify="space-between" align="center">
+                    <Heading size="md" fontWeight="semibold" color="var(--color-text)">
+                        {title}
+                    </Heading>
+                    <Badge variant="subtle" fontSize="xs" px={2} py={1}>
+                        {count}
+                    </Badge>
+                </HStack>
+            </Card.Header>
+            <Card.Body p={0} flex="1" minH={0}>
+                {error ? (
+                    <Alert.Root status="error">
+                        <Alert.Indicator />
+                        <Alert.Content>
+                            <Alert.Title>Error loading {title.toLowerCase()}!</Alert.Title>
+                            <Alert.Description>{error.message || `Failed to load ${title.toLowerCase()}`}</Alert.Description>
+                        </Alert.Content>
+                    </Alert.Root>
+                ) : loading ? (
+                    <Box textAlign="center" py={12}>
+                        <Spinner size="lg" color="var(--color-primary)" />
+                        <Text mt={4} color="var(--color-text-muted)" fontSize="sm">
+                            Loading {title.toLowerCase()}...
+                        </Text>
+                    </Box>
+                ) : rows.length === 0 ? (
+                    <Box textAlign="center" py={12}>
+                        <Text color="var(--color-text-muted)" fontSize="md">
+                            {empty}
+                        </Text>
+                        <Text color="var(--color-text-muted)" fontSize="sm" mt={2}>
+                            {emptyHint}
+                        </Text>
+                    </Box>
+                ) : (
+                    <Table.ScrollArea maxH={maxH} overflowY="auto">
+                        <Table.Root variant="line" size="sm" stickyHeader css={COMPACT_ROWS}>
+                            <Table.Header bg="var(--color-bg-header)">
+                                {/* the name sorts (again to reverse, a third time for the default order), the funnel filters */}
+                                <Table.Row>
+                                    {COLUMNS.map((c, i) => (
+                                        <Table.ColumnHeader
+                                            key={c.id}
+                                            {...headerCell}
+                                            py={2}
+                                            pl={i === 0 ? 6 : 4}
+                                            pr={4}
+                                            aria-sort={sort?.column === c.id ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                                        >
+                                            <HStack gap={1}>
+                                                <HStack
+                                                    as="button"
+                                                    gap={1}
+                                                    cursor="pointer"
+                                                    userSelect="none"
+                                                    onClick={() => cycleSort(c.id)}
+                                                    title={`Sort by ${c.label.toLowerCase()}`}
+                                                >
+                                                    <span>{c.label}</span>
+                                                    {sort?.column === c.id ? (
+                                                        sort.dir === 'asc' ? <LuArrowUp /> : <LuArrowDown />
+                                                    ) : (
+                                                        <Box as="span" color="var(--color-text-muted)" opacity={0.5}>
+                                                            <LuArrowUpDown />
+                                                        </Box>
+                                                    )}
+                                                </HStack>
+                                                {c.filter && (
+                                                    <ColumnFilter
+                                                        column={c}
+                                                        value={filters[c.id]}
+                                                        values={options[c.id] ?? []}
+                                                        onChange={(v) => setFilter(c.id, v)}
+                                                    />
+                                                )}
+                                            </HStack>
+                                        </Table.ColumnHeader>
+                                    ))}
+                                    <Table.ColumnHeader {...headerCell} py={2} px={4}>
+                                        <HStack gap={1}>
+                                            <span>Actions</span>
+                                            {filtering && (
+                                                <IconButton
+                                                    aria-label="Clear the column filters"
+                                                    title="Clear the column filters"
+                                                    size="2xs"
+                                                    variant="ghost"
+                                                    minW="18px"
+                                                    h="18px"
+                                                    onClick={() => setFilters({})}
+                                                >
+                                                    <LuX />
+                                                </IconButton>
+                                            )}
+                                        </HStack>
+                                    </Table.ColumnHeader>
+                                </Table.Row>
+                            </Table.Header>
+                            <Table.Body>
+                                {shown.length === 0 && (
+                                    <Table.Row>
+                                        <Table.Cell colSpan={COLUMNS.length + 1} textAlign="center" py={6}>
+                                            <Text color="var(--color-text-muted)" fontSize="sm">
+                                                No job matches the column filters
+                                            </Text>
+                                        </Table.Cell>
+                                    </Table.Row>
+                                )}
+                                {shown.map((row, index) => (
+                                    <JobRowView
+                                        key={row.key}
+                                        row={row}
+                                        striped={index % 2 === 1}
+                                        logsPath={paths.jobLogs(row.jobId, row.jrJobId || NO_JR_JOB_ID)}
+                                        pipelinePath={row.pipeline ? paths.pipelineDetails(row.pipeline.name, row.pipeline.run_id) : null}
+                                        onCancel={onCancel}
+                                        onRerun={onRerun}
+                                        onGroup={onGroup}
+                                    />
+                                ))}
+                            </Table.Body>
+                        </Table.Root>
+                    </Table.ScrollArea>
+                )}
+            </Card.Body>
+        </Card.Root>
+    );
+};
+
+const JobRowView: React.FC<{
+    row: JobRow;
+    striped: boolean;
+    logsPath: string;
+    pipelinePath: string | null;
+    onCancel: (jobId: string) => void;
+    onRerun: (jrJobId: string) => void;
+    onGroup: (group: string) => void;
+}> = ({ row, striped, logsPath, pipelinePath, onCancel, onRerun, onGroup }) => (
+    <Table.Row _hover={{ bg: 'var(--color-bg-hover)' }} bg={striped ? 'var(--color-bg-stripe)' : 'transparent'}>
+        <Table.Cell pl={6} pr={4}>
+            <HStack gap={2}>
+                {/* first thing of the row: the important jobs stand out */}
+                {row.persisted && row.jrJobId && <JobImportantStar jrJobId={row.jrJobId} important={row.important} />}
+                {row.freshness !== null && (
+                    <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content={formatAge(row.freshness)}>
+                        <Box
+                            width="12px"
+                            height="12px"
+                            backgroundColor={freshnessColor(row.freshness)}
+                            borderRadius="2px"
+                            cursor="pointer"
+                            border="1px solid"
+                            borderColor="var(--color-border)"
+                        />
+                    </Tooltip>
+                )}
+                <Text fontWeight="semibold" color="var(--color-text)">
+                    {row.jobId}
+                </Text>
+                <AgentBadge tag={row.agent} />
+            </HStack>
+        </Table.Cell>
+        <Table.Cell>
+            <Text fontFamily="mono" fontSize="sm" color="var(--color-text-muted)">
+                {row.jrJobId}
+            </Text>
+        </Table.Cell>
+        <Table.Cell>
+            <HStack gap={2} flexWrap="wrap">
+                <Text color="var(--color-text)">{row.name}</Text>
+                {row.groups.map((g) => (
+                    <Badge
+                        key={g}
+                        size="sm"
+                        variant="subtle"
+                        colorPalette="purple"
+                        cursor="pointer"
+                        title={`Only the jobs of the group ${g}`}
+                        onClick={() => onGroup(g)}
+                    >
+                        {g}
+                    </Badge>
+                ))}
+            </HStack>
+        </Table.Cell>
+        <Table.Cell>
+            {row.pipeline && pipelinePath && (
+                <Tooltip content={`Open the run ${row.pipeline.run_id} of the pipeline ${row.pipeline.name}`} showArrow>
+                    <Link to={pipelinePath}>
+                        <Badge size="sm" variant="subtle" colorPalette="blue">
+                            <LuWorkflow />
+                            <Text as="span" fontFamily="mono">
+                                {row.pipeline.run_id}
+                            </Text>
+                        </Badge>
+                    </Link>
+                </Tooltip>
+            )}
+        </Table.Cell>
+        <Table.Cell>
+            <HStack gap={2}>
+                {getStatusIcon(row.status)}
+                <Badge colorScheme={getStatusColor(row.status)}>{row.status}</Badge>
+            </HStack>
+        </Table.Cell>
+        <Table.Cell>
+            <Text color="var(--color-text)" fontSize="sm">
+                {row.cluster}
+            </Text>
+        </Table.Cell>
+        <Table.Cell>
+            <Text color="var(--color-text)">{row.partition}</Text>
+        </Table.Cell>
+        <Table.Cell>
+            <Text color="var(--color-text)">{row.user}</Text>
+        </Table.Cell>
+        <Table.Cell>
+            <Text color="var(--color-text)">{row.timeLimit}</Text>
+        </Table.Cell>
+        <Table.Cell>
+            <HStack gap={2}>
+                <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="View Logs">
+                    <Link to={logsPath}>
+                        <IconButton aria-label="View job logs" size="xs" variant="ghost">
+                            <LuEye />
+                        </IconButton>
+                    </Link>
+                </Tooltip>
+                {row.active && isLive(row.status) && row.jobId !== NO_JOB_ID && (
+                    <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="Cancel Job">
+                        <IconButton aria-label="Cancel job" size="xs" variant="ghost" colorScheme="red" onClick={() => onCancel(row.jobId)}>
+                            <LuTrash2 />
+                        </IconButton>
+                    </Tooltip>
+                )}
+                {row.persisted && row.jrJobId && (
+                    <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="Rerun Job">
+                        <IconButton aria-label="Rerun job" size="xs" variant="ghost" colorScheme="blue" onClick={() => onRerun(row.jrJobId!)}>
+                            <LuRefreshCw />
+                        </IconButton>
+                    </Tooltip>
+                )}
+            </HStack>
+        </Table.Cell>
+    </Table.Row>
+);

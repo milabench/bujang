@@ -10,6 +10,8 @@ export interface ApiError {
 export interface SlurmJob {
     job_id: string | null;
     jr_job_id?: string | null;
+    /** The cluster whose squeue listed the job (GET /jobs) */
+    cluster?: string;
     /** Submitted by an agent through the MCP server */
     agent?: AgentTag | null;
     created_at?: string;

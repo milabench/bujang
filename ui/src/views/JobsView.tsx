@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useBujangPaths } from '../context';
 import {
     Box,
@@ -8,30 +8,11 @@ import {
     VStack,
     HStack,
     Button,
-    Badge,
-    Table,
-    Card,
-    Spinner,
-    Alert,
-    IconButton,
     Group,
     NativeSelect,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
-import { Tooltip } from '../components/tooltip';
-import {
-    LuPlus,
-    LuEye,
-    LuTrash2,
-    LuRefreshCw,
-    LuInfo,
-    LuStar,
-    LuCircleCheck,
-    LuTriangleAlert,
-    LuClock,
-    LuTimer,
-    LuWorkflow,
-} from 'react-icons/lu';
+import { LuPlus, LuRefreshCw, LuStar, LuTimer, LuRows2, LuTable } from 'react-icons/lu';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     getSlurmJobs,
@@ -42,58 +23,25 @@ import {
     getSyncStatus,
     syncNow,
 } from '../api';
-import { JobImportantStar } from './JobMarks';
 import type { SlurmJob, PersitedJobInfo, ApiError, OrganizerGroups, SyncStatus } from '../types';
 import { usePageTitle } from '../hooks/usePageTitle';
-import { AgentBadge } from './AgentActivityView';
 import { SshConnectButton } from '../components/SshConnectDialog';
-import { COMPACT_ROWS, NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
+import { JobsTable, fromActive, fromPersisted, mergeRows } from './JobsTable';
 
 type JobsViewProps = Record<string, never>;
 
-const getStatusColor = (status: string) => {
-    switch (status?.toLowerCase()) {
-        case 'running':
-        case 'r':
-            return 'green';
-        case 'pending':
-        case 'pd':
-            return 'yellow';
-        case 'completed':
-        case 'cd':
-            return 'blue';
-        case 'failed':
-        case 'f':
-            return 'red';
-        case 'cancelled':
-        case 'ca':
-            return 'gray';
-        default:
-            return 'gray';
-    }
-};
-
-const getStatusIcon = (status: string) => {
-    switch (status?.toLowerCase()) {
-        case 'running':
-        case 'r':
-            return <LuCircleCheck color="var(--color-status-running)" />;
-        case 'pending':
-        case 'pd':
-            return <LuClock color="var(--color-status-pending)" />;
-        case 'completed':
-        case 'cd':
-            return <LuCircleCheck color="var(--color-status-completed)" />;
-        case 'failed':
-        case 'f':
-            return <LuTriangleAlert color="var(--color-status-failed)" />;
-        default:
-            return <LuInfo color="var(--color-status-cancelled)" />;
-    }
-};
-
 const AUTO_REFRESH_KEY = 'bujang-jobs-auto-refresh';
 const AUTO_REFRESH_MS = 30_000;
+const MERGED_KEY = 'bujang-jobs-merged';
+
+/** One table for the active and the persisted jobs unless split on this browser */
+function readMerged(): boolean {
+    try {
+        return localStorage.getItem(MERGED_KEY) !== '0';
+    } catch {
+        return true;
+    }
+}
 
 /** On unless turned off on this browser: the page follows the background sync of the server */
 function readAutoRefresh(): boolean {
@@ -170,18 +118,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
     const navigate = useNavigate();
     const paths = useBujangPaths();
 
-    const freshnessGreen = getComputedStyle(document.documentElement).getPropertyValue('--color-freshness-good').trim() || '#48bb78';
-    const freshnessBrown = getComputedStyle(document.documentElement).getPropertyValue('--color-freshness-stale').trim() || '#7b341e';
-
-    // Helper function to convert hex to RGB
-    const hexToRgb = (hex: string): [number, number, number] => {
-        const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-        return result
-            ? [parseInt(result[1], 16), parseInt(result[2], 16), parseInt(result[3], 16)]
-            : [72, 187, 120]; // fallback to green
-    };
-
-
     const [autoRefresh, setAutoRefresh] = React.useState(readAutoRefresh);
     const toggleAutoRefresh = (on: boolean) => {
         try {
@@ -190,6 +126,15 @@ export const JobsView: React.FC<JobsViewProps> = () => {
             // private mode: for this page only
         }
         setAutoRefresh(on);
+    };
+    const [merged, setMerged] = React.useState(readMerged);
+    const toggleMerged = (on: boolean) => {
+        try {
+            localStorage.setItem(MERGED_KEY, on ? '1' : '0');
+        } catch {
+            // private mode: for this page only
+        }
+        setMerged(on);
     };
     // Queries
     const { data: sync } = useQuery<SyncStatus>({
@@ -289,8 +234,18 @@ export const JobsView: React.FC<JobsViewProps> = () => {
     const persistedJobs = allPersistedJobs.filter(
         (job) => (!allowed || allowed.has(job.name)) && (!importantOnly || job.important),
     );
-    const countLabel = (shown: number, total: number) =>
-        `${allowed ? `${shown} of ${total}` : shown} ${total === 1 ? 'job' : 'jobs'}`;
+    const activeRows = React.useMemo(() => activeJobs.map(fromActive), [activeJobs]);
+    const persistedRows = React.useMemo(() => persistedJobs.map(fromPersisted), [persistedJobs]);
+    // the important filter only knows the job folders: a job only in squeue is not marked
+    const allRows = React.useMemo(
+        () => mergeRows(activeJobs, persistedJobs).filter((r) => !importantOnly || r.important),
+        [activeJobs, persistedJobs, importantOnly],
+    );
+    // a job in squeue and in the job folders is one row
+    const duplicates = React.useMemo(() => {
+        const names = new Set(allPersistedJobs.map((p) => p.name));
+        return allActiveJobs.filter((j: SlurmJob) => j.jr_job_id && names.has(j.jr_job_id)).length;
+    }, [allActiveJobs, allPersistedJobs]);
 
 
 
@@ -350,6 +305,11 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         if (window.confirm(`Are you sure you want to rerun job ${jrJobId}?`)) {
             rerunJobMutation.mutate(jrJobId);
         }
+    };
+    const tableActions = {
+        onCancel: handleCancelJob,
+        onRerun: handleRerunJob,
+        onGroup: (g: string) => setFilter('groups', g),
     };
 
 
@@ -447,445 +407,68 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                         <LuStar fill={importantOnly ? 'currentColor' : 'none'} /> Important
                     </Button>
                     <OrganizerFilters organizers={organizers} selected={selected} onChange={setFilter} onClear={clearFilters} />
+                    <Group attached ml="auto">
+                        <Button
+                            size="sm"
+                            variant={merged ? 'solid' : 'outline'}
+                            onClick={() => toggleMerged(true)}
+                            aria-pressed={merged}
+                            title="The active and the persisted jobs in one table"
+                        >
+                            <LuTable /> Merged
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant={merged ? 'outline' : 'solid'}
+                            onClick={() => toggleMerged(false)}
+                            aria-pressed={!merged}
+                            title="One table for the active jobs, one for the persisted jobs"
+                        >
+                            <LuRows2 /> Split
+                        </Button>
+                    </Group>
                 </HStack>
 
-                {/* Active Jobs Table */}
-                <Card.Root
-                    bg="var(--color-bg-card)"
-                    borderWidth="1px"
-                    borderColor="var(--color-border)"
-                    borderRadius="lg"
-                    boxShadow="sm"
-                    overflow="hidden"
-                    padding="10px"
-                >
-                    <Card.Header
-                        bg="var(--color-bg-header)"
-                        borderBottomWidth="1px"
-                        borderBottomColor="var(--color-border)"
-                        py={4}
-                        px={6}
-                    >
-                        <HStack justify="space-between" align="center">
-                            <Heading size="md" fontWeight="semibold" color="var(--color-text)">
-                                Active Jobs
-                            </Heading>
-                            <Badge
-                                colorScheme="blue"
-                                variant="subtle"
-                                fontSize="xs"
-                                px={2}
-                                py={1}
-                            >
-                                {countLabel(activeJobs.length, allActiveJobs.length)}
-                            </Badge>
-                        </HStack>
-                    </Card.Header>
-                    <Card.Body p={0}>
-                        {(activeJobsError) ? (
-                            <Alert.Root status="error">
-                                <Alert.Indicator />
-                                <Alert.Content>
-                                    <Alert.Title>Error loading active jobs!</Alert.Title>
-                                    <Alert.Description>
-                                        {activeJobsError?.message || 'Failed to load active jobs'}
-                                    </Alert.Description>
-                                </Alert.Content>
-                            </Alert.Root>
-                        ) : (activeJobsLoading) ? (
-                            <Box textAlign="center" py={12}>
-                                <Spinner size="lg" color="var(--color-primary)" />
-                                <Text mt={4} color="var(--color-text-muted)" fontSize="sm">
-                                    Loading active jobs...
-                                </Text>
-                            </Box>
-                        ) : (
-                            <Box overflowX="auto">
-                                {activeJobs.length === 0 ? (
-                                    <Box textAlign="center" py={12}>
-                                        <Text color="var(--color-text-muted)" fontSize="md">
-                                            No active jobs found
-                                        </Text>
-                                        <Text color="var(--color-text-muted)" fontSize="sm" mt={2}>
-                                            Submit a new job to get started
-                                        </Text>
-                                    </Box>
-                                ) : (
-                                    <Table.ScrollArea maxH="35vh" overflowY="auto">
-                                        <Table.Root variant="line" size="sm" stickyHeader css={COMPACT_ROWS}>
-                                            <Table.Header bg="var(--color-bg-header)">
-                                                <Table.Row>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} pl={6} pr={4} fontSize="sm">Job ID</Table.ColumnHeader>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">JR Job ID</Table.ColumnHeader>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Name</Table.ColumnHeader>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Status</Table.ColumnHeader>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Cluster</Table.ColumnHeader>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Partition</Table.ColumnHeader>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">User</Table.ColumnHeader>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Time</Table.ColumnHeader>
-                                                    <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Actions</Table.ColumnHeader>
-                                                </Table.Row>
-                                            </Table.Header>
-                                            <Table.Body>
-                                                {activeJobs.map((job: SlurmJob, index: number) => (
-                                                    <Table.Row
-                                                        key={job.job_id}
-                                                        _hover={{ bg: 'var(--color-bg-hover)' }}
-                                                        bg={index % 2 === 0 ? 'transparent' : 'var(--color-bg-stripe)'}
-                                                    >
-                                                        <Table.Cell pl={6} pr={4}>
-                                                            <HStack gap={1}>
-                                                                <Text fontWeight="semibold" color="var(--color-text)">
-                                                                    {job.job_id}
-                                                                </Text>
-                                                                <AgentBadge tag={job.agent} />
-                                                            </HStack>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text fontFamily="mono" fontSize="sm" color="var(--color-text-muted)">
-                                                                {job.jr_job_id}
-                                                            </Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)">{job.name || 'N/A'}</Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <HStack gap={2}>
-                                                                {getStatusIcon(job.job_state?.[0] || '')}
-                                                                <Badge colorScheme={getStatusColor(job.job_state?.[0] || '')}>
-                                                                    {job.job_state?.[0] || NO_JOB_STATE}
-                                                                </Badge>
-                                                            </HStack>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)" fontSize="sm">mila</Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)">{job.partition || 'N/A'}</Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)">{job.user_name || 'N/A'}</Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)">
-                                                                {typeof job.time_limit === 'string'
-                                                                    ? job.time_limit
-                                                                    : job.time_limit?.number
-                                                                        ? `${job.time_limit.number}min`
-                                                                        : 'N/A'
-                                                                }
-                                                            </Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <HStack gap={2}>
-                                                                <Tooltip
-                                                                    positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
-                                                                    content="View Logs"
-                                                                >
-                                                                    <Link
-                                                                        to={paths.jobLogs(job.job_id || NO_JOB_ID, job.jr_job_id || NO_JR_JOB_ID)}
-                                                                    >
-                                                                        <IconButton
-                                                                            aria-label="View job logs"
-                                                                            size="xs"
-                                                                            variant="ghost"
-                                                                        >
-                                                                            <LuEye />
-                                                                        </IconButton>
-                                                                    </Link>
-                                                                </Tooltip>
-                                                                {(job.job_state?.[0]?.toLowerCase() === 'running' ||
-                                                                    job.job_state?.[0]?.toLowerCase() === 'pending') && (
-                                                                        <Tooltip
-                                                                            positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
-                                                                            content="Cancel Job"
-                                                                        >
-                                                                            <IconButton
-                                                                                aria-label="Cancel job"
-                                                                                size="xs"
-                                                                                variant="ghost"
-                                                                                colorScheme="red"
-                                                                                onClick={() => job.job_id && handleCancelJob(job.job_id)}
-                                                                            >
-                                                                                <LuTrash2 />
-                                                                            </IconButton>
-                                                                        </Tooltip>
-                                                                    )}
-                                                            </HStack>
-                                                        </Table.Cell>
-                                                    </Table.Row>
-                                                ))}
-                                            </Table.Body>
-                                        </Table.Root>
-                                    </Table.ScrollArea>
-                                )}
-                            </Box>
-                        )}
-                    </Card.Body>
-                </Card.Root>
-
-                {/* Persisted Jobs Table */}
-                <Card.Root
-                    bg="var(--color-bg-card)"
-                    borderWidth="1px"
-                    borderColor="var(--color-border)"
-                    borderRadius="lg"
-                    boxShadow="sm"
-                    overflow="hidden"
-                    flex="1"
-                    minH="300px"
-                    display="flex"
-                    flexDirection="column"
-                    padding="10px"
-                >
-                    <Card.Header
-                        bg="var(--color-bg-header)"
-                        borderBottomWidth="1px"
-                        borderBottomColor="var(--color-border)"
-                        py={4}
-                        px={6}
-                    >
-                        <HStack justify="space-between" align="center">
-                            <Heading size="md" fontWeight="semibold" color="var(--color-text)">
-                                Persisted Jobs
-                            </Heading>
-                            <Badge
-                                colorScheme="purple"
-                                variant="subtle"
-                                fontSize="xs"
-                                px={2}
-                                py={1}
-                            >
-                                {countLabel(persistedJobs.length, allPersistedJobs.length)}
-                            </Badge>
-                        </HStack>
-                    </Card.Header>
-                    <Card.Body overflowY="auto" p={0} flex="1" minH={0} maxH="70vh">
-                        {(persistedJobsError) ? (
-                            <Alert.Root status="error">
-                                <Alert.Indicator />
-                                <Alert.Content>
-                                    <Alert.Title>Error loading persisted jobs!</Alert.Title>
-                                    <Alert.Description>
-                                        {persistedJobsError?.message || 'Failed to load persisted jobs'}
-                                    </Alert.Description>
-                                </Alert.Content>
-                            </Alert.Root>
-                        ) : (persistedJobsLoading) ? (
-                            <Box textAlign="center" py={12}>
-                                <Spinner size="lg" color="var(--color-primary)" />
-                                <Text mt={4} color="var(--color-text-muted)" fontSize="sm">
-                                    Loading persisted jobs...
-                                </Text>
-                            </Box>
-                        ) : (
-                            <>
-                                {persistedJobs.length === 0 ? (
-                                    <Box textAlign="center" py={12}>
-                                        <Text color="var(--color-text-muted)" fontSize="md">
-                                            No persisted jobs found
-                                        </Text>
-                                        <Text color="var(--color-text-muted)" fontSize="sm" mt={2}>
-                                            Completed jobs will appear here
-                                        </Text>
-                                    </Box>
-                                ) : (
-                                    <Table.Root variant="line" size="sm" stickyHeader css={COMPACT_ROWS}>
-                                        <Table.Header bg="var(--color-bg-header)">
-                                            <Table.Row>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} pl={6} pr={4} fontSize="sm">Job ID</Table.ColumnHeader>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">JR Job ID</Table.ColumnHeader>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Name</Table.ColumnHeader>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Status</Table.ColumnHeader>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Cluster</Table.ColumnHeader>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Partition</Table.ColumnHeader>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">User</Table.ColumnHeader>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Time</Table.ColumnHeader>
-                                                <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} px={4} fontSize="sm">Actions</Table.ColumnHeader>
-                                            </Table.Row>
-                                        </Table.Header>
-                                        <Table.Body>
-                                            {persistedJobs.map((persistedJobInfo: PersitedJobInfo, index: number) => {
-                                                const job = persistedJobInfo.info;
-                                                const acc = persistedJobInfo.acc;
-                                                const jrJobId = persistedJobInfo.name;
-
-                                                // Use accounting data when available, fallback to info object
-                                                const jobId = acc?.job_id?.toString() || job.job_id || '-';
-                                                const jobName = persistedJobInfo.label || acc?.name || job.name || job.job_name || 'Persisted Job';
-                                                const jobStatus = acc?.state?.current?.[0] || job.job_state?.[0] || 'PENDING';
-                                                const partition = acc?.partition || job.partition || 'N/A';
-                                                const user = acc?.user || job.user_name || job.user || 'N/A';
-
-                                                // Calculate freshness - 2 weeks = 14 * 24 * 60 * 60 = 1209600 seconds
-                                                const maxAge = 14 * 24 * 60 * 60; // 2 weeks in seconds
-                                                const freshnessRatio = Math.min(persistedJobInfo.freshness / maxAge, 1);
-
-                                                // Calculate color from green (0) to brown (1)
-                                                const getFreshnessColor = (ratio: number) => {
-                                                    if (ratio <= 0) return freshnessGreen;
-                                                    if (ratio >= 1) return freshnessBrown;
-
-                                                    // Interpolate between green and brown
-                                                    const green = hexToRgb(freshnessGreen);
-                                                    const brown = hexToRgb(freshnessBrown);
-
-                                                    const r = Math.round(green[0] + (brown[0] - green[0]) * ratio);
-                                                    const g = Math.round(green[1] + (brown[1] - green[1]) * ratio);
-                                                    const b = Math.round(green[2] + (brown[2] - green[2]) * ratio);
-
-                                                    return `rgb(${r}, ${g}, ${b})`;
-                                                };
-
-                                                // Format duration for tooltip
-                                                const formatDuration = (seconds: number) => {
-                                                    const days = Math.floor(seconds / (24 * 60 * 60));
-                                                    const hours = Math.floor((seconds % (24 * 60 * 60)) / (60 * 60));
-                                                    const minutes = Math.floor((seconds % (60 * 60)) / 60);
-
-                                                    if (days > 0) {
-                                                        return `${days}d ${hours}h ${minutes}m ago`;
-                                                    } else if (hours > 0) {
-                                                        return `${hours}h ${minutes}m ago`;
-                                                    } else {
-                                                        return `${minutes}m ago`;
-                                                    }
-                                                };
-
-                                                // Format time limit - prefer accounting data
-                                                let timeLimit = 'N/A';
-                                                if (acc?.time?.limit?.number) {
-                                                    timeLimit = `${acc.time.limit.number}min`;
-                                                } else if (typeof job.time_limit === 'string') {
-                                                    timeLimit = job.time_limit;
-                                                } else if (job.time_limit?.number) {
-                                                    timeLimit = `${job.time_limit.number}min`;
-                                                }
-
-                                                return (
-                                                    <Table.Row
-                                                        key={`persisted-${jrJobId}`}
-                                                        _hover={{ bg: 'var(--color-bg-hover)' }}
-                                                        bg={index % 2 === 0 ? 'transparent' : 'var(--color-bg-stripe)'}
-                                                    >
-                                                        <Table.Cell pl={6} pr={4}>
-                                                            <HStack gap={2}>
-                                                                {/* first thing of the row: the important jobs stand out */}
-                                                                <JobImportantStar jrJobId={jrJobId} important={!!persistedJobInfo.important} />
-                                                                <Tooltip
-                                                                    positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
-                                                                    content={formatDuration(persistedJobInfo.freshness)}
-                                                                >
-                                                                    <Box
-                                                                        width="12px"
-                                                                        height="12px"
-                                                                        backgroundColor={getFreshnessColor(freshnessRatio)}
-                                                                        borderRadius="2px"
-                                                                        cursor="pointer"
-                                                                        border="1px solid"
-                                                                        borderColor="var(--color-border)"
-                                                                    />
-                                                                </Tooltip>
-                                                                <Text fontWeight="semibold" color="var(--color-text)">{jobId}</Text>
-                                                                <AgentBadge tag={persistedJobInfo.agent} />
-                                                            </HStack>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text fontFamily="mono" fontSize="sm" color="var(--color-text-muted)">
-                                                                {jrJobId}
-                                                            </Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <HStack gap={2} flexWrap="wrap">
-                                                                <Text color="var(--color-text)">{jobName}</Text>
-                                                                {persistedJobInfo.pipeline && (
-                                                                    <Tooltip content={`Step of the run ${persistedJobInfo.pipeline.run_id}`} showArrow>
-                                                                        <Link to={paths.pipelineDetails(persistedJobInfo.pipeline.name, persistedJobInfo.pipeline.run_id)}>
-                                                                            <Badge size="sm" variant="subtle" colorPalette="blue">
-                                                                                <LuWorkflow /> {persistedJobInfo.pipeline.name}
-                                                                            </Badge>
-                                                                        </Link>
-                                                                    </Tooltip>
-                                                                )}
-                                                                {(persistedJobInfo.groups || []).map((g) => (
-                                                                    <Badge
-                                                                        key={g}
-                                                                        size="sm"
-                                                                        variant="subtle"
-                                                                        colorPalette="purple"
-                                                                        cursor="pointer"
-                                                                        title={`Only the jobs of the group ${g}`}
-                                                                        onClick={() => setFilter('groups', g)}
-                                                                    >
-                                                                        {g}
-                                                                    </Badge>
-                                                                ))}
-                                                            </HStack>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <HStack gap={2}>
-                                                                {getStatusIcon(jobStatus)}
-                                                                <Badge colorScheme={getStatusColor(jobStatus)}>
-                                                                    {jobStatus}
-                                                                </Badge>
-                                                            </HStack>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)" fontSize="sm">{persistedJobInfo.cluster || 'mila'}</Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)">{partition}</Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)">{user}</Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <Text color="var(--color-text)">{timeLimit}</Text>
-                                                        </Table.Cell>
-                                                        <Table.Cell>
-                                                            <HStack gap={2}>
-                                                                <Tooltip
-                                                                    positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
-                                                                    content="View Logs"
-                                                                >
-                                                                    <Link
-                                                                        to={paths.jobLogs(jobId, jrJobId)}
-                                                                    >
-                                                                        <IconButton
-                                                                            aria-label="View job logs"
-                                                                            size="xs"
-                                                                            variant="ghost"
-                                                                        >
-                                                                            <LuEye />
-                                                                        </IconButton>
-                                                                    </Link>
-                                                                </Tooltip>
-                                                                <Tooltip
-                                                                    positioning={{ placement: 'top', offset: { mainAxis: 8 } }}
-                                                                    content="Rerun Job"
-                                                                >
-                                                                    <IconButton
-                                                                        aria-label="Rerun job"
-                                                                        size="xs"
-                                                                        variant="ghost"
-                                                                        colorScheme="blue"
-                                                                        onClick={() => handleRerunJob(jrJobId)}
-                                                                    >
-                                                                        <LuRefreshCw />
-                                                                    </IconButton>
-                                                                </Tooltip>
-                                                            </HStack>
-                                                        </Table.Cell>
-                                                    </Table.Row>
-                                                );
-                                            })}
-                                        </Table.Body>
-                                    </Table.Root>
-                                )}
-                            </>
-                        )}
-                    </Card.Body>
-                </Card.Root>
+                {merged ? (
+                    <JobsTable
+                        title="Jobs"
+                        rows={allRows}
+                        total={allActiveJobs.length + allPersistedJobs.length - duplicates}
+                        loading={activeJobsLoading || persistedJobsLoading}
+                        error={activeJobsError || persistedJobsError}
+                        empty="No jobs found"
+                        emptyHint="Submit a new job to get started"
+                        maxH="75vh"
+                        cardProps={{ flex: '1', minH: '300px', display: 'flex', flexDirection: 'column' }}
+                        {...tableActions}
+                    />
+                ) : (
+                    <>
+                        <JobsTable
+                            title="Active Jobs"
+                            rows={activeRows}
+                            total={allActiveJobs.length}
+                            loading={activeJobsLoading}
+                            error={activeJobsError}
+                            empty="No active jobs found"
+                            emptyHint="Submit a new job to get started"
+                            maxH="35vh"
+                            {...tableActions}
+                        />
+                        <JobsTable
+                            title="Persisted Jobs"
+                            rows={persistedRows}
+                            total={allPersistedJobs.length}
+                            loading={persistedJobsLoading}
+                            error={persistedJobsError}
+                            empty="No persisted jobs found"
+                            emptyHint="Completed jobs will appear here"
+                            maxH="70vh"
+                            cardProps={{ flex: '1', minH: '300px', display: 'flex', flexDirection: 'column' }}
+                            {...tableActions}
+                        />
+                    </>
+                )}
 
 
             </VStack>

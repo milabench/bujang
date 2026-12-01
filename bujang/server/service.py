@@ -128,6 +128,35 @@ ARTIFACT_CSP = (
 MAX_ARTIFACTS = 2000
 
 
+def _overall_state(states):
+    """State of a run from the states of its steps"""
+    if any(st in _FINAL_STATES and st != "COMPLETED" for st in states):
+        # a failed step: the run is over once nothing is left running or waiting
+        return "failed" if all(st in _FINAL_STATES for st in states) else "failing"
+    if states and all(st == "COMPLETED" for st in states):
+        return "completed"
+    return "running"
+
+
+def _run_clusters(node):
+    """The clusters the steps of a pipeline definition run on, in order of appearance"""
+    out = []
+
+    def walk(n):
+        if not isinstance(n, dict):
+            return
+        if n.get("type") == "job":
+            # set once submitted, else the cluster of its "<cluster>/<profile>"
+            cluster = n.get("cluster") or (n.get("profile") or "").split("/", 1)[0]
+            if cluster and cluster not in out:
+                out.append(cluster)
+        for child in n.get("jobs") or []:
+            walk(child)
+
+    walk(node)
+    return out
+
+
 @dataclass
 class JSONFile:
     """A JSON file sent as is (the response of a cached route)"""
@@ -3478,20 +3507,39 @@ class Bujang:
                 else:
                     job["state"] = by_slurm.get(str(job.get("slurm_jobid")), "SUBMITTED")
 
-        states = [job.get("state", "UNKNOWN") for job in steps]
-        if any(st in _FINAL_STATES and st != "COMPLETED" for st in states):
-            # a failed step: the run is over once nothing is left running or waiting
-            overall = "failed" if all(st in _FINAL_STATES for st in states) else "failing"
-        elif states and all(st == "COMPLETED" for st in states):
-            overall = "completed"
-        else:
-            overall = "running"
-
+        overall = _overall_state([job.get("state", "UNKNOWN") for job in steps])
         return {"state": overall, "steps": steps, "log": "".join(log_parts)}
+
+    def _local_run_states(self, runs):
+        """{run_id: state} of runs from the local job index (what the background sync saw): no ssh.
+
+        `runs` maps run_id -> definition. A run none of whose steps is in the index is left out.
+        """
+        steps = {run_id: _run_steps(definition) for run_id, definition in runs.items() if definition}
+        ids = {job["job_id"] for jobs in steps.values() for job in jobs if job.get("job_id")}
+        if not ids:
+            return {}
+        self.ensure_index()
+        rows = {row["jr_job_id"]: row for row in self.state.jobs(kind="job", ids=ids)}
+        out = {}
+        for run_id, jobs in steps.items():
+            states, known = [], False
+            for job in jobs:
+                row = rows.get(job.get("job_id"))
+                state = None
+                if row is not None:
+                    acc, info = row["acc"] or {}, row["info"] or {}
+                    state = (S.get_acc_state(acc) if isinstance(acc, dict) else None) or S.get_info_state(info)
+                known = known or state is not None
+                states.append(state or "UNKNOWN")
+            if known:
+                out[run_id] = _overall_state(states)
+        return out
 
     def pipeline_runs(self):
         """Pipeline runs, most recent first"""
         runs = {}
+        definitions = {}
         root = self.jobs_folder
         if os.path.isdir(root):
             for run_id in os.listdir(root):
@@ -3502,13 +3550,17 @@ class Bujang:
                     with open(path) as fp:
                         data = json.load(fp)
                     name, template, experiment = data.get("name", run_id), data.get("template"), data.get("experiment")
+                    clusters = _run_clusters(data.get("definition"))
+                    definitions[run_id] = data.get("definition")
                 except Exception:
-                    name, template, experiment = run_id, None, None
+                    name, template, experiment, clusters = run_id, None, None, []
                 runs[run_id] = {
                     "run_id": run_id,
                     "name": name,
                     "template": template,
                     "experiment": experiment,
+                    # the clusters its steps ran on
+                    "clusters": clusters,
                     "started": os.path.getmtime(path),
                     "status": "submitted",
                     # last known state of its jobs (saved by pipeline_run_status), None when never checked
@@ -3525,6 +3577,24 @@ class Bujang:
                 "status": entry["status"],
                 "error": entry["error"],
             }
+
+        # the state saved by the last look at a run (its page) is stale or missing for most runs: the local
+        # job index has the states the background sync saw, for every run not known to be over
+        unsettled = {
+            run_id: definitions.get(run_id)
+            for run_id, run in runs.items()
+            if run.get("status") == "submitted" and run.get("state") not in ("completed", "failed")
+        }
+        try:
+            local = self._local_run_states(unsettled)
+        except Exception:
+            traceback.print_exc()
+            local = {}
+        for run_id, state in local.items():
+            runs[run_id]["state"] = state
+            if state in ("completed", "failed"):
+                # over: kept in the run folder, not computed again
+                self._write_run_state(run_id, {"state": state})
 
         return sorted(runs.values(), key=lambda r: r["started"], reverse=True)
 

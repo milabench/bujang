@@ -46,7 +46,7 @@ import type { SlurmJob, PersitedJobInfo, ApiError, OrganizerGroups, SyncStatus }
 import { usePageTitle } from '../hooks/usePageTitle';
 import { AgentBadge } from './AgentActivityView';
 import { SshConnectButton } from '../components/SshConnectDialog';
-import { NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
+import { COMPACT_ROWS, NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
 
 type JobsViewProps = Record<string, never>;
 
@@ -511,7 +511,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                     </Box>
                                 ) : (
                                     <Table.ScrollArea maxH="35vh" overflowY="auto">
-                                        <Table.Root variant="line" size="md" stickyHeader>
+                                        <Table.Root variant="line" size="sm" stickyHeader css={COMPACT_ROWS}>
                                             <Table.Header bg="var(--color-bg-header)">
                                                 <Table.Row>
                                                     <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} pl={6} pr={4} fontSize="sm">Job ID</Table.ColumnHeader>
@@ -583,7 +583,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                                     >
                                                                         <IconButton
                                                                             aria-label="View job logs"
-                                                                            size="md"
+                                                                            size="xs"
                                                                             variant="ghost"
                                                                         >
                                                                             <LuEye />
@@ -598,7 +598,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                                         >
                                                                             <IconButton
                                                                                 aria-label="Cancel job"
-                                                                                size="md"
+                                                                                size="xs"
                                                                                 variant="ghost"
                                                                                 colorScheme="red"
                                                                                 onClick={() => job.job_id && handleCancelJob(job.job_id)}
@@ -686,7 +686,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                         </Text>
                                     </Box>
                                 ) : (
-                                    <Table.Root variant="line" size="md" stickyHeader>
+                                    <Table.Root variant="line" size="sm" stickyHeader css={COMPACT_ROWS}>
                                         <Table.Header bg="var(--color-bg-header)">
                                             <Table.Row>
                                                 <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} pl={6} pr={4} fontSize="sm">Job ID</Table.ColumnHeader>
@@ -839,7 +839,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                                     >
                                                                         <IconButton
                                                                             aria-label="View job logs"
-                                                                            size="sm"
+                                                                            size="xs"
                                                                             variant="ghost"
                                                                         >
                                                                             <LuEye />
@@ -852,7 +852,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                                                 >
                                                                     <IconButton
                                                                         aria-label="Rerun job"
-                                                                        size="sm"
+                                                                        size="xs"
                                                                         variant="ghost"
                                                                         colorScheme="blue"
                                                                         onClick={() => handleRerunJob(jrJobId)}

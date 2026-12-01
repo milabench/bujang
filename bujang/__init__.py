@@ -36,4 +36,4 @@ def __getattr__(name):
 
 
 __all__ = ["Bujang", "BujangConfig", "BujangError", "BujangPlugin", "JSONFile", "Plugin"]
-__version__ = "0.1.13"
+__version__ = "0.1.14"

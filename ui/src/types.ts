@@ -375,6 +375,8 @@ export interface PipelineRunSummary {
     name: string;
     /** the saved pipeline it was started from; runs older than this field have none */
     template?: string | null;
+    /** the clusters its steps ran on */
+    clusters?: string[];
     started: number;
     status: PipelineSubmissionStatus;
     error?: string | null;

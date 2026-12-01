@@ -100,7 +100,7 @@ export const LogDisplay: React.FC<LogDisplayProps> = ({
 
     return (
         <Card.Root bg="var(--color-bg-card)" padding="10px" border="1px solid" borderColor="var(--color-border)" className="logview" flex={1} minH={0} display="flex" flexDirection="column">
-            <Card.Header paddingBottom="5px" flexShrink={0}>
+            <Card.Header p={0} paddingBottom="5px" flexShrink={0}>
                 <HStack justify="space-between">
                     <Heading size="md">{displayName}</Heading>
 
@@ -116,7 +116,7 @@ export const LogDisplay: React.FC<LogDisplayProps> = ({
                     </HStack>
                 </HStack>
             </Card.Header>
-            <Card.Body flex="1" minH={0} display="flex" flexDirection="column">
+            <Card.Body p={0} flex="1" minH={0} display="flex" flexDirection="column">
                 {error ? (
                     <Alert.Root status="error">
                         <Alert.Indicator />

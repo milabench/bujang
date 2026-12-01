@@ -255,7 +255,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
     if (!files.length) {
         return (
             <Card.Root bg="var(--color-bg-card)" border="1px solid" borderColor="var(--color-border)">
-                <Card.Body>
+                <Card.Body p={3}>
                     <Text color="var(--color-text-muted)">
                         No JSONL data (*.jsonl, *.ndjson, *.data) in {(data?.folders || ['output']).map((f) => `${f}/`).join(', ')} of this job.
                         A job writes its results in <Code>output/</Code>.
@@ -303,7 +303,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
             <Text fontSize="sm" fontWeight="semibold" pt={2}>Explore the data</Text>
             {/* Files and event */}
             <Card.Root {...cardProps}>
-                <Card.Body py={3}>
+                <Card.Body px={3} py={2}>
                     <Flex gap={6} wrap="wrap" align="start">
                         <VStack align="stretch" gap={1} flex="1" minW="300px">
                             <HStack justify="space-between">
@@ -361,7 +361,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
 
             {/* Chart builder + chart */}
             <Card.Root {...cardProps}>
-                <Card.Body py={3}>
+                <Card.Body px={3} py={2}>
                     <Wrap gap={3} align="end" mb={3}>
                         <VStack align="stretch" gap={0}>
                             <Text fontSize="xs" color="var(--color-text-muted)">mark</Text>
@@ -423,7 +423,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
             {/* Spec + Altair */}
             <Flex gap={4} direction={{ base: 'column', xl: 'row' }}>
                 <Card.Root {...cardProps} flex="1" minW={0}>
-                    <Card.Header py={2}>
+                    <Card.Header px={3} py={2}>
                         <HStack justify="space-between">
                             <Text fontSize="sm" fontWeight="semibold">Vega-Lite spec (data: the dataset "rows")</Text>
                             <HStack gap={1}>
@@ -439,7 +439,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                         </HStack>
                         {specError && <Text fontSize="xs" color="red.500">{specError}</Text>}
                     </Card.Header>
-                    <Card.Body pt={0}>
+                    <Card.Body px={3} pt={0} pb={3}>
                         <MonacoEditor
                             value={specText ?? JSON.stringify(builtSpec, null, 2)}
                             onChange={(value) => setSpecText(value)}
@@ -449,7 +449,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                     </Card.Body>
                 </Card.Root>
                 <Card.Root {...cardProps} flex="1" minW={0}>
-                    <Card.Header py={2}>
+                    <Card.Header px={3} py={2}>
                         <HStack justify="space-between">
                             <Text fontSize="sm" fontWeight="semibold">Altair</Text>
                             <HStack gap={1}>
@@ -458,7 +458,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                             </HStack>
                         </HStack>
                     </Card.Header>
-                    <Card.Body pt={0}>
+                    <Card.Body px={3} pt={0} pb={3}>
                         <Box as="pre" fontFamily="mono" fontSize="xs" overflow="auto" maxH="320px" p={2}
                             bg="var(--color-bg)" border="1px solid" borderColor="var(--color-border)" borderRadius="md">
                             {altair}
@@ -469,12 +469,12 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
 
             {/* Fields */}
             <Card.Root {...cardProps}>
-                <Card.Header py={2}>
+                <Card.Header px={3} py={2}>
                     <Text fontSize="sm" fontWeight="semibold">
                         Fields of {activeEvent ? <Code>{activeEvent}</Code> : 'the records'} · click to plot on y (number) or x
                     </Text>
                 </Card.Header>
-                <Card.Body pt={0} maxH="360px" overflowY="auto">
+                <Card.Body px={3} pt={0} pb={3} maxH="360px" overflowY="auto">
                     <Table.Root size="sm" variant="line">
                         <Table.Header>
                             <Table.Row>

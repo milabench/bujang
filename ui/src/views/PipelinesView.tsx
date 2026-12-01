@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState } from 'react';
 import { Tooltip } from '../components/tooltip'
 import {
     Box,
@@ -19,7 +19,7 @@ import {
 } from '@chakra-ui/react';
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useBujangPaths } from '../context';
-import { NO_JOB_ID } from '../constants';
+import { COMPACT_ROWS, NO_JOB_ID } from '../constants';
 import { toaster } from '../toast';
 import { LuArrowLeft, LuPencil, LuPlay, LuPlus, LuSearch } from 'react-icons/lu';
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -39,9 +39,9 @@ import type {
     PipelineRunResponse,
     PipelineRunSummary,
     PipelineRunStatus,
+    PipelineRunStep,
     PipelineRunState
 } from '../types';
-import { PipelineGraph, graphIsDrawable } from './PipelineGraph';
 import { PipelineBuilder } from './PipelineEditor';
 import type { PipelineTemplateFileData } from './PipelineEditor';
 import { usePageTitle } from '../hooks/usePageTitle';
@@ -85,6 +85,53 @@ const JobLogsLink: React.FC<{ jobId?: string | null; slurmJobId?: string | null;
 
 const isRunOver = (run?: PipelineRunStatus): boolean =>
     !!run && (run.status === 'failed' || run.state === 'completed' || run.state === 'failed');
+
+/** A row of the steps table: a group of the definition, or one of its jobs with the step it became */
+type StepRow =
+    | { kind: 'group'; node: Exclude<PipelineNode, { type: 'job' }>; depth: number; marker: string; steps: PipelineRunStep[] }
+    | { kind: 'job'; node?: PipelineNode; step?: PipelineRunStep; depth: number; marker: string };
+
+const countJobs = (node: PipelineNode): number =>
+    node.type === 'job' ? 1 : (node.jobs || []).reduce((n, child) => n + countJobs(child), 0);
+
+/**
+ * The definition as indented rows, its jobs paired with the steps of the run (the server lists the steps
+ * in the order of the definition). Without a definition that matches the steps: the steps, flat.
+ */
+const stepRows = (definition: PipelineNode | null | undefined, steps: PipelineRunStep[]): StepRow[] => {
+    if (!definition || (steps.length > 0 && countJobs(definition) !== steps.length)) {
+        return steps.map((step) => ({ kind: 'job', step, depth: 0, marker: '' }));
+    }
+    const out: StepRow[] = [];
+    let next = 0;
+    const walk = (node: PipelineNode, depth: number, marker: string) => {
+        if (node.type === 'job') {
+            out.push({ kind: 'job', node, step: steps[next++], depth, marker });
+            return;
+        }
+        const first = next;
+        const row: StepRow = { kind: 'group', node, depth, marker, steps: [] };
+        out.push(row);
+        (node.jobs || []).forEach((child, i) => walk(child, depth + 1, node.type === 'sequential' ? `${i + 1}.` : '•'));
+        row.steps = steps.slice(first, next);
+    };
+    walk(definition, 0, '');
+    return out;
+};
+
+/** The last part of a step id without its position: "1.Sizing/0.lynx_sizing" -> "lynx_sizing" */
+const stepName = (step?: string): string => (step ?? '').split('/').pop()!.replace(/^\d+\./, '');
+
+/** "12/20 COMPLETED, 3 RUNNING": the states of the steps of a group, most frequent first */
+const groupSummary = (steps: PipelineRunStep[]): string => {
+    if (steps.length === 0) return '';
+    const counts: Record<string, number> = {};
+    for (const step of steps) counts[step.state || 'UNKNOWN'] = (counts[step.state || 'UNKNOWN'] || 0) + 1;
+    return Object.entries(counts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([state, n], i) => (i === 0 ? `${n}/${steps.length} ${state}` : `${n} ${state}`))
+        .join(', ');
+};
 
 // Progress of one run: steps with their state and the pipeline log, refreshed until it is over
 const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
@@ -151,7 +198,7 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
             )}
 
             {run.steps && run.steps.length > 0 && (
-                <Table.Root size="sm" variant="outline">
+                <Table.Root size="sm" variant="outline" css={COMPACT_ROWS}>
                     <Table.Header>
                         <Table.Row>
                             <Table.ColumnHeader>Step</Table.ColumnHeader>
@@ -161,18 +208,42 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                 </Table.ColumnHeader>
                             )}
                             <Table.ColumnHeader>Runs on</Table.ColumnHeader>
-                            <Table.ColumnHeader>Waits on</Table.ColumnHeader>
                             <Table.ColumnHeader>State</Table.ColumnHeader>
                             <Table.ColumnHeader>Job folder</Table.ColumnHeader>
                         </Table.Row>
                     </Table.Header>
                     <Table.Body>
-                        {run.steps.map((step) => {
-                            const after = step.after && step.after.length > 0 ? step.after.join(', ') : null;
+                        {stepRows(run.definition, run.steps).map((row, index) => {
+                            const indent = (
+                                <Text as="span" display="inline-block" minW="1.6em" color="var(--color-text-muted)" fontFamily="mono" fontSize="xs">
+                                    {row.marker}
+                                </Text>
+                            );
+                            if (row.kind === 'group') {
+                                return (
+                                    <Table.Row key={`group-${index}`} bg="var(--color-bg-page)">
+                                        <Table.Cell pl={`${12 + row.depth * 20}px`} whiteSpace="nowrap">
+                                            {indent}
+                                            <Badge size="sm" variant="outline" mr={2} textTransform="capitalize">{row.node.type}</Badge>
+                                            <Text as="span" fontWeight="semibold" fontSize="sm">{row.node.name}</Text>
+                                        </Table.Cell>
+                                        <Table.Cell colSpan={sweepKeys.length > 0 ? 4 : 3} fontSize="xs" color="var(--color-text-muted)">
+                                            {groupSummary(row.steps)}
+                                        </Table.Cell>
+                                    </Table.Row>
+                                );
+                            }
+                            const step = row.step;
+                            if (!step) return null;
+                            // in the tree the parents are the rows above: "1.Sizing/0.lynx_sizing" -> "lynx_sizing"
+                            const name = row.node ? stepName(step.step) : step.step;
                             return (
-                                <Table.Row key={step.job_id || step.step}>
-                                    <Table.Cell fontFamily="mono" fontSize="xs">
-                                        <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{step.step}</JobLogsLink>
+                                <Table.Row key={step.job_id || step.step || index}>
+                                    <Table.Cell fontFamily="mono" fontSize="xs" pl={`${12 + row.depth * 20}px`} whiteSpace="nowrap">
+                                        {indent}
+                                        <Tooltip content={step.step} disabled={name === step.step}>
+                                            <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{name}</JobLogsLink>
+                                        </Tooltip>
                                     </Table.Cell>
                                     {sweepKeys.length > 0 && (
                                         <Table.Cell fontFamily="mono" fontSize="xs">
@@ -184,14 +255,6 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                     <Table.Cell fontSize="xs" whiteSpace="nowrap">
                                         {step.executor === 'ssh' ? `ssh ${step.host}` : `slurm ${step.slurm_jobid ?? '-'}`}
                                         <Text as="span" color="var(--color-text-muted)"> ({step.profile})</Text>
-                                    </Table.Cell>
-                                    {/* a step after a wide parallel group waits on many: clipped, all of them in the tooltip */}
-                                    <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)" maxW="200px">
-                                        {after ? (
-                                            <Tooltip content={<Text fontFamily="mono" fontSize="xs" whiteSpace="pre-wrap">{step.after!.join('\n')}</Text>}>
-                                                <Text truncate cursor="default">{after}</Text>
-                                            </Tooltip>
-                                        ) : '-'}
                                     </Table.Cell>
                                     <Table.Cell>
                                         <Badge colorPalette={stepStateColor(step.state)}>{step.state || 'UNKNOWN'}</Badge>
@@ -247,9 +310,13 @@ const usePipelineRuns = () => useQuery<PipelineRunSummary[], ApiError>({
 
 const OVER_STATES: (PipelineRunState | null | undefined)[] = ['completed', 'failed'];
 
+// the server reads the state of a run from the local job index: none yet is "submitted" only for a new run
+const JUST_SUBMITTED_S = 15 * 60;
+
 /** What a run shows: the submission when it is not submitted, else the state of its jobs */
 const runLabel = (run: PipelineRunSummary, state?: PipelineRunState | null): string =>
-    run.status !== 'submitted' ? run.status : (state || 'submitted');
+    run.status !== 'submitted' ? run.status
+        : (state || (Date.now() / 1000 - run.started < JUST_SUBMITTED_S ? 'submitted' : 'unknown'));
 
 // runs older than this are not polled: their jobs may be gone from sacct, they would look running forever
 const LIVE_RUN_MAX_AGE_S = 3 * 24 * 3600;
@@ -370,7 +437,19 @@ const RunButton: React.FC<{ name: string; onStarted: (run: PipelineRunResponse) 
 };
 
 // the list shows the pipelines run most recently, the search finds the others
-const PIPELINES_SHOWN = 10;
+const PIPELINES_SHOWN = 25;
+
+/** The clusters of the steps of a definition ("<cluster>/<profile>"): for the pipelines never run */
+const definitionClusters = (node?: PipelineNode, out: string[] = []): string[] => {
+    if (!node) return out;
+    if (node.type === 'job') {
+        const cluster = node.cluster || (node.profile || '').split('/')[0];
+        if (cluster && !out.includes(cluster)) out.push(cluster);
+        return out;
+    }
+    for (const child of node.jobs || []) definitionClusters(child, out);
+    return out;
+};
 
 /** /pipelines: the saved pipelines, most recently run first */
 export const PipelinesView: React.FC = () => {
@@ -395,7 +474,8 @@ export const PipelinesView: React.FC = () => {
 
     const rows = names.map((name, index) => {
         const data = definitions[index]?.data;
-        return { name, data, last: runsOf(runs, name, data?.name)[0] as PipelineRunSummary | undefined };
+        const own = runsOf(runs, name, data?.name);
+        return { name, data, last: own[0] as PipelineRunSummary | undefined, count: own.length };
     });
     // most recently run first, then the ones never run by name
     rows.sort((a, b) => (b.last?.started ?? -1) - (a.last?.started ?? -1) || a.name.localeCompare(b.name));
@@ -467,18 +547,23 @@ export const PipelinesView: React.FC = () => {
                                 {shown.length === 0 ? (
                                     <Text fontSize="sm" color="var(--color-text-muted)">No pipeline matches {search}.</Text>
                                 ) : (
-                                    <Table.Root size="sm" variant="outline">
+                                    <Table.Root size="sm" variant="outline" css={COMPACT_ROWS}>
                                         <Table.Header>
                                             <Table.Row>
                                                 <Table.ColumnHeader>Name</Table.ColumnHeader>
-                                                <Table.ColumnHeader>Description</Table.ColumnHeader>
-                                                <Table.ColumnHeader textAlign="end">Steps</Table.ColumnHeader>
-                                                <Table.ColumnHeader>Last run</Table.ColumnHeader>
+                                                <Table.ColumnHeader textAlign="end" px={4}>Steps</Table.ColumnHeader>
+                                                <Table.ColumnHeader textAlign="end" px={4}>Runs</Table.ColumnHeader>
+                                                <Table.ColumnHeader px={4}>Cluster</Table.ColumnHeader>
+                                                <Table.ColumnHeader px={4}>Status</Table.ColumnHeader>
+                                                <Table.ColumnHeader px={4}>Last run</Table.ColumnHeader>
+                                                <Table.ColumnHeader px={4}>Description</Table.ColumnHeader>
                                                 <Table.ColumnHeader />
                                             </Table.Row>
                                         </Table.Header>
                                         <Table.Body>
-                                            {shown.map(({ name, data, last }) => (
+                                            {shown.map(({ name, data, last, count }) => {
+                                                const clusters = last?.clusters?.length ? last.clusters : definitionClusters(data?.definition);
+                                                return (
                                                 <Table.Row
                                                     key={name}
                                                     cursor="pointer"
@@ -490,29 +575,41 @@ export const PipelinesView: React.FC = () => {
                                                             <RouterLink to={paths.pipelineDetails(name)} onClick={(e) => e.stopPropagation()}>{name}</RouterLink>
                                                         </Link>
                                                     </Table.Cell>
-                                                    <Table.Cell fontSize="xs" color="var(--color-text-muted)" maxW="520px">
-                                                        <Text lineClamp={2}>{data?.description || '-'}</Text>
-                                                    </Table.Cell>
-                                                    <Table.Cell textAlign="end">
+                                                    <Table.Cell textAlign="end" px={4}>
                                                         {data?.definition ? countSteps(data.definition) : '-'}
                                                     </Table.Cell>
-                                                    <Table.Cell fontSize="xs" whiteSpace="nowrap">
+                                                    <Table.Cell textAlign="end" px={4}>
+                                                        {count || <Text as="span" color="var(--color-text-muted)">0</Text>}
+                                                    </Table.Cell>
+                                                    <Table.Cell px={4} fontSize="xs" fontFamily="mono">
+                                                        {/* 12 characters at most, the full list in the tooltip */}
+                                                        <Tooltip content={clusters.join(', ')} disabled={clusters.join(', ').length <= 12}>
+                                                            <Text truncate maxW="12ch">{clusters.length ? clusters.join(', ') : '-'}</Text>
+                                                        </Tooltip>
+                                                    </Table.Cell>
+                                                    <Table.Cell px={4} whiteSpace="nowrap">
                                                         {last ? (
-                                                            <HStack gap={2}>
-                                                                <Badge colorPalette={runStateColor(last.status, states[last.run_id] ?? undefined)}>
-                                                                    {runLabel(last, states[last.run_id])}
-                                                                </Badge>
-                                                                <Tooltip content={formatStarted(last.started)}>
-                                                                    <Text>{formatAgo(last.started)}</Text>
-                                                                </Tooltip>
-                                                            </HStack>
+                                                            <Badge colorPalette={runStateColor(last.status, states[last.run_id] ?? undefined)}>
+                                                                {runLabel(last, states[last.run_id])}
+                                                            </Badge>
+                                                        ) : <Text fontSize="xs" color="var(--color-text-muted)">-</Text>}
+                                                    </Table.Cell>
+                                                    <Table.Cell px={4} fontSize="xs" whiteSpace="nowrap">
+                                                        {last ? (
+                                                            <Tooltip content={formatStarted(last.started)}>
+                                                                <Text>{formatAgo(last.started)}</Text>
+                                                            </Tooltip>
                                                         ) : <Text color="var(--color-text-muted)">never</Text>}
+                                                    </Table.Cell>
+                                                    <Table.Cell px={4} fontSize="xs" color="var(--color-text-muted)" maxW="520px">
+                                                        <Text lineClamp={2}>{data?.description || '-'}</Text>
                                                     </Table.Cell>
                                                     <Table.Cell textAlign="end">
                                                         <RunButton name={name} size="xs" onStarted={(run) => navigate(paths.pipelineDetails(name, run.run_id))} />
                                                     </Table.Cell>
                                                 </Table.Row>
-                                            ))}
+                                                );
+                                            })}
                                         </Table.Body>
                                     </Table.Root>
                                 )}
@@ -543,7 +640,7 @@ export const PipelineDetailsView: React.FC = () => {
     const [params, setParams] = useSearchParams();
     const [isEditOpen, setIsEditOpen] = useState(false);
 
-    const { data: pipeline, error, isLoading } = usePipelineDefinition(pipelineName);
+    const { data: pipeline, error } = usePipelineDefinition(pipelineName);
     const { data: allRuns = [] } = usePipelineRuns();
     const runs = runsOf(allRuns, pipelineName, pipeline?.name);
     const shownRunId = params.get('run') ?? runs[0]?.run_id ?? null;
@@ -554,15 +651,6 @@ export const PipelineDetailsView: React.FC = () => {
         queryFn: () => getPipelineRunStatus(shownRunId as string),
         enabled: !!shownRunId,
     });
-    const states = useMemo(() => {
-        const out: Record<string, string> = {};
-        for (const step of shownRun?.steps ?? []) if (step.step && step.state) out[step.step] = step.state;
-        return out;
-    }, [shownRun]);
-
-    // the graph of the run shown is the definition it was started with (the pipeline may have changed since)
-    const graphDefinition = shownRun?.definition ?? pipeline?.definition;
-
     const selectRun = (runId: string) => setParams({ run: runId });
     const runStates = useLiveRunStates(runs);
 
@@ -669,31 +757,46 @@ export const PipelineDetailsView: React.FC = () => {
                     </Card.Root>
 
                     <VStack gap={6} align="stretch" flex={1} minW={0}>
-                        {(graphDefinition ? graphIsDrawable(graphDefinition) : isLoading) && (
-                            <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
-                                <Card.Header pb={0}>
-                                    <HStack>
-                                        <Heading size="md" color="var(--color-text)">Graph</Heading>
-                                        <Spacer />
-                                        {shownRunId && Object.keys(states).length > 0 && (
-                                            <Text fontSize="xs" color="var(--color-text-muted)">
-                                                {shownRun?.definition ? 'definition and step states' : 'step states'} of run {shownRunId}
-                                            </Text>
-                                        )}
-                                    </HStack>
-                                </Card.Header>
-                                <Card.Body>
-                                    {graphDefinition
-                                        ? <PipelineGraph definition={graphDefinition} states={states} />
-                                        : <Text color="var(--color-text-muted)">Loading...</Text>}
-                                </Card.Body>
-                            </Card.Root>
-                        )}
-
                         {shownRunId && (
                             <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
                                 <Card.Body>
                                     <PipelineRunProgress key={shownRunId} runId={shownRunId} />
+                                </Card.Body>
+                            </Card.Root>
+                        )}
+                        {/* never run: the steps it would submit */}
+                        {!shownRunId && pipeline?.definition && (
+                            <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
+                                <Card.Header pb={0}>
+                                    <Heading size="md" color="var(--color-text)">Steps</Heading>
+                                </Card.Header>
+                                <Card.Body>
+                                    <Table.Root size="sm" variant="outline" css={COMPACT_ROWS}>
+                                        <Table.Header>
+                                            <Table.Row>
+                                                <Table.ColumnHeader>Step</Table.ColumnHeader>
+                                                <Table.ColumnHeader>Profile</Table.ColumnHeader>
+                                            </Table.Row>
+                                        </Table.Header>
+                                        <Table.Body>
+                                            {stepRows(pipeline.definition, []).map((row, index) => {
+                                                const node = row.node;
+                                                return (
+                                                    <Table.Row key={index} bg={row.kind === 'group' ? 'var(--color-bg-page)' : undefined}>
+                                                        <Table.Cell pl={`${12 + row.depth * 20}px`} whiteSpace="nowrap" fontSize={row.kind === 'group' ? 'sm' : 'xs'} fontFamily={row.kind === 'group' ? undefined : 'mono'}>
+                                                            <Text as="span" display="inline-block" minW="1.6em" color="var(--color-text-muted)" fontFamily="mono" fontSize="xs">{row.marker}</Text>
+                                                            {node?.type === 'job'
+                                                                ? (node.label || node.script)
+                                                                : <><Badge size="sm" variant="outline" mr={2} textTransform="capitalize">{node?.type}</Badge><Text as="span" fontWeight="semibold">{node?.name}</Text></>}
+                                                        </Table.Cell>
+                                                        <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)">
+                                                            {node?.type === 'job' ? node.profile : `${countJobs(node!)} steps`}
+                                                        </Table.Cell>
+                                                    </Table.Row>
+                                                );
+                                            })}
+                                        </Table.Body>
+                                    </Table.Root>
                                 </Card.Body>
                             </Card.Root>
                         )}

@@ -579,21 +579,28 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 <HStack justify="space-between">
                     <HStack gap={3}>
                         <Heading size="lg" mb={2}>Job Logs</Heading>
+                        {/* 40px high like the outline buttons of the header: 32px items, 3px padding, 1px border */}
                         <SegmentGroup.Root
-                            size="md"
+                            size="sm"
                             mb={2}
                             ml={3}
-                            p={1}
+                            p="3px"
                             gap={1}
                             value={activeTab}
                             onValueChange={(details) => details.value && setActiveTab(details.value)}
+                            bg="var(--color-bg-page)"
+                            border="1px solid"
+                            borderColor="var(--color-border)"
                         >
-                            <SegmentGroup.Indicator />
+                            <SegmentGroup.Indicator bg="var(--color-primary)" boxShadow="none" />
                             <SegmentGroup.Items
-                                items={[{ value: 'logs', label: 'Logs' }, { value: 'overview', label: 'Overview' }]}
+                                items={[{ value: 'overview', label: 'Overview' }, { value: 'logs', label: 'Logs' }]}
                                 px={5}
                                 minW="96px"
                                 justifyContent="center"
+                                color="var(--color-text-muted)"
+                                _hover={{ color: 'var(--color-text)' }}
+                                _checked={{ color: 'var(--color-primary-text)', fontWeight: 'semibold' }}
                             />
                         </SegmentGroup.Root>
                         {clusterStatus?.status === 'offline' && (
@@ -692,7 +699,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
 
                 {/* Job Quick Info */}
                 <Card.Root bg="var(--color-bg-card)" padding="10px" border="1px solid" borderColor="var(--color-border)">
-                    <Card.Body>
+                    <Card.Body p={0}>
                         <Wrap gap={4} rowGap={2} align="center">
                             {jobClusterData?.cluster && (
                                 <WrapItem>
@@ -818,7 +825,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 {/* Loading state for logs */}
                 {activeTab === 'logs' && !jobStatus && statusLoading && (
                     <Card.Root bg="var(--color-bg-card)" border="1px solid" borderColor="var(--color-border)" flex="1">
-                        <Card.Body>
+                        <Card.Body p={2}>
                             <VStack gap={4} justify="center" h="100%">
                                 <Spinner size="xl" />
                                 <Text>Loading job status...</Text>

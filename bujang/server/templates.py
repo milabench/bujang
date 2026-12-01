@@ -30,6 +30,11 @@ _SCRIPT_EXT = (".sh", ".sbatch", ".bash")
 COMMON = "common"
 
 
+def _under(path: str, root: str) -> bool:
+    path, root = os.path.abspath(path), os.path.abspath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
 class Templates:
     """Scripts and pipelines of <root>/<cluster>/
 
@@ -46,6 +51,8 @@ class Templates:
         cluster_names: Callable[[], list[str]],
         default_cluster: Callable[[], str],
         cluster_dirs: Callable[[], list[tuple[str, str]]] | None = None,
+        show_examples: Callable[[], bool] | None = None,
+        builtin_root: str | None = None,
     ):
         self._roots = roots
         # (cluster or "common", folder) given by the config, highest priority first
@@ -53,6 +60,21 @@ class Templates:
         self.save_root = save_root
         self._cluster_names = cluster_names
         self._default_cluster = default_cluster
+        # off: the lists leave out the examples (see is_example)
+        self._show_examples = show_examples or (lambda: True)
+        # the scripts under it are all examples (bujang's built-in ones)
+        self.builtin_root = builtin_root
+
+    def is_example(self, folder: str, filename: str) -> bool:
+        """An example: built-in, or named *_example*. The saved ones (save root) never are"""
+        if _under(folder, self.save_root):
+            return False
+        if self.builtin_root and _under(folder, self.builtin_root):
+            return True
+        return "_example" in os.path.splitext(filename)[0]
+
+    def _listed(self, folder: str, filename: str) -> bool:
+        return self._show_examples() or not self.is_example(folder, filename)
 
     def cluster_names(self) -> list[str]:
         return sorted(self._cluster_names())
@@ -113,8 +135,10 @@ class Templates:
                 # the other scripts source (_common.sh, ...)
                 if not f.endswith(_SCRIPT_EXT) or f.startswith("_"):
                     continue
+                # a hidden example still shadows the same name further down (find_template picks it)
                 seen.add(f)
-                names.append(f)
+                if self._listed(folder, f):
+                    names.append(f)
         return names
 
     def _find(self, name, sub="", ext="") -> tuple[str | None, str | None]:
@@ -169,7 +193,8 @@ class Templates:
                 name = f[:-5]
                 if name not in seen:
                     seen.add(name)
-                    names.append(name)
+                    if self._listed(folder, f):
+                        names.append(name)
         return names
 
     def find_pipeline(self, name) -> str | None:

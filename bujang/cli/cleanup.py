@@ -206,11 +206,15 @@ def _drop_links():
     try:
         from ..server.organize import Organize, load_organizers
         from ..server.settings import resolve_config
+        from ..server.sources import discover_plugins
 
         config = resolve_config()
         base = os.path.expanduser(config.user_config_dir) if config.user_config_dir else None
         organizers = load_organizers(
-            config.organizers, base_dir=base, defaults={"experiments": {"argument": config.experiment_argument}}
+            config.organizers,
+            base_dir=base,
+            defaults={"experiments": {"argument": config.experiment_argument}},
+            plugins=discover_plugins(config.plugins),
         )
         report = Organize(config.local_cache_path, organizers).sync()
         removed = sum(len(r["removed"]) for r in report.values())

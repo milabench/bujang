@@ -70,7 +70,7 @@ wheels = [
 
 [[package]]
 name = "bujang"
-version = "0.1.12"
+version = "0.1.13"
 source = { editable = "." }
 dependencies = [
     { name = "argklass" },
@@ -130,7 +130,7 @@ provides-extras = ["fastapi", "server", "mcp", "flask", "mila", "dev"]
 
 [[package]]
 name = "bujang-mila"
-version = "0.1.12"
+version = "0.1.13"
 source = { editable = "contrib/bujang-mila" }
 
 [[package]]

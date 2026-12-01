@@ -387,7 +387,7 @@ def test_mila_pipeline_graph(tmp_path, name):
     assert [job.script for job in steps] == [first, f"{cluster}_{kind}_example.sh"]
 
     job = scheduler.slurm[-1]
-    assert '/mnist/main.py"' in job["script"]
+    assert '/mnist/main.py"' in job["script"] or '/mnist/train.py"' in job["script"]
     if kind == "gpu":
         assert _asks_gpu(job["sbatch_args"])
 
@@ -453,9 +453,12 @@ def test_download_and_job_defaults_agree():
 
 
 def test_examples_pin_the_code():
-    """Every example checks out the same pytorch/examples commit: main may change the flags of mnist/main.py"""
+    """Every example of pytorch/examples checks out the same commit: main may change the flags of mnist/main.py
+    (the examples of bujang_example, our own repository, follow its main branch)"""
     refs = {}
     for path in _all_scripts():
+        if "github.com/milabench/bujang_example" in path.read_text():
+            continue
         values = dict(ui_arguments(path.read_text()))
         if "REPO_REF" in values:
             refs[path.name] = values["REPO_REF"]
@@ -466,7 +469,7 @@ def test_examples_pin_the_code():
             if "REPO_REF" in job.get("env", {}):
                 refs[f"{path.stem}:{job['script']}"] = job["env"]["REPO_REF"]
     if _mila_scripts() is not None:
-        assert len(refs) > 10
+        assert len(refs) > 9
     assert len(set(refs.values())) <= 1, refs
     assert all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in refs.values()), refs
 

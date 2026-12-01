@@ -39,7 +39,8 @@ or a partition, or pick one of your profiles in the pipeline.
 Installed with `bujang[mila]`.
 
 Every cluster example trains the MNIST example of [pytorch/examples](https://github.com/pytorch/examples)
-(`mnist/main.py`, one GPU, or the CPU on Trillium). The scripts carry no Python code: they check out
+(`mnist/main.py`, one GPU, or the CPU on Trillium; Mila trains the one of
+[bujang_example](https://github.com/milabench/bujang_example), see below). The scripts carry no Python code: they check out
 the repository at `REPO_REF` (pinned to commit `acc295dc7b90714f1bf47f06004fc19a7fe235c4`: the
 flags used, `--epochs --batch-size --lr --save-model --dry-run --no-accel`, may change on `main`) and
 run it with their arguments (`EPOCHS`, `BATCH_SIZE`, `LEARNING_RATE`, `DRY_RUN`). `mnist/main.py`
@@ -82,11 +83,16 @@ requests, the environment, scratch and `$SLURM_TMPDIR`. `--account` is per user:
 * With internet (fir, nibi): the job fetches `REPO_URL` at `REPO_REF` into `CODE_DIR` (on
   scratch; empty: `code/` in the job folder), sets up the environment (`PACKAGES="torch torchvision"`)
   and `mnist/main.py` downloads MNIST into `DATA_DIR` the first time.
-* Mila: the same, in `$BUJANG_WORKSPACE_DIR` (`pytorch-examples-<ref>/`, `data/`, `venv-mnist/`),
-  under a lock so steps starting together set up once; the packages come from the uv cache on
-  `$SCRATCH`. `REPO_REF`, `PACKAGES` and the MNIST mirror
-  are constants of the setup block; the arguments are the training settings and `PREPARE`
-  (1: the setup only, no training).
+* Mila: trains `mnist/train.py` of [bujang_example](https://github.com/milabench/bujang_example)
+  (its `main` branch) instead, which writes its training data with [`bujang.logs`](JOB_FOLDER.md#writing-jsonl-data):
+  `output/data.jsonl` (`train`: loss per step, `test`: accuracy per epoch, `epoch`: samples/s) is
+  plotted by the **Overview** tab of the job page, `output/log.jsonl` holds its messages; the model
+  goes to `$BUJANG_WORKSPACE_DIR/checkpoints`, not `output/`. The code,
+  MNIST and the virtualenv (torch, torchvision, and bujang installed with `--no-deps`) are in
+  `$BUJANG_WORKSPACE_DIR` (`bujang_example/`, `data/`, `venv-mnist/`), set up under a lock so steps
+  starting together set up once; the packages come from the uv cache on `$SCRATCH`. `REPO_REF`,
+  `PACKAGES` and the MNIST mirror are constants of the setup block; the arguments are the training
+  settings and `PREPARE` (1: the setup only, no training).
 * Without internet (rorqual, tamia, trillium-gpu, trillium, lynx): the job runs offline from what the
   download step put on scratch. It stops early, with "run the `<cluster>_gpu_example` pipeline, or
   its download step, first", when `CODE_DIR` has no checkout at `REPO_REF` or `DATA_DIR` has no
@@ -129,7 +135,7 @@ steps set `"proxy": false`: they need no internet.
 
 The `mila/partitions/<partition>` profiles ask for the most a job of each partition may use
 ([partition details](https://docs.mila.quebec/technical_reference/clusters/mila/partitions/#partition-details)),
-time included: `unkillable` (1 GPU, 6 CPUs, 32G, 2 days), `unkillable-cpu` (2 CPUs, 16G),
+time included: `unkillable-gpu` (1 GPU, 6 CPUs, 32G, 2 days), `unkillable-cpu` (2 CPUs, 16G),
 `short-unkillable` (4 GPUs, 1000G, 3 hours), `main` (2 GPUs, 8 CPUs, 48G, 5 days), `main-cpu`
 (8 CPUs, 64G), `long` and `long-cpu` (no limit, 7 days; one GPU, 8 CPUs, 48G / 64G here).
 
@@ -139,7 +145,7 @@ moves what needs no GPU to a CPU job:
 1. `mila_gpu_example.sh` with `PREPARE=1` (`mila/partitions/unkillable-cpu`): the code, MNIST and
    the virtualenv (torch, torchvision from PyPI) in the workspace of the run, no training. The
    `-cpu` profiles pass `--gres=none`, which drops the GPU of the script's `#SBATCH` lines.
-2. `mila_gpu_example.sh` (`mila/partitions/unkillable`), `afterok` step 1: finds the checkout, the
+2. `mila_gpu_example.sh` (`mila/partitions/unkillable-gpu`), `afterok` step 1: finds the checkout, the
    data and the packages in the same workspace (`~/scratch/workspace/<pipeline id>`), and only trains.
 
 Run alone, `mila_gpu_example.sh` sets up its own workspace; the packages come from the uv cache on

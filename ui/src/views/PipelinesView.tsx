@@ -13,13 +13,15 @@ import {
     Card,
     Flex,
     Spacer,
-    Link
+    Link,
+    Input,
+    InputGroup
 } from '@chakra-ui/react';
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useBujangPaths } from '../context';
 import { NO_JOB_ID } from '../constants';
 import { toaster } from '../toast';
-import { LuArrowLeft, LuPencil, LuPlay, LuPlus } from 'react-icons/lu';
+import { LuArrowLeft, LuPencil, LuPlay, LuPlus, LuSearch } from 'react-icons/lu';
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     getSlurmProfiles,
@@ -36,7 +38,8 @@ import type {
     ApiError,
     PipelineRunResponse,
     PipelineRunSummary,
-    PipelineRunStatus
+    PipelineRunStatus,
+    PipelineRunState
 } from '../types';
 import { PipelineGraph, graphIsDrawable } from './PipelineGraph';
 import { PipelineBuilder } from './PipelineEditor';
@@ -148,49 +151,57 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
             )}
 
             {run.steps && run.steps.length > 0 && (
-                <Table.Root size="sm" variant="line">
-                    <Table.Header bg="var(--color-bg-header)">
+                <Table.Root size="sm" variant="outline">
+                    <Table.Header>
                         <Table.Row>
-                            <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Step</Table.ColumnHeader>
+                            <Table.ColumnHeader>Step</Table.ColumnHeader>
                             {sweepKeys.length > 0 && (
-                                <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)" fontFamily="mono">
+                                <Table.ColumnHeader fontFamily="mono">
                                     {sweepKeys.length === 1 ? sweepKeys[0] : 'Sweep'}
                                 </Table.ColumnHeader>
                             )}
-                            <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Runs on</Table.ColumnHeader>
-                            <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Waits on</Table.ColumnHeader>
-                            <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">State</Table.ColumnHeader>
-                            <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Job folder</Table.ColumnHeader>
+                            <Table.ColumnHeader>Runs on</Table.ColumnHeader>
+                            <Table.ColumnHeader>Waits on</Table.ColumnHeader>
+                            <Table.ColumnHeader>State</Table.ColumnHeader>
+                            <Table.ColumnHeader>Job folder</Table.ColumnHeader>
                         </Table.Row>
                     </Table.Header>
                     <Table.Body>
-                        {run.steps.map((step) => (
-                            <Table.Row key={step.job_id || step.step} borderColor="var(--color-border)">
-                                <Table.Cell fontFamily="mono" fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">
-                                    <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{step.step}</JobLogsLink>
-                                </Table.Cell>
-                                {sweepKeys.length > 0 && (
-                                    <Table.Cell fontFamily="mono" fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">
-                                        {step.sweep
-                                            ? <>{step.sweep}{sweepKeys.length > 1 && <Text as="span" color="var(--color-text-muted)"> ({step.sweep_key})</Text>}</>
-                                            : <Text as="span" color="var(--color-text-muted)">-</Text>}
+                        {run.steps.map((step) => {
+                            const after = step.after && step.after.length > 0 ? step.after.join(', ') : null;
+                            return (
+                                <Table.Row key={step.job_id || step.step}>
+                                    <Table.Cell fontFamily="mono" fontSize="xs">
+                                        <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{step.step}</JobLogsLink>
                                     </Table.Cell>
-                                )}
-                                <Table.Cell fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">
-                                    {step.executor === 'ssh' ? `ssh ${step.host}` : `slurm ${step.slurm_jobid ?? '-'}`}
-                                    <Text as="span" color="var(--color-text-muted)"> ({step.profile})</Text>
-                                </Table.Cell>
-                                <Table.Cell fontFamily="mono" fontSize="sm" color="var(--color-text-muted)" borderColor="var(--color-border)">
-                                    {step.after && step.after.length > 0 ? step.after.join(', ') : '-'}
-                                </Table.Cell>
-                                <Table.Cell borderColor="var(--color-border)">
-                                    <Badge colorPalette={stepStateColor(step.state)}>{step.state || 'UNKNOWN'}</Badge>
-                                </Table.Cell>
-                                <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)" borderColor="var(--color-border)">
-                                    <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{step.job_id}</JobLogsLink>
-                                </Table.Cell>
-                            </Table.Row>
-                        ))}
+                                    {sweepKeys.length > 0 && (
+                                        <Table.Cell fontFamily="mono" fontSize="xs">
+                                            {step.sweep
+                                                ? <>{step.sweep}{sweepKeys.length > 1 && <Text as="span" color="var(--color-text-muted)"> ({step.sweep_key})</Text>}</>
+                                                : <Text as="span" color="var(--color-text-muted)">-</Text>}
+                                        </Table.Cell>
+                                    )}
+                                    <Table.Cell fontSize="xs" whiteSpace="nowrap">
+                                        {step.executor === 'ssh' ? `ssh ${step.host}` : `slurm ${step.slurm_jobid ?? '-'}`}
+                                        <Text as="span" color="var(--color-text-muted)"> ({step.profile})</Text>
+                                    </Table.Cell>
+                                    {/* a step after a wide parallel group waits on many: clipped, all of them in the tooltip */}
+                                    <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)" maxW="200px">
+                                        {after ? (
+                                            <Tooltip content={<Text fontFamily="mono" fontSize="xs" whiteSpace="pre-wrap">{step.after!.join('\n')}</Text>}>
+                                                <Text truncate cursor="default">{after}</Text>
+                                            </Tooltip>
+                                        ) : '-'}
+                                    </Table.Cell>
+                                    <Table.Cell>
+                                        <Badge colorPalette={stepStateColor(step.state)}>{step.state || 'UNKNOWN'}</Badge>
+                                    </Table.Cell>
+                                    <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)">
+                                        <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{step.job_id}</JobLogsLink>
+                                    </Table.Cell>
+                                </Table.Row>
+                            );
+                        })}
                     </Table.Body>
                 </Table.Root>
             )}
@@ -233,6 +244,51 @@ const usePipelineRuns = () => useQuery<PipelineRunSummary[], ApiError>({
     queryFn: getPipelineRuns,
     refetchInterval: 15000,
 });
+
+const OVER_STATES: (PipelineRunState | null | undefined)[] = ['completed', 'failed'];
+
+/** What a run shows: the submission when it is not submitted, else the state of its jobs */
+const runLabel = (run: PipelineRunSummary, state?: PipelineRunState | null): string =>
+    run.status !== 'submitted' ? run.status : (state || 'submitted');
+
+// runs older than this are not polled: their jobs may be gone from sacct, they would look running forever
+const LIVE_RUN_MAX_AGE_S = 3 * 24 * 3600;
+const LIVE_RUN_MAX = 5;
+
+/**
+ * The state of the jobs of the listed runs. The runs list only has the state saved the last time a run's
+ * progress was read: the recent runs that are not over are read here (same query, so same cache, as the
+ * progress of the run shown) until they are.
+ */
+const useLiveRunStates = (runs: PipelineRunSummary[]): Record<string, PipelineRunState | null | undefined> => {
+    const now = Date.now() / 1000;
+    const live = runs
+        .filter((run) => run.status !== 'failed' && !OVER_STATES.includes(run.state) && now - run.started < LIVE_RUN_MAX_AGE_S)
+        .slice(0, LIVE_RUN_MAX);
+    const results = useQueries({
+        queries: live.map((run) => ({
+            queryKey: ['pipeline-run', run.run_id],
+            queryFn: () => getPipelineRunStatus(run.run_id),
+            refetchInterval: (query: { state: { data?: PipelineRunStatus } }) => (isRunOver(query.state.data) ? false : 15000),
+        })),
+    });
+    const out: Record<string, PipelineRunState | null | undefined> = {};
+    for (const run of runs) out[run.run_id] = run.state;
+    live.forEach((run, index) => {
+        const data = results[index]?.data;
+        if (data?.state && data.state !== 'unknown') out[run.run_id] = data.state;
+    });
+    return out;
+};
+
+const formatAgo = (epoch: number): string => {
+    const s = Math.max(0, Date.now() / 1000 - epoch);
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+    if (s < 30 * 86400) return `${Math.floor(s / 86400)} d ago`;
+    return new Date(epoch * 1000).toLocaleDateString();
+};
 
 const usePipelineDefinition = (name: string) => useQuery<PipelineTemplateFileData, ApiError>({
     queryKey: ['pipeline-definition', name],
@@ -313,12 +369,16 @@ const RunButton: React.FC<{ name: string; onStarted: (run: PipelineRunResponse) 
     );
 };
 
-/** /pipelines: the saved pipelines */
+// the list shows the pipelines run most recently, the search finds the others
+const PIPELINES_SHOWN = 10;
+
+/** /pipelines: the saved pipelines, most recently run first */
 export const PipelinesView: React.FC = () => {
     usePageTitle('Pipelines');
     const paths = useBujangPaths();
     const navigate = useNavigate();
     const [isCreateOpen, setIsCreateOpen] = useState(false);
+    const [search, setSearch] = useState('');
 
     const { data: names = [], isLoading, error } = useQuery<string[], ApiError>({
         queryKey: ['pipeline-template-files'],
@@ -332,6 +392,19 @@ export const PipelinesView: React.FC = () => {
         })),
     });
     const { data: runs = [] } = usePipelineRuns();
+
+    const rows = names.map((name, index) => {
+        const data = definitions[index]?.data;
+        return { name, data, last: runsOf(runs, name, data?.name)[0] as PipelineRunSummary | undefined };
+    });
+    // most recently run first, then the ones never run by name
+    rows.sort((a, b) => (b.last?.started ?? -1) - (a.last?.started ?? -1) || a.name.localeCompare(b.name));
+    const needle = search.trim().toLowerCase();
+    const matching = needle
+        ? rows.filter((row) => row.name.toLowerCase().includes(needle) || (row.data?.description || '').toLowerCase().includes(needle))
+        : rows;
+    const shown = matching.slice(0, PIPELINES_SHOWN);
+    const states = useLiveRunStates(shown.map((row) => row.last).filter(Boolean) as PipelineRunSummary[]);
 
     return (
         <Box p={6} bg="var(--color-bg-page)" minH="100vh">
@@ -370,56 +443,80 @@ export const PipelinesView: React.FC = () => {
 
                 {names.length > 0 && (
                     <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
-                        <Card.Body p={0}>
-                            <Table.Root>
-                                <Table.Header bg="var(--color-bg-header)">
-                                    <Table.Row>
-                                        <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)" pl={4}>Name</Table.ColumnHeader>
-                                        <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Description</Table.ColumnHeader>
-                                        <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Steps</Table.ColumnHeader>
-                                        <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Last run</Table.ColumnHeader>
-                                        <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)" pr={4} />
-                                    </Table.Row>
-                                </Table.Header>
-                                <Table.Body>
-                                    {names.map((name, index) => {
-                                        const data = definitions[index]?.data;
-                                        const last = runsOf(runs, name, data?.name)[0];
-                                        return (
-                                            <Table.Row
-                                                key={name}
-                                                cursor="pointer"
-                                                onClick={() => navigate(paths.pipelineDetails(name))}
-                                                _hover={{ bg: 'var(--color-bg-hover)' }}
-                                                borderColor="var(--color-border)"
-                                            >
-                                                <Table.Cell fontWeight="medium" borderColor="var(--color-border)" pl={4} py={3}>
-                                                    <Link asChild color="var(--color-text)" fontWeight="semibold">
-                                                        <RouterLink to={paths.pipelineDetails(name)} onClick={(e) => e.stopPropagation()}>{name}</RouterLink>
-                                                    </Link>
-                                                </Table.Cell>
-                                                <Table.Cell fontSize="sm" color="var(--color-text-muted)" borderColor="var(--color-border)" maxW="520px">
-                                                    <Text lineClamp={2}>{data?.description || '-'}</Text>
-                                                </Table.Cell>
-                                                <Table.Cell fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">
-                                                    {data?.definition ? countSteps(data.definition) : '-'}
-                                                </Table.Cell>
-                                                <Table.Cell fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)" whiteSpace="nowrap">
-                                                    {last ? (
-                                                        <HStack gap={2}>
-                                                            <Text>{formatStarted(last.started)}</Text>
-                                                            {last.status !== 'submitted' && <Badge colorPalette={runStateColor(last.status)}>{last.status}</Badge>}
-                                                        </HStack>
-                                                    ) : <Text color="var(--color-text-muted)">never</Text>}
-                                                </Table.Cell>
-                                                <Table.Cell borderColor="var(--color-border)" pr={4} textAlign="end">
-                                                    <RunButton name={name} size="xs" onStarted={(run) => navigate(paths.pipelineDetails(name, run.run_id))} />
-                                                </Table.Cell>
+                        <Card.Body>
+                            <VStack align="stretch" gap={3}>
+                                <HStack gap={3} flexWrap="wrap">
+                                    <InputGroup startElement={<LuSearch />} maxW="360px">
+                                        <Input
+                                            size="sm"
+                                            placeholder="Search the pipelines"
+                                            value={search}
+                                            onChange={(e) => setSearch(e.target.value)}
+                                            bg="var(--color-input-bg)"
+                                            borderColor="var(--color-input-border)"
+                                            color="var(--color-text)"
+                                        />
+                                    </InputGroup>
+                                    <Spacer />
+                                    <Text fontSize="xs" color="var(--color-text-muted)">
+                                        {matching.length > shown.length
+                                            ? `${shown.length} of ${matching.length} shown, most recently run first: search to find the others`
+                                            : `${matching.length} ${matching.length === 1 ? 'pipeline' : 'pipelines'}, most recently run first`}
+                                    </Text>
+                                </HStack>
+                                {shown.length === 0 ? (
+                                    <Text fontSize="sm" color="var(--color-text-muted)">No pipeline matches {search}.</Text>
+                                ) : (
+                                    <Table.Root size="sm" variant="outline">
+                                        <Table.Header>
+                                            <Table.Row>
+                                                <Table.ColumnHeader>Name</Table.ColumnHeader>
+                                                <Table.ColumnHeader>Description</Table.ColumnHeader>
+                                                <Table.ColumnHeader textAlign="end">Steps</Table.ColumnHeader>
+                                                <Table.ColumnHeader>Last run</Table.ColumnHeader>
+                                                <Table.ColumnHeader />
                                             </Table.Row>
-                                        );
-                                    })}
-                                </Table.Body>
-                            </Table.Root>
+                                        </Table.Header>
+                                        <Table.Body>
+                                            {shown.map(({ name, data, last }) => (
+                                                <Table.Row
+                                                    key={name}
+                                                    cursor="pointer"
+                                                    onClick={() => navigate(paths.pipelineDetails(name))}
+                                                    _hover={{ bg: 'var(--color-bg-hover)' }}
+                                                >
+                                                    <Table.Cell fontWeight="semibold">
+                                                        <Link asChild color="var(--color-text)">
+                                                            <RouterLink to={paths.pipelineDetails(name)} onClick={(e) => e.stopPropagation()}>{name}</RouterLink>
+                                                        </Link>
+                                                    </Table.Cell>
+                                                    <Table.Cell fontSize="xs" color="var(--color-text-muted)" maxW="520px">
+                                                        <Text lineClamp={2}>{data?.description || '-'}</Text>
+                                                    </Table.Cell>
+                                                    <Table.Cell textAlign="end">
+                                                        {data?.definition ? countSteps(data.definition) : '-'}
+                                                    </Table.Cell>
+                                                    <Table.Cell fontSize="xs" whiteSpace="nowrap">
+                                                        {last ? (
+                                                            <HStack gap={2}>
+                                                                <Badge colorPalette={runStateColor(last.status, states[last.run_id] ?? undefined)}>
+                                                                    {runLabel(last, states[last.run_id])}
+                                                                </Badge>
+                                                                <Tooltip content={formatStarted(last.started)}>
+                                                                    <Text>{formatAgo(last.started)}</Text>
+                                                                </Tooltip>
+                                                            </HStack>
+                                                        ) : <Text color="var(--color-text-muted)">never</Text>}
+                                                    </Table.Cell>
+                                                    <Table.Cell textAlign="end">
+                                                        <RunButton name={name} size="xs" onStarted={(run) => navigate(paths.pipelineDetails(name, run.run_id))} />
+                                                    </Table.Cell>
+                                                </Table.Row>
+                                            ))}
+                                        </Table.Body>
+                                    </Table.Root>
+                                )}
+                            </VStack>
                         </Card.Body>
                     </Card.Root>
                 )}
@@ -467,6 +564,7 @@ export const PipelineDetailsView: React.FC = () => {
     const graphDefinition = shownRun?.definition ?? pipeline?.definition;
 
     const selectRun = (runId: string) => setParams({ run: runId });
+    const runStates = useLiveRunStates(runs);
 
     return (
         <Box p={6} bg="var(--color-bg-page)" minH="100vh">
@@ -501,84 +599,106 @@ export const PipelineDetailsView: React.FC = () => {
                         <Alert.Content>
                             <Alert.Description>
                                 {error.status === 404
-                                    ? `No saved pipeline named ${pipelineName}${runs.length ? ': its runs are below' : ''}.`
+                                    ? `No saved pipeline named ${pipelineName}${runs.length ? ': its runs are on the left' : ''}.`
                                     : `Failed to load the pipeline: ${error.message}`}
                             </Alert.Description>
                         </Alert.Content>
                     </Alert.Root>
                 )}
 
-                {(graphDefinition ? graphIsDrawable(graphDefinition) : isLoading) && (
-                    <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
-                        <Card.Header pb={0}>
+                {/* the runs on the left choose what the rest of the page shows */}
+                <Flex gap={6} align={{ base: 'stretch', lg: 'flex-start' }} direction={{ base: 'column', lg: 'row' }}>
+                    <Card.Root
+                        bg="var(--color-bg-card)"
+                        borderColor="var(--color-border)"
+                        borderRadius="lg"
+                        boxShadow="sm"
+                        w={{ base: '100%', lg: '280px' }}
+                        flexShrink={0}
+                        position={{ lg: 'sticky' }}
+                        top={4}
+                        overflow="hidden"
+                    >
+                        <Card.Header py={3} borderBottom="1px solid" borderColor="var(--color-border)">
                             <HStack>
-                                <Heading size="md" color="var(--color-text)">Graph</Heading>
+                                <Heading size="sm" color="var(--color-text)">Runs</Heading>
                                 <Spacer />
-                                {shownRunId && Object.keys(states).length > 0 && (
-                                    <Text fontSize="xs" color="var(--color-text-muted)">
-                                        {shownRun?.definition ? 'definition and step states' : 'step states'} of run {shownRunId}
-                                    </Text>
-                                )}
+                                <Text fontSize="xs" color="var(--color-text-muted)">{runs.length}</Text>
                             </HStack>
                         </Card.Header>
-                        <Card.Body>
-                            {graphDefinition
-                                ? <PipelineGraph definition={graphDefinition} states={states} />
-                                : <Text color="var(--color-text-muted)">Loading...</Text>}
+                        <Card.Body p={0} maxH={{ lg: 'calc(100vh - 140px)' }} overflowY="auto">
+                            {runs.length === 0 ? (
+                                <Text p={4} fontSize="sm" color="var(--color-text-muted)">No run yet: use Run.</Text>
+                            ) : (
+                                <VStack gap={0} align="stretch">
+                                    {runs.map((run) => {
+                                        const selected = run.run_id === shownRunId;
+                                        const state = selected && shownRun?.state && shownRun.state !== 'unknown' ? shownRun.state : runStates[run.run_id];
+                                        return (
+                                            <Box
+                                                key={run.run_id}
+                                                as="button"
+                                                textAlign="start"
+                                                px={4}
+                                                py={2}
+                                                cursor="pointer"
+                                                onClick={() => selectRun(run.run_id)}
+                                                bg={selected ? 'var(--color-bg-hover)' : undefined}
+                                                _hover={{ bg: 'var(--color-bg-hover)' }}
+                                                borderLeft="3px solid"
+                                                borderLeftColor={selected ? 'var(--color-primary)' : 'transparent'}
+                                                borderBottom="1px solid"
+                                                borderBottomColor="var(--color-border)"
+                                                aria-current={selected ? 'true' : undefined}
+                                            >
+                                                <HStack gap={2}>
+                                                    <Badge size="sm" colorPalette={runStateColor(run.status, state ?? undefined)}>{runLabel(run, state)}</Badge>
+                                                    <Spacer />
+                                                    <Text fontSize="xs" color="var(--color-text-muted)" title={formatStarted(run.started)}>
+                                                        {formatAgo(run.started)}
+                                                    </Text>
+                                                </HStack>
+                                                <Text mt={1} fontFamily="mono" fontSize="xs" color="var(--color-text)" truncate>{run.run_id}</Text>
+                                                {run.error && <Text fontSize="xs" color="var(--color-text-muted)" lineClamp={2}>{run.error}</Text>}
+                                            </Box>
+                                        );
+                                    })}
+                                </VStack>
+                            )}
                         </Card.Body>
                     </Card.Root>
-                )}
 
-                {shownRunId && (
-                    <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
-                        <Card.Body>
-                            <PipelineRunProgress key={shownRunId} runId={shownRunId} />
-                        </Card.Body>
-                    </Card.Root>
-                )}
-
-                <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
-                    <Card.Header borderBottom="1px" borderColor="var(--color-border)">
-                        <Heading size="md" color="var(--color-text)">Runs</Heading>
-                    </Card.Header>
-                    <Card.Body pt={4}>
-                        {runs.length === 0 ? (
-                            <Text color="var(--color-text-muted)">No run yet: use Run.</Text>
-                        ) : (
-                            <Table.Root size="sm" variant="line">
-                                <Table.Header bg="var(--color-bg-header)">
-                                    <Table.Row>
-                                        <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Run</Table.ColumnHeader>
-                                        <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Started</Table.ColumnHeader>
-                                        <Table.ColumnHeader color="var(--color-text)" borderColor="var(--color-border)">Submission</Table.ColumnHeader>
-                                    </Table.Row>
-                                </Table.Header>
-                                <Table.Body>
-                                    {runs.map((run) => (
-                                        <Table.Row
-                                            key={run.run_id}
-                                            cursor="pointer"
-                                            onClick={() => selectRun(run.run_id)}
-                                            bg={run.run_id === shownRunId ? 'var(--color-bg-hover)' : undefined}
-                                            _hover={{ bg: 'var(--color-bg-hover)' }}
-                                            borderColor="var(--color-border)"
-                                        >
-                                            <Table.Cell fontFamily="mono" fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">
-                                                {run.run_id}
-                                                {run.run_id === shownRunId && <Badge ml={2} size="sm" variant="outline">shown</Badge>}
-                                            </Table.Cell>
-                                            <Table.Cell fontSize="sm" color="var(--color-text)" borderColor="var(--color-border)">{formatStarted(run.started)}</Table.Cell>
-                                            <Table.Cell borderColor="var(--color-border)">
-                                                <Badge colorPalette={runStateColor(run.status)}>{run.status}</Badge>
-                                                {run.error && <Text as="span" fontSize="xs" color="var(--color-text-muted)" ml={2}>{run.error}</Text>}
-                                            </Table.Cell>
-                                        </Table.Row>
-                                    ))}
-                                </Table.Body>
-                            </Table.Root>
+                    <VStack gap={6} align="stretch" flex={1} minW={0}>
+                        {(graphDefinition ? graphIsDrawable(graphDefinition) : isLoading) && (
+                            <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
+                                <Card.Header pb={0}>
+                                    <HStack>
+                                        <Heading size="md" color="var(--color-text)">Graph</Heading>
+                                        <Spacer />
+                                        {shownRunId && Object.keys(states).length > 0 && (
+                                            <Text fontSize="xs" color="var(--color-text-muted)">
+                                                {shownRun?.definition ? 'definition and step states' : 'step states'} of run {shownRunId}
+                                            </Text>
+                                        )}
+                                    </HStack>
+                                </Card.Header>
+                                <Card.Body>
+                                    {graphDefinition
+                                        ? <PipelineGraph definition={graphDefinition} states={states} />
+                                        : <Text color="var(--color-text-muted)">Loading...</Text>}
+                                </Card.Body>
+                            </Card.Root>
                         )}
-                    </Card.Body>
-                </Card.Root>
+
+                        {shownRunId && (
+                            <Card.Root bg="var(--color-bg-card)" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm">
+                                <Card.Body>
+                                    <PipelineRunProgress key={shownRunId} runId={shownRunId} />
+                                </Card.Body>
+                            </Card.Root>
+                        )}
+                    </VStack>
+                </Flex>
             </VStack>
 
             {isEditOpen && (

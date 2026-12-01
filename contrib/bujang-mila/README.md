@@ -39,7 +39,9 @@ connection (ControlMaster) until `ControlPersist` expires.
 
 `bujang_mila/config/scripts/<cluster>/` has a job per cluster (`<cluster>_gpu_example.sh`, a CPU
 one on `trillium`) that trains the MNIST example of pytorch/examples (`mnist/main.py`, checked out at
-a pinned commit; the scripts carry no Python code). On mila, fir and nibi the job clones the code and
+a pinned commit; the scripts carry no Python code). The Mila one trains `mnist/train.py` of
+[bujang_example](https://github.com/milabench/bujang_example) instead, which writes its training data
+with `bujang.logs` (`output/data.jsonl`, plotted by the Overview tab of the job page). On mila, fir and nibi the job clones the code and
 downloads MNIST itself. The clusters whose compute nodes have no internet (rorqual, tamia,
 trillium-gpu, trillium, lynx) have a `<cluster>_download_example.sh` step and a
 `pipeline/<cluster>_gpu_example.json` (`trillium_cpu_example.json`) that runs it first on the login

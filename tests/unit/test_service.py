@@ -106,6 +106,19 @@ def test_pipeline_run_keeps_its_template(bujang, runner):
     assert bujang._pipeline_submissions[started["run_id"]]["template"] == "simple"
 
 
+def test_pipeline_runs_show_the_last_known_state(bujang, runner, monkeypatch):
+    """The runs list carries the state of the jobs of each run, saved when its status was last read"""
+    with open(bujang.templates.find_pipeline("simple")) as fp:
+        definition = json.load(fp)
+    run_id = bujang.run_pipeline_definition(definition, wait=True, template="simple")["run_id"]
+    bujang._pipeline_submissions.clear()
+    assert bujang.pipeline_runs()[0]["state"] is None
+
+    monkeypatch.setattr(bujang, "_fetch_run_status", lambda rid, run: {"state": "completed", "steps": [], "log": ""})
+    assert bujang.pipeline_run_status(run_id)["state"] == "completed"
+    assert bujang.pipeline_runs()[0]["state"] == "completed"
+
+
 def test_book_keeping_removes_finished_jobs(bujang, runner, tmp_path):
     folder = tmp_path / "cache" / "jobs" / "done_job" / "meta"
     folder.mkdir(parents=True)

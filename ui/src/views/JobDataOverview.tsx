@@ -16,183 +16,36 @@ import {
     VStack,
     Wrap,
 } from '@chakra-ui/react';
-import { useQuery } from '@tanstack/react-query';
-import { LuCopy, LuRefreshCw } from 'react-icons/lu';
-import { getJobData, getJobDataRows, jobDataRowsUrl } from '../api';
-import type { ApiError, JobData, JobDataField } from '../types';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { LuCopy, LuPlus, LuRefreshCw } from 'react-icons/lu';
+import {
+    getJobData,
+    getJobDataRows,
+    getJobOverviewLayout,
+    jobDataRowsUrl,
+    saveOverviewLayout,
+    updateSettings,
+} from '../api';
+import type { ApiError, JobData, JobDataField, JobOverviewLayout, OverviewLayout, OverviewPanel } from '../types';
 import { MonacoEditor } from '../components/MonacoEditor';
-import { useColorMode } from '../hooks/useColorMode';
 import { toaster } from '../toast';
-
-/** Rows fetched for a chart (the server caps at 500k) */
-const ROW_LIMIT = 50_000;
-/** Fields every row has: the file it comes from */
-const FILE_FIELDS: JobDataField[] = [
-    { name: '_name', type: 'string', count: 0 },
-    { name: '_file', type: 'string', count: 0 },
-];
-const MARKS = ['point', 'line', 'bar', 'tick', 'boxplot', 'area', 'rect'] as const;
-const AGGREGATES = ['', 'mean', 'median', 'sum', 'min', 'max', 'count'] as const;
-/** The envelope events that are not data (the command, its output lines) */
-const NOISE_EVENTS = new Set(['line', 'config', 'meta', 'start', 'end', 'stop', 'error']);
-
-interface Builder {
-    mark: (typeof MARKS)[number];
-    x: string;
-    y: string;
-    yAggregate: (typeof AGGREGATES)[number];
-    color: string;
-    column: string;
-    row: string;
-    logX: boolean;
-    logY: boolean;
-    /** the number scales start at 0 (always for bar / area, whose length means something) */
-    zero: boolean;
-}
-
-const EMPTY_BUILDER: Builder = {
-    mark: 'point', x: '', y: '', yAggregate: '', color: '', column: '', row: '', logX: false, logY: false, zero: false,
-};
-
-const vlType = (field?: JobDataField) => (field?.type === 'number' ? 'quantitative' : 'nominal');
-
-/** A number field holding unix seconds (time, timestamp): shown as dates */
-const isUnixSeconds = (field?: JobDataField) =>
-    !!field && field.type === 'number' && /time|stamp|date/i.test(field.name) &&
-    (field.min ?? 0) > 1e9 && (field.max ?? 0) < 1e11;
-
-/** datum["a"]["b"] of a dotted field, for a Vega expression */
-const datumOf = (name: string) => `datum${name.split('.').map((p) => `[${JSON.stringify(p)}]`).join('')}`;
-
-/** Vega-Lite spec of the builder; the rows are the named dataset "rows" */
-const buildSpec = (b: Builder, fields: Map<string, JobDataField>): Record<string, unknown> => {
-    const encoding: Record<string, unknown> = {};
-    const transform: Record<string, unknown>[] = [];
-    const keepsZero = b.zero || b.mark === 'bar' || b.mark === 'area';
-    const channel = (name: string, extra: Record<string, unknown> = {}) => {
-        const field = fields.get(name);
-        if (isUnixSeconds(field)) {
-            // seconds -> a date (Vega times are milliseconds)
-            const as = `${name.replace(/\./g, '_')}_date`;
-            if (!transform.some((t) => t.as === as)) transform.push({ calculate: `${datumOf(name)} * 1000`, as });
-            return { field: as, type: 'temporal', title: name, ...extra };
-        }
-        const type = vlType(field);
-        const scale = { ...(type === 'quantitative' && !keepsZero ? { zero: false } : {}), ...((extra.scale as object) || {}) };
-        return { field: name, type, ...extra, ...(Object.keys(scale).length ? { scale } : {}) };
-    };
-    if (b.x) encoding.x = channel(b.x, b.logX ? { scale: { type: 'log' } } : {});
-    if (b.y || b.yAggregate === 'count') {
-        encoding.y = b.yAggregate === 'count'
-            ? { aggregate: 'count', type: 'quantitative' }
-            : channel(b.y, {
-                ...(b.yAggregate ? { aggregate: b.yAggregate } : {}),
-                ...(b.logY ? { scale: { type: 'log' } } : {}),
-            });
-    }
-    if (b.color) encoding.color = channel(b.color, { legend: { labelLimit: 400 } });
-    if (b.column) encoding.column = channel(b.column);
-    if (b.row) encoding.row = channel(b.row);
-    encoding.tooltip = [b.x, b.y, b.color, b.column, b.row, '_name']
-        .filter((f, i, all) => f && all.indexOf(f) === i)
-        .map((f) => ({ field: f, type: vlType(fields.get(f)) }));
-    return {
-        $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
-        data: { name: 'rows' },
-        ...(transform.length ? { transform } : {}),
-        // a composite mark (boxplot) takes no `tooltip` (Altair validates the spec)
-        mark: { type: b.mark, ...(b.mark === 'boxplot' ? {} : { tooltip: true }), ...(b.mark === 'line' ? { point: true } : {}) },
-        encoding,
-        width: b.column ? 260 : 'container',
-        height: 320,
-        // the legend and the axes inside the container width, not past it
-        ...(b.column ? {} : { autosize: { type: 'fit-x', contains: 'padding' } }),
-    };
-};
-
-/** Defaults for a set of fields: a category on x, a rate-like number on y, the file as color */
-const guessBuilder = (fields: JobDataField[], multipleFiles: boolean): Builder => {
-    const numbers = fields.filter((f) => f.type === 'number' && f.name !== 'time');
-    // the categories with the most values first (test names before task: detail / train)
-    const categories = fields
-        .filter((f) => f.type === 'string' && f.name !== 'event' && f.values && f.values.length > 1 && f.values.length <= 40)
-        .sort((a, b) => (b.values?.length || 0) - (a.values?.length || 0));
-    const y = numbers.find((f) => /rate|throughput|loss|value/i.test(f.name)) || numbers[0];
-    const x = categories[0] || fields.find((f) => f.name === 'time') || numbers.find((f) => f !== y);
-    return {
-        ...EMPTY_BUILDER,
-        mark: x?.type === 'string' ? 'boxplot' : 'point',
-        x: x?.name || '',
-        y: y?.name || '',
-        color: multipleFiles ? '_name' : categories[1]?.name || '',
-    };
-};
-
-/** The fields a spec reads (to fetch only those): every `field` of it */
-const specFields = (spec: unknown, out = new Set<string>()): Set<string> => {
-    if (Array.isArray(spec)) spec.forEach((item) => specFields(item, out));
-    else if (spec && typeof spec === 'object') {
-        for (const [key, value] of Object.entries(spec)) {
-            if (key === 'field' && typeof value === 'string') out.add(value);
-            else specFields(value, out);
-        }
-    }
-    return out;
-};
-
-const isDarkPage = () =>
-    typeof document !== 'undefined' &&
-    (document.documentElement.classList.contains('dark') || document.documentElement.dataset.theme === 'dark');
-
-/** A Vega-Lite spec rendered with vega-embed (loaded on first use), `rows` as the dataset "rows" */
-const VegaChart: React.FC<{ spec: Record<string, unknown>; rows: Record<string, unknown>[] }> = ({ spec, rows }) => {
-    const ref = useRef<HTMLDivElement>(null);
-    const [error, setError] = useState<string | null>(null);
-    const { colorMode } = useColorMode();
-
-    useEffect(() => {
-        let cancelled = false;
-        let finalize: (() => void) | undefined;
-        setError(null);
-        import('vega-embed')
-            .then(async ({ default: embed }) => {
-                if (cancelled || !ref.current) return;
-                const full = {
-                    ...spec,
-                    datasets: { ...((spec.datasets as object) || {}), rows },
-                    background: 'transparent',
-                };
-                const result = await embed(ref.current, full as never, {
-                    actions: { export: true, source: false, compiled: false, editor: false },
-                    theme: colorMode === 'dark' || isDarkPage() ? 'dark' : undefined,
-                    // canvas: the CSS reset of the page (font: inherit) would restyle the SVG texts Vega measured
-                    renderer: 'canvas',
-                });
-                if (cancelled) result.finalize();
-                else finalize = result.finalize;
-            })
-            .catch((err: unknown) => !cancelled && setError(err instanceof Error ? err.message : String(err)));
-        return () => {
-            cancelled = true;
-            finalize?.();
-        };
-    }, [spec, rows, colorMode]);
-
-    return (
-        <Box w="100%" minH="340px">
-            {error && (
-                <Alert.Root status="error" mb={2}>
-                    <Alert.Indicator />
-                    <Alert.Content>
-                        <Alert.Title>Chart error</Alert.Title>
-                        <Alert.Description fontFamily="mono" fontSize="xs">{error}</Alert.Description>
-                    </Alert.Content>
-                </Alert.Root>
-            )}
-            <Box ref={ref} w="100%" />
-        </Box>
-    );
-};
+import {
+    AGGREGATES,
+    type Builder,
+    EMPTY_BUILDER,
+    FILE_FIELDS,
+    MARKS,
+    ROLE_ORDER,
+    ROW_LIMIT,
+    VegaChart,
+    buildSpec,
+    filesWithEvent,
+    guessBuilder,
+    mergeFields,
+    panelOfBuilder,
+    specFields,
+} from './dataCharts';
+import { LayoutBar, LayoutPanels } from './OverviewPanels';
 
 const FieldSelect: React.FC<{
     label: string;
@@ -226,9 +79,10 @@ const formatRange = (f: JobDataField) => {
 };
 
 /**
- * The Overview tab of a job: the JSONL files of its artifact folders (output/, runs/, results/)
- * plotted with Vega-Lite. A builder writes the spec; the spec can be edited by hand, and is shown
- * with the rows URL as an Altair snippet.
+ * The Overview tab of a job: the panels of its layout (the log view, charts: GET
+ * /jobs/<jr>/overview/layout), then an explorer of the JSONL files of its artifact folders (output/,
+ * runs/, results/) plotted with Vega-Lite. Its builder writes the spec; the spec can be edited by hand,
+ * is shown with the rows URL as an Altair snippet, and can be added to the layout.
  */
 export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
     const { data, isLoading, error, refetch, isFetching } = useQuery<JobData, ApiError>({
@@ -245,39 +99,23 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
         [files, selectedFiles],
     );
 
-    // events of the selected files, data events first
+    // events of the selected files, the plotted ones (role metric) first
     const events = useMemo(() => {
         const counts = new Map<string, number>();
-        activeFiles.forEach((f) => f.events?.forEach((e) => counts.set(e.event, (counts.get(e.event) || 0) + e.count)));
+        const order = new Map<string, number>();
+        activeFiles.forEach((f) => f.events?.forEach((e) => {
+            counts.set(e.event, (counts.get(e.event) || 0) + e.count);
+            order.set(e.event, Math.min(order.get(e.event) ?? 9, ROLE_ORDER[e.role] ?? 0));
+        }));
         return [...counts.entries()].sort(
-            (a, b) => Number(NOISE_EVENTS.has(a[0])) - Number(NOISE_EVENTS.has(b[0])) || b[1] - a[1],
+            (a, b) => (order.get(a[0]) ?? 0) - (order.get(b[0]) ?? 0) || b[1] - a[1],
         );
     }, [activeFiles]);
     const [event, setEvent] = useState<string | null>(null);
     const activeEvent = event !== null && events.some(([e]) => e === event) ? event : events[0]?.[0] ?? '';
 
     // fields of the event, merged over the selected files
-    const fields = useMemo(() => {
-        const merged = new Map<string, JobDataField>();
-        activeFiles.forEach((f) =>
-            f.events?.filter((e) => e.event === activeEvent).forEach((e) =>
-                e.fields.forEach((field) => {
-                    const prev = merged.get(field.name);
-                    if (!prev) {
-                        merged.set(field.name, { ...field, values: field.values ? [...field.values] : field.values });
-                        return;
-                    }
-                    prev.count += field.count;
-                    if (prev.type !== field.type) prev.type = 'mixed';
-                    if (field.min !== undefined) prev.min = Math.min(prev.min ?? field.min, field.min);
-                    if (field.max !== undefined) prev.max = Math.max(prev.max ?? field.max, field.max);
-                    if (prev.values && field.values) prev.values = [...new Set([...prev.values, ...field.values])].sort();
-                    else if (field.values === null) prev.values = null;
-                }),
-            ),
-        );
-        return [...merged.values()];
-    }, [activeFiles, activeEvent]);
+    const fields = useMemo(() => mergeFields(activeFiles, activeEvent), [activeFiles, activeEvent]);
     const fieldMap = useMemo(() => new Map([...fields, ...FILE_FIELDS].map((f) => [f.name, f])), [fields]);
     const fieldOptions = useMemo(() => [...fields, ...FILE_FIELDS], [fields]);
 
@@ -288,9 +126,9 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
     useEffect(() => {
         if (fields.length && lastGuess.current !== guessKey) {
             lastGuess.current = guessKey;
-            setBuilder(guessBuilder(fields, activeFiles.length > 1));
+            setBuilder(guessBuilder(fields, filesWithEvent(activeFiles, activeEvent).length > 1));
         }
-    }, [guessKey, fields, activeFiles.length]);
+    }, [guessKey, fields, activeFiles, activeEvent]);
 
     // the spec: from the builder, or edited by hand
     const builtSpec = useMemo(() => buildSpec(builder, fieldMap), [builder, fieldMap]);
@@ -356,6 +194,48 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
         setBuilder((b) => ({ ...b, ...patch }));
     };
 
+    // the layout: the server's, or the one being edited (`draft`, until saved or discarded)
+    const queryClient = useQueryClient();
+    const layoutKey = ['bujang-overview-layout', jrJobId];
+    const { data: found, error: layoutError } = useQuery<JobOverviewLayout, ApiError>({
+        queryKey: layoutKey,
+        queryFn: () => getJobOverviewLayout(jrJobId),
+        enabled: !!data,
+        staleTime: 30_000,
+        retry: false,
+    });
+    const [draft, setDraft] = useState<OverviewLayout | null>(null);
+    const [editing, setEditing] = useState(false);
+    const layout = draft ?? found?.layout ?? null;
+    const changeLayout = (next: OverviewLayout) => {
+        setDraft(next);
+        setEditing(true);
+    };
+    const saveLayout = useMutation<unknown, ApiError, { target: 'experiment' | 'script' | 'default'; layout: OverviewLayout | null }>({
+        mutationFn: ({ target, layout: value }) => {
+            if (target === 'default') return updateSettings({ overview_layout: value });
+            const key = target === 'experiment' ? found?.keys.experiment : found?.keys.script;
+            return saveOverviewLayout(target, key || '', value);
+        },
+        onSuccess: (_, { target, layout: value }) => {
+            setDraft(null);
+            setEditing(false);
+            queryClient.invalidateQueries({ queryKey: ['bujang-overview-layout'] });
+            const what = target === 'default' ? 'the default layout' : `the ${target} ${target === 'experiment' ? found?.keys.experiment : found?.keys.script}`;
+            toaster.create({ title: value ? `Layout saved for ${what}` : `Layout of ${what} removed`, type: 'success', duration: 3000 });
+        },
+        onError: (err) => toaster.create({ title: 'Could not save the layout', description: err.message, type: 'error' }),
+    });
+    const addToLayout = () => {
+        const base = layout ?? { panels: [] };
+        const chosen = selectedFiles === null ? {} : { files: activeFiles.map((f) => f.path).join(',') };
+        const panel: OverviewPanel = specText !== null && lastSpec
+            ? { kind: 'chart', title: activeEvent || 'records', event: activeEvent, spec: lastSpec, ...chosen }
+            : { ...panelOfBuilder(builder, activeEvent), ...chosen };
+        changeLayout({ panels: [...base.panels, panel] });
+        toaster.create({ title: 'Chart added to the layout', description: 'Save the layout to keep it.', type: 'info', duration: 3000 });
+    };
+
     if (isLoading) {
         return (
             <VStack py={10}><Spinner size="lg" /><Text>Reading the data files…</Text></VStack>
@@ -392,6 +272,35 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
 
     return (
         <VStack align="stretch" gap={4} pb={6}>
+            {/* The layout and its panels */}
+            {layoutError && (
+                <Alert.Root status="error">
+                    <Alert.Indicator />
+                    <Alert.Description>Could not read the layout: {layoutError.message}</Alert.Description>
+                </Alert.Root>
+            )}
+            {found && layout && (
+                <>
+                    <LayoutBar
+                        found={found}
+                        dirty={draft !== null}
+                        editing={editing}
+                        saving={saveLayout.isPending}
+                        onEdit={setEditing}
+                        onSave={(target) => saveLayout.mutate({ target, layout })}
+                        onDiscard={() => { setDraft(null); setEditing(false); }}
+                        onReset={() => {
+                            const { kind, name } = found.source;
+                            if ((kind === 'experiment' || kind === 'script') && window.confirm(`Remove the layout saved for the ${kind} ${name}?`)) {
+                                saveLayout.mutate({ target: kind, layout: null });
+                            }
+                        }}
+                    />
+                    <LayoutPanels jrJobId={jrJobId} files={files} layout={layout} editing={editing} onChange={changeLayout} />
+                </>
+            )}
+
+            <Text fontSize="sm" fontWeight="semibold" pt={2}>Explore the data</Text>
             {/* Files and event */}
             <Card.Root {...cardProps}>
                 <Card.Body py={3}>
@@ -496,6 +405,10 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                         {rowsLoading && <Spinner size="xs" />}
                         {rows && <Text>{rows.length}{rows.length >= ROW_LIMIT ? '+ (first rows only)' : ''} rows</Text>}
                         {specText !== null && <Badge size="xs" colorPalette="orange">spec edited by hand</Badge>}
+                        <Button size="2xs" variant="outline" ml="auto" onClick={addToLayout} disabled={!lastSpec}
+                            title="Add this chart to the layout above (then save the layout)">
+                            <LuPlus /> Add to layout
+                        </Button>
                     </HStack>
                     {rowsError && (
                         <Alert.Root status="error" mb={2}>

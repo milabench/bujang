@@ -106,7 +106,7 @@ an ssh step), next to Slurm's own `SLURM_*`:
 | `BUJANG_JOB_ID` | the bujang job id (`train_ab12cd34`) | name things after the job |
 | `BUJANG_JOB_DIR` | the job folder on the cluster (`~/scratch/bujang/train_ab12cd34`, expanded) | find `script.sbatch`, `meta/`, the logs |
 | `BUJANG_INPUT_DIR` | `$BUJANG_JOB_DIR/input` | **read** the files attached at submission |
-| `BUJANG_OUTPUT_DIR` | `$BUJANG_JOB_DIR/output` (created) | **write** the results: they come back to this machine with the job folder, and the job page serves them (reports, plots, JSONL data) |
+| `BUJANG_OUTPUT_DIR` | `$BUJANG_JOB_DIR/output` (created) | **write** the results: they come back to this machine with the job folder, and the job page serves them (reports, plots, JSONL data). Not checkpoints or models: every sync copies them, put them in `BUJANG_WORKSPACE_DIR` |
 | `BUJANG_TMP_DIR` | `/tmp/$SLURM_JOB_ID` on the node of the job (`/tmp/$BUJANG_JOB_ID` for an ssh step; created) | write scratch files that are fast to reach and not worth keeping: nothing in it comes back |
 | `BUJANG_WORKSPACE_DIR` | `<remote folder>/../workspace/<run id>` (`~/scratch/workspace/train_ab12cd34`, created): the run id is the pipeline id for a pipeline step, the job id otherwise | put what the run needs but nobody needs back: code checkouts, datasets, virtualenvs. The steps of a pipeline share it; it is outside the remote folder, so it never comes back to this machine (write the results to `BUJANG_OUTPUT_DIR`) and bujang never cleans it (scratch purges do) |
 | `BUJANG_PIPELINE_ID`, `BUJANG_PIPELINE_NAME`, `BUJANG_PIPELINE_STEP`, `BUJANG_PIPELINE_LOG` | pipeline steps only | share a work folder between the steps of a run, write to the run's log |
@@ -117,7 +117,8 @@ The names before the `BUJANG_` prefix (`JR_JOB_ID`, `JR_JOB_DIR`, `JR_INPUT_DIR`
 
 Files attached at submission (the **Attached files** card of the submit page, or `files` in
 `POST /api/slurm/submit`: `[{"name": "data/train.csv", "content": "<base64>"}]`, sub folders allowed,
-`attachment_max_mb` in all, 100 MB by default) are written to `input/` of the local job folder and
+`attachment_max_mb` in all, 100 MB by default; an agent passes `paths` to the `submit_job` MCP tool:
+absolute paths of local files and folders, read by the bujang server) are written to `input/` of the local job folder and
 sent to the cluster with the rest of the job folder (one rsync) before the job is submitted, so they are there when it starts. A rerun takes
 them along.
 

@@ -399,6 +399,7 @@ class Job(JobNode):
         data = {
             "cluster": self.cluster,
             "script": script,
+            "template": self.script,
             "job_name": job_name,
             "sbatch_args": list(profile.get("sbatch_args", [])),
             "dependency": [(AFTER_OK, job_id) for job_id in slurm_deps],

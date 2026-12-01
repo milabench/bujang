@@ -176,12 +176,21 @@ only when they are user data a host would want to own.
 Every piece of cluster configuration (the clusters, the slurm profiles, the per-cluster
 scripts/pipelines) is a **YAML file**. Python code only discovers and merges them.
 
-* **Plugins** are separate distributions that ship YAML (plus optional scripts) and
-  register an entry point in the group `bujang.plugins`:
-  `[project.entry-points."bujang.plugins"] mila = "bujang_mila:plugin"`, where `plugin`
-  returns or describes a `BujangPlugin(name, config_dir, ssh_config=None)` (a directory with
-  `clusters.yaml`, `profiles.yaml`, `scripts/<cluster>/...`; `ssh_config`: the `~/.ssh/config`
-  entries of its clusters, installed by `bujang ssh install`).
+* **Plugins** are separate distributions that register one entry point in the group
+  `bujang.plugins`: `[project.entry-points."bujang.plugins"] mila = "bujang_mila:plugin"`. The
+  entry point is a `bujang.plugin.Plugin` (subclass, object, or a function returning one) and
+  brings everything the package adds, each part optional: `config_dir` (a directory with
+  `clusters.yaml`, `profiles.yaml`, `scripts/<cluster>/...`), `ssh_config` (the `~/.ssh/config`
+  entries of its clusters, installed by `bujang ssh install`), and hooks: `organizers()`
+  (organizer classes or objects, picked by name in the `organizers` setting),
+  `jsonl_processors()` (read the JSONL files of the jobs and give each event a role: metric, log,
+  other; tried in plugin order before the generic one, see `bujang.server.jsonldata`),
+  `overview_layout(job, data)` (the Overview tab of a job, None to pass; see
+  `bujang.server.overview`) and `mcp_instructions()` (a paragraph added to the default MCP instructions; the
+  `mcp_instructions` setting replaces them all). A configuration-only plugin can still be a dict
+  `{name, config_dir, ssh_config}`, a folder path or a `BujangPlugin(name, config_dir, ...)`.
+  Hooks are called with `bujang.plugin.call_hook`: one that raises is skipped with a warning.
+  Plugins run on the serving side only (API, MCP server), never in a job.
   Users get them through extras: `uv pip install 'bujang[mila]'`, where
   `mila = ["bujang-mila"]`. In-repo plugins live in `contrib/bujang-<name>/`, each a
   standalone pyproject; the first one is `contrib/bujang-mila` (Mila clusters). They are

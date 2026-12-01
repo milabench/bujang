@@ -43,14 +43,16 @@ bujang logs to the `bujang` logger and adds no handler to it: the host decides w
 e.g. `logging.getLogger("bujang").addHandler(...)` or `logging.basicConfig(level=logging.INFO)`.
 `bujang serve` uses uvicorn's logging.
 
-`bujang.logs` sets up JSON lines with the standard library: one JSON object per record (ts, level,
-logger, message, module, func, line, the `extra=` fields, the traceback in `exc`).
+`bujang.logs` sets up JSON lines with the standard library, in the format the job pages plot
+([Writing JSONL data](JOB_FOLDER.md#writing-jsonl-data)): one JSON object per record (`time` in epoch
+seconds, `type` "log", `level`, `logger`, `message`, the `extra=` fields in `data`, the traceback in
+`exception`).
 
 ```python
 from bujang.logs import setup_jsonl, read_jsonl
 
-setup_jsonl("~/logs/bujang.jsonl")  # the `bujang` logger, INFO and above
-setup_jsonl(logger="", level="DEBUG")  # any logger (here the root one), to stderr
+setup_jsonl("~/logs/bujang.jsonl", logger="bujang")  # the `bujang` logger, INFO and above
+setup_jsonl("~/logs/all.jsonl", level="DEBUG")  # every logger (the root one)
 logging.getLogger("bujang").info("submitted", extra={"job_id": 4242})
 records = read_jsonl("~/logs/bujang.jsonl")  # list of dicts
 ```

@@ -16,10 +16,12 @@ import {
     NativeSelect,
     Checkbox,
     Alert,
+    Textarea,
 } from '@chakra-ui/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
+    LuBot,
     LuDatabase,
     LuFolder,
     LuInfo,
@@ -86,6 +88,7 @@ const SECTIONS: { id: string; label: string }[] = [
     { id: 'secrets', label: 'Secrets' },
     { id: 'folders', label: 'Folders' },
     { id: 'database', label: 'Database' },
+    { id: 'mcp', label: 'Agents (MCP)' },
 ];
 
 const formatBytes = (n: number | null | undefined) => {
@@ -160,7 +163,7 @@ const OriginBadge: React.FC<{ origin: SettingsOrigin }> = ({ origin }) => {
 };
 
 /** Badges of an editable field: origin, env override, restart needed */
-const FieldBadges: React.FC<{ field: SettingsField; fileLabel?: string }> = ({ field }) => (
+const FieldBadges: React.FC<{ field: SettingsField<unknown>; fileLabel?: string }> = ({ field }) => (
     <HStack gap={1} wrap="wrap">
         <OriginBadge origin={field.origin} />
         {field.env && (
@@ -230,6 +233,45 @@ const GeneralCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
 };
 
 // ─── Folders ────────────────────────────────────────────────────────
+
+/** show_examples: list the example scripts and pipelines (built-in, *_example*); saved at once */
+const ExamplesToggle: React.FC<{ info: SettingsInfo }> = ({ info }) => {
+    const queryClient = useQueryClient();
+    const field = info.fields.show_examples;
+    const editable = info.writable && !!info.user_file.path && !field.overridden;
+    const save = useMutation({
+        mutationFn: (value: boolean) => updateSettings({ show_examples: value }),
+        onSuccess: (out) => {
+            queryClient.setQueryData(SETTINGS_KEY, out.settings);
+            // the dropdowns of the submit, scheduled jobs and pipelines pages
+            queryClient.invalidateQueries({ queryKey: ['slurm-templates'] });
+            queryClient.invalidateQueries({ queryKey: ['pipeline-template-files'] });
+        },
+        onError: fail('Could not save show_examples'),
+    });
+    return (
+        <Field.Root>
+            <HStack justify="space-between" w="100%" wrap="wrap" gap={2}>
+                <Checkbox.Root
+                    checked={field.value !== false}
+                    disabled={!editable || save.isPending}
+                    onCheckedChange={(e) => save.mutate(!!e.checked)}
+                >
+                    <Checkbox.HiddenInput />
+                    <Checkbox.Control />
+                    <Checkbox.Label color="var(--color-text)" fontSize="sm">
+                        List the example scripts and pipelines (show_examples)
+                    </Checkbox.Label>
+                </Checkbox.Root>
+                <FieldBadges field={field} />
+            </HStack>
+            <Field.HelperText color="var(--color-text-muted)">
+                The built-in examples and the files named <Mono>*_example*</Mono> (plugins). Unchecked, they are left out
+                of the script and pipeline lists but still found by name. Your saved scripts are always listed.
+            </Field.HelperText>
+        </Field.Root>
+    );
+};
 
 export const FoldersCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
     const queryClient = useQueryClient();
@@ -308,6 +350,8 @@ export const FoldersCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
                     <Button size="sm" variant="ghost" disabled={!dirty} onClick={() => setValues(initial)}>Reset</Button>
                 </HStack>
             )}
+
+            <ExamplesToggle info={info} />
 
             <KV
                 rows={[
@@ -928,6 +972,91 @@ export const SecretsCard: React.FC<{ writable: boolean }> = ({ writable }) => {
     );
 };
 
+// ─── Agents (MCP) ───────────────────────────────────────────────────
+
+/** mcp_instructions: what the MCP server tells the agents when they connect */
+const McpCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
+    const queryClient = useQueryClient();
+    const field = info.fields.mcp_instructions;
+    const fallback = info.general.mcp.default_instructions;
+    const initial = field.value ?? fallback;
+    const [text, setText] = useState(initial);
+    useEffect(() => setText(initial), [initial]);
+
+    const save = useMutation({
+        // the default text sent back: nothing to keep in the user file
+        mutationFn: (value: string | null) =>
+            updateSettings({ mcp_instructions: value && value.trim() !== fallback.trim() ? value : null }),
+        onSuccess: (out) => {
+            queryClient.setQueryData(SETTINGS_KEY, out.settings);
+            toaster.create({
+                title: 'Agent instructions saved',
+                description: out.applied.length
+                    ? 'Agents get them from their next connection.'
+                    : 'They are overridden: see the badges.',
+                type: 'success',
+            });
+        },
+        onError: fail('Could not save the agent instructions'),
+    });
+
+    const editable = info.writable && !!info.user_file.path && !field.overridden && field.editable;
+    const isDefault = field.value == null;
+    return (
+        <Section
+            id="mcp"
+            icon={<LuBot />}
+            title="Agents (MCP)"
+            subtitle={<>
+                What the MCP server tells an agent when it connects: how to use the tools, what to log, your house
+                rules. It is sent at the start of every agent session, keep it short. Sessions already open keep the
+                instructions they started with.
+            </>}
+        >
+            <Field.Root>
+                <HStack justify="space-between" w="100%" wrap="wrap" gap={2}>
+                    <Field.Label color="var(--color-text)">
+                        Instructions (<Mono>mcp_instructions</Mono>){isDefault ? ', the default ones' : ''}
+                    </Field.Label>
+                    <FieldBadges field={field} />
+                </HStack>
+                <Textarea
+                    {...inputStyle}
+                    size="sm"
+                    fontFamily="mono"
+                    rows={8}
+                    value={text}
+                    maxLength={4000}
+                    disabled={!editable || save.isPending}
+                    onChange={(e) => setText(e.target.value)}
+                />
+                <Field.HelperText color="var(--color-text-muted)">
+                    {text.length} / 4000 characters. Empty or unchanged: the default instructions.
+                </Field.HelperText>
+            </Field.Root>
+            <HStack gap={2}>
+                <Button
+                    size="sm"
+                    colorPalette="blue"
+                    disabled={!editable || text === initial || save.isPending}
+                    loading={save.isPending}
+                    onClick={() => save.mutate(text)}
+                >
+                    Save
+                </Button>
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!editable || isDefault || save.isPending}
+                    onClick={() => save.mutate(null)}
+                >
+                    Back to the default
+                </Button>
+            </HStack>
+        </Section>
+    );
+};
+
 // ─── Page ───────────────────────────────────────────────────────────
 
 export const SettingsView: React.FC = () => {
@@ -965,6 +1094,7 @@ export const SettingsView: React.FC = () => {
                     <SecretsCard writable={info.writable} />
                     <FoldersCard info={info} />
                     <DatabaseCard info={info} />
+                    <McpCard info={info} />
                 </VStack>
             )}
         </Box>

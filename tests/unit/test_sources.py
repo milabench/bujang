@@ -160,3 +160,29 @@ def test_sources_route(plugin_dirs, tmp_path):
     assert [p["name"] for p in data["plugins"]] == ["aaa", "zzz"]
     assert data["clusters"]["shared"]["source"]["name"] == "zzz"
     assert sorted(c["name"] for c in client.get("/api/slurm/clusters").json()) == ["only_a", "shared"]
+
+
+def test_show_examples_off_hides_the_examples_from_the_lists(tmp_path):
+    folder = tmp_path / "mine"
+    (folder / "pipeline").mkdir(parents=True)
+    (folder / "train.sh").write_text("#!/bin/bash\n")
+    (folder / "gpu_example.sh").write_text("#!/bin/bash\n")
+    (folder / "pipeline" / "split_example.json").write_text("{}")
+    (folder / "pipeline" / "sweep.json").write_text("{}")
+    (tmp_path / "user.yaml").write_text(f"global_scripts: {folder}\n")
+    b = _bujang(tmp_path, plugins=[], config_paths=[str(tmp_path / "user.yaml")])
+
+    assert {"train.sh", "gpu_example.sh", "hello_world.sh"} <= set(b.templates.list_templates())
+    assert {"sweep", "split_example", "two_step_pipeline"} <= set(b.templates.list_pipelines())
+
+    b.config.show_examples = False
+    assert b.templates.list_templates() == ["train.sh"]
+    assert b.templates.list_pipelines() == ["sweep"]
+    # still found by name: the jobs and pipelines using them keep working
+    assert b.templates.find_template("hello_world.sh") and b.templates.find_template("gpu_example.sh")
+    assert b.templates.find_pipeline("two_step_pipeline")
+
+    # a saved copy is the user's own: listed whatever its name
+    with open(b.templates.template_save_path("gpu_example.sh"), "w") as fp:
+        fp.write("#!/bin/bash\n")
+    assert "gpu_example.sh" in b.templates.list_templates()

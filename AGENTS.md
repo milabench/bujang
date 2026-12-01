@@ -88,6 +88,11 @@ references to the projects it came from). New settings go in the table of `docs/
 
 ## Mistakes made before (do not repeat)
 
+* Saving checkpoints / models to `$BUJANG_OUTPUT_DIR` (`output/`): it is synced back to the user's machine
+  with the job folder. Only what the user looks at goes there (JSONL data, plots, reports, small text);
+  checkpoints, models and other large files go to `$BUJANG_WORKSPACE_DIR` (e.g. `checkpoints/`), which stays
+  on the cluster and is shared by the steps of a pipeline. Applies to examples, bujang_example and docs.
+
 * Patching files with Python `str.replace` scripts: assert each anchor matches exactly once *before*
   writing, and keep anchors unique (a block you just inserted can duplicate the next anchor).
 * `os.path.join(self.local_folder(), jr)` for reads broke on archived jobs: see above.

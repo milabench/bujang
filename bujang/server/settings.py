@@ -19,17 +19,18 @@ import yaml
 
 from .. import sshcheck
 from .. import sshconfig as sc
-from ..config import BujangConfig
+from ..config import DEFAULT_MCP_INSTRUCTIONS, BujangConfig
 from ..errors import BujangError
+from ..plugin import mcp_paragraphs
 from ..sshlogin import LoginError
-from . import sshsetup
+from . import overview, sshsetup
 from .slurm import LOCAL
 
 # file written by `bujang init` in the user config dir
 USER_FILE = "config.yaml"
 
 # fields of the user file the settings page edits; the ones read only at startup need a restart
-EDITABLE = ("local_cache", "workdir", "database_url")
+EDITABLE = ("local_cache", "workdir", "database_url", "show_examples", "mcp_instructions", "overview_layout")
 
 # what the tables of the databases hold (settings page)
 TABLES = {
@@ -44,6 +45,7 @@ TABLES = {
     "tasks": "background tasks running now",
     "task_runs": "history of the background tasks (pruned after task_history_days)",
     "sync_queue": "rsyncs waiting for their cluster (one per cluster at a time)",
+    "overview_layouts": "Overview tab layouts saved for an experiment or a script",
 }
 RESTART = ("local_cache", "database_url")
 
@@ -124,6 +126,24 @@ def one_line(name: str, value, allow_empty: bool = False) -> str:
     return value
 
 
+# longest mcp_instructions: they are sent to every agent session, keep them short
+MCP_INSTRUCTIONS_MAX = 4000
+
+
+def mcp_instructions(value) -> str | None:
+    """Several lines of text (None or blank: back to the default instructions)"""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise BujangError(400, "mcp_instructions: expected a string")
+    value = value.replace("\r\n", "\n").strip()
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", value):
+        raise BujangError(400, "mcp_instructions: control characters are not allowed (newlines and tabs are)")
+    if len(value) > MCP_INSTRUCTIONS_MAX:
+        raise BujangError(400, f"mcp_instructions: at most {MCP_INSTRUCTIONS_MAX} characters, got {len(value)}")
+    return value or None
+
+
 def local_path(name: str, value) -> str:
     """A local path: one line, ~ and relative paths expanded"""
     return os.path.abspath(os.path.expanduser(one_line(name, value)))
@@ -158,6 +178,9 @@ class SettingsService:
 
     def __init__(self, bujang):
         self.bujang = bujang
+        # values PUT /settings wrote to the user file and applied to the running server: the sources
+        # were read at start up, they do not have them
+        self._applied: dict = {}
 
     @property
     def config(self) -> BujangConfig:
@@ -180,6 +203,10 @@ class SettingsService:
         env = f"BUJANG_{key.upper()}"
         if os.environ.get(env) is not None and os.environ[env] == str(value):
             return {"kind": "env", "name": env, "path": None}
+        if key in self._applied and self._applied[key] == value:
+            if getattr(BujangConfig(), key) == value:
+                return {"kind": "default", "name": "default", "path": None}
+            return {"kind": "user", "name": USER_FILE, "path": self.user_file_path()}
         # the first source that sets it wins (BujangConfig.apply_settings)
         for source in self.bujang.config_sources.sources:
             if key in source.settings:
@@ -348,6 +375,10 @@ class SettingsService:
         mcp.setdefault("disabled", False)
         if not mcp.get("url"):
             mcp["url"] = self.config.mcp_url or _mcp_served_url()
+        # what mcp_instructions replaces (the settings page shows it when the field is empty)
+        mcp["default_instructions"] = "\n\n".join(
+            [DEFAULT_MCP_INSTRUCTIONS, *mcp_paragraphs(self.bujang.config_sources.plugins)]
+        )
         return {
             "version": __version__,
             "plugins": [
@@ -408,6 +439,18 @@ class SettingsService:
         if "workdir" in body:
             # a folder of the clusters: kept as given (~ is the remote home)
             settings["workdir"] = one_line("workdir", body["workdir"])
+        if "show_examples" in body:
+            if not isinstance(body["show_examples"], bool):
+                raise BujangError(400, "show_examples: expected true or false")
+            settings["show_examples"] = body["show_examples"]
+        if "mcp_instructions" in body:
+            settings["mcp_instructions"] = mcp_instructions(body["mcp_instructions"])
+        if "overview_layout" in body:
+            value = body["overview_layout"]
+            try:
+                settings["overview_layout"] = None if value is None else overview.validate(value)
+            except ValueError as exc:
+                raise BujangError(400, f"overview_layout: {exc}") from None
         if "database_url" in body:
             if self.config.database is not None:
                 raise BujangError(400, "database_url: the host passes the database in code, it is not editable")
@@ -449,8 +492,21 @@ class SettingsService:
             if key in RESTART:
                 restart.append(key)
             elif key == "workdir":
+                self._applied[key] = value
                 self.config.workdir = value
                 self.bujang.reload()
+                applied.append(key)
+            elif key in ("show_examples", "overview_layout"):
+                self._applied[key] = value
+                setattr(self.config, key, value)
+                applied.append(key)
+            elif key == "mcp_instructions":
+                self._applied[key] = value
+                self.config.mcp_instructions = value
+                # the agents connecting from now on get them (open sessions keep theirs)
+                module = sys.modules.get("bujang.mcp_server")
+                if module is not None:
+                    module.set_instructions(value)
                 applied.append(key)
         return {
             "written": {"path": path, "keys": sorted(settings)},

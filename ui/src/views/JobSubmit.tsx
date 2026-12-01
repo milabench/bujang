@@ -661,6 +661,8 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
         const request = {
             script: editorRef.current?.getValue() || '',
             job_name: jobNameRef.current?.value || 'bujang_job',
+            // the template the script came from: the Overview layout saved for it applies to the job
+            template: selectedTemplate.trim() || undefined,
             cluster: selectedCluster,
             sbatch_args: _collectSbatchArgs(),
             script_args: _collectScriptArgs(),
@@ -1442,6 +1444,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                     cluster={selectedCluster}
                     getScript={() => editorRef.current?.getValue() || ''}
                     getSbatchArgs={_collectSbatchArgs}
+                    profile={clusterProfiles.find(p => p.name === selectedProfile.trim())}
                     args={sweepArgs}
                     baseName={selectedTemplate.trim() || jobNameRef.current?.value || ''}
                     attachmentCount={attachments.length}

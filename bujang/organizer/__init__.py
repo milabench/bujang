@@ -22,7 +22,8 @@ Write one::
         def paths(self, job):
             return [f"{time.strftime('%Y-%m', time.localtime(job.created))}/{job.id}"]  # import time
 
-and plug it in with the entry point group ``bujang.organizers`` (an installed package) or the
+and plug it in with a plugin (``Plugin.organizers()``, see `bujang.plugin`), the entry point group
+``bujang.organizers`` (an installed package) or the
 ``organizers`` setting of the user config (``module:Class``, ``path/to/file.py:Class`` or
 ``path/to/file.py``: every Organizer subclass in it). bujang only adds and removes symlinks that
 point into ``jobs/``: other files in an organizer folder are left alone.

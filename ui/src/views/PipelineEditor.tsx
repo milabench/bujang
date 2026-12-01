@@ -40,7 +40,7 @@ export interface PipelineTemplateFileData {
 
 // Profile names repeat between clusters and between the node types of a cluster (1-gpu, 4-gpu, ...):
 // jobs reference "<cluster>/<node>/<name>" ("<cluster>/<name>" for profiles without a node type)
-const profileKey = (profile?: SlurmProfile): string => {
+export const profileKey = (profile?: SlurmProfile): string => {
     if (!profile) return '';
     const cluster = profile.cluster || 'mila';
     return profile.node ? `${cluster}/${profile.node}/${profile.name}` : `${cluster}/${profile.name}`;
@@ -59,7 +59,7 @@ const findProfile = (value: string | undefined, profiles: SlurmProfile[]): Slurm
         && (node === undefined || p.node === node));
 };
 
-const profileLabel = (p: SlurmProfile) =>
+export const profileLabel = (p: SlurmProfile) =>
     `${p.cluster || 'mila'} / ${p.name}${p.node ? ` (${p.node})` : ''}${p.executor === 'ssh' ? ' - ssh' : ''}`;
 
 type Path = number[];
@@ -117,7 +117,7 @@ const changeType = (node: PipelineNode, type: NodeType, fallback: { script: stri
 };
 
 const TYPE_LABEL: Record<NodeType, string> = { job: 'Job', sequential: 'Sequential', parallel: 'Parallel' };
-const TYPE_COLOR: Record<NodeType, string> = {
+export const TYPE_COLOR: Record<NodeType, string> = {
     job: 'var(--color-pipeline-job-border)',
     sequential: 'var(--color-pipeline-seq-border)',
     parallel: 'var(--color-pipeline-par-border)',

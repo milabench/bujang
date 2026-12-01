@@ -23,7 +23,7 @@
 partitions:
   description: one profile per partition, at its per-job maximum (time included)
   profiles:
-    unkillable:
+    unkillable-gpu:
     - --partition=unkillable
     - --nodes=1
     - --ntasks=1

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,6 +19,18 @@ def default_user_config_dir() -> str:
     """$XDG_CONFIG_HOME/bujang, else ~/.config/bujang"""
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
     return os.path.join(base, "bujang")
+
+
+# The MCP server's default instructions (the `mcp_instructions` setting replaces them)
+DEFAULT_MCP_INSTRUCTIONS = (
+    "Submit and monitor Slurm jobs on the clusters known to bujang. "
+    "A person watches what you do on the bujang Agent Activity page: call `log_note` to state your plan "
+    "before submitting, and your findings once jobs finish. Every action that changes something needs a "
+    "`reason`. Prefer existing templates and profiles (`list_templates`, `list_profiles(cluster)`) over "
+    "handwritten scripts. Jobs take minutes to hours: use `wait_for_job` or check back with `job_status` instead "
+    "of polling in a tight loop. Read logs with `job_logs(grep=...)` to find errors without reading everything. "
+    "Set the experiment fields at submit time to group jobs together"
+)
 
 
 @dataclass
@@ -57,6 +70,10 @@ class BujangConfig:
     # script folder (<dir>/<cluster>/*.sh, <dir>/<cluster>/pipeline/*.json), searched first and
     # written by /save-template and /pipeline/template/save. None: <local_cache>/scripts
     cluster_scripts: str | None = None
+    # List the example scripts / pipelines (the built-in ones, and the files named *_example* of the
+    # other folders) in the template and pipeline lists. Off: hidden from the lists, still found by
+    # name. The saved ones (cluster_scripts) are always listed
+    show_examples: bool = True
     # Organizers keeping <local_cache>/<name>/ views of jobs/ (bujang.organizer, bujang.server.organize). None: the
     # built-in ones (clusters, experiments) and the installed ones (entry points `bujang.organizers`);
     # else a list of names, "module:Class", "file.py[:Class]" (relative to user_config_dir) or
@@ -152,6 +169,12 @@ class BujangConfig:
     # URL of the MCP endpoint shown in the UI when this app does not mount it itself (e.g. the
     # host runs it on its own port), None: unknown (`mcp_server.serve_in_background` reports it)
     mcp_url: str | None = None
+    # What the agents are told when they connect to the MCP server (how to use the tools, what to log,
+    # house rules). None or blank: DEFAULT_MCP_INSTRUCTIONS. Settings page, MCP card
+    mcp_instructions: str | None = None
+    # The default layout of the Overview tab of the jobs ({"panels": [...]}, see bujang.server.overview),
+    # used when no saved layout (experiment, script) nor plugin gives one. None: the built-in one
+    overview_layout: dict | None = None
 
     # Anything else a host wants to keep with the config
     extra: dict = field(default_factory=dict)
@@ -243,4 +266,6 @@ def _parse(value: str, current, annotation):
         return float(value)
     if isinstance(current, int) or annotation.startswith("int"):
         return int(value)
+    if annotation.startswith("dict"):
+        return json.loads(value) if value.strip() else None
     return value

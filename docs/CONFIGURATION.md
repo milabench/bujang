@@ -94,6 +94,11 @@ They are searched in this order, and the first file with a name wins:
 A pipeline names its scripts by file name (`run.sh`); `<cluster>/run.sh` picks one cluster's copy.
 Files starting with `_` are helpers the scripts source, not listed.
 
+The examples (bujang's built-in scripts and pipelines, and the files named `*_example*`, such as
+the Mila plugin's) can be left out of the lists: `show_examples: false` (Settings page, Folders card).
+They are still found by name, so the pipelines and jobs using them keep working. The scripts saved
+from the UI are always listed.
+
 See [Job scripts](SCRIPTS.md) for the `# {START}` / `# {END}` placeholders and the script
 arguments, and [Examples](EXAMPLES.md) for the scripts and pipelines that come with bujang and the
 Mila plugin.
@@ -139,6 +144,9 @@ environment variable. The common ones:
 |---|---|---|
 | `local_cache` | `~/.local/share/bujang` | the job folder on this machine (`bujang init`) |
 | `workdir` | `~/scratch/bujang` | job folders on the clusters that do not set `remote_folder` |
+| `show_examples` | `true` | list the example scripts and pipelines (built-in, `*_example*`); `false`: hidden from the lists, still found by name |
+| `mcp_instructions` | built-in text | what the MCP server tells an agent when it connects (Settings page, Agents card; at most 4000 characters); empty: the built-in instructions |
+| `overview_layout` | built-in | the default layout of the Overview tab of the jobs (`{panels: [...]}`, see [Overview layout](JOB_FOLDER.md#overview-layout)); a layout saved for an experiment or a script, or given by a plugin, wins over it |
 | `default_cluster` | the first one | cluster used when a request does not name one |
 | `plugins` | all installed | plugins to load, `BUJANG_PLUGINS=mila`; empty: none |
 | `sync_interval` | `30` | seconds between two syncs of a cluster with unfinished jobs (see [Sync and book keeping](SYNC.md)) |
@@ -152,7 +160,7 @@ environment variable. The common ones:
 | `early_sync_timeout` | `300` | seconds the early sync (compute node → this machine) may take |
 | `attachment_max_mb` | `100` | files attached to a submission, in all, `0`: no limit |
 | `experiment_argument` | `EXPERIMENT` | script argument that names the experiment of a job |
-| `organizers` | `clusters`, `experiments` | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
+| `organizers` | `clusters`, `experiments`, then the plugins' | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
 | `artifact_dirs` | `output`, `runs`, `results` | job sub-folders the UI may serve |
 | `secrets_dir` | the job folder | where `secrets.toml` / `.secrets` live |
 

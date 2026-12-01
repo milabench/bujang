@@ -21,6 +21,7 @@ from importlib.metadata import entry_points
 
 from ..organizer import BUILTIN, PIPELINE_KIND, JobInfo, Organizer, safe_segment  # noqa: F401
 from ..organizer.base import _SEGMENT
+from ..plugin import call_hook
 
 log = logging.getLogger("bujang")
 
@@ -34,6 +35,7 @@ def _held():
 
 
 JOBS = "jobs"
+# organizers of installed packages that are not plugins (a plugin gives them with Plugin.organizers())
 ENTRY_POINT_GROUP = "bujang.organizers"
 
 # folders of the local cache that are not organizers
@@ -78,9 +80,28 @@ def _load_file(path: str) -> object:
     return module
 
 
-def _resolve(spec: str, options: dict, base_dir: str | None, defaults: dict) -> list[Organizer]:
+def plugin_organizers(plugins) -> dict[str, object]:
+    """name -> Organizer class or object given by the plugins (`Plugin.organizers()`), the first plugin
+    wins a name"""
+    found: dict[str, object] = {}
+    for plugin, items in call_hook(plugins, "organizers"):
+        for item in items or ():
+            name = getattr(item, "name", None)
+            if not (isinstance(item, Organizer) or (isinstance(item, type) and issubclass(item, Organizer))):
+                log.warning("bujang plugin %s: %r is not an Organizer", plugin.name, item)
+            elif not isinstance(name, str) or not name:
+                log.warning("bujang plugin %s: organizer %r has no name", plugin.name, item)
+            elif name not in found and name not in BUILTIN:
+                found[name] = item
+    return found
+
+
+def _resolve(spec: str, options: dict, base_dir: str | None, defaults: dict, from_plugins: dict) -> list[Organizer]:
     if spec in BUILTIN:
         return [BUILTIN[spec](**{**defaults.get(spec, {}), **options})]
+
+    if spec in from_plugins:
+        return _instantiate(from_plugins[spec], options, f"plugin organizer {spec}")
 
     for ep in entry_points(group=ENTRY_POINT_GROUP):
         if ep.name == spec:
@@ -112,20 +133,22 @@ def _resolve(spec: str, options: dict, base_dir: str | None, defaults: dict) -> 
 
 
 def load_organizers(
-    specs: list | None, *, base_dir: str | None = None, defaults: dict | None = None
+    specs: list | None, *, base_dir: str | None = None, defaults: dict | None = None, plugins=None
 ) -> list[Organizer]:
     """The organizers of the `organizers` setting.
 
-    specs: None, the built-in ones and every installed one (entry points); else a list of names
-    (built-in, entry point), ``module:Class``, ``file.py[:Class]`` (relative to `base_dir`), or
-    ``{use: <one of those>, <option>: <value>}`` (options given to the class). [] turns them off.
+    specs: None, the built-in ones, the ones of the plugins and every installed one (entry points);
+    else a list of names (built-in, plugin, entry point), ``module:Class``, ``file.py[:Class]``
+    (relative to `base_dir`), or ``{use: <one of those>, <option>: <value>}`` (options given to the
+    class). [] turns them off.
     defaults: options of the built-in organizers, by name.
+    plugins: the loaded plugins (`Plugin.organizers()`)
     """
     defaults = defaults or {}
+    from_plugins = plugin_organizers(plugins)
     if specs is None:
-        specs = list(BUILTIN) + sorted(
-            ep.name for ep in entry_points(group=ENTRY_POINT_GROUP) if ep.name not in BUILTIN
-        )
+        specs = list(BUILTIN) + list(from_plugins)
+        specs += sorted(ep.name for ep in entry_points(group=ENTRY_POINT_GROUP) if ep.name not in specs)
 
     organizers, names = [], set()
     for entry in specs:
@@ -142,7 +165,7 @@ def load_organizers(
             try:
                 if not isinstance(spec, str) or not spec:
                     raise ValueError(f"not an organizer: {entry!r}")
-                loaded = _resolve(spec, options, base_dir, defaults)
+                loaded = _resolve(spec, options, base_dir, defaults, from_plugins)
             except Exception as exc:
                 log.warning("bujang organizer %s failed to load: %s", spec, exc)
                 continue

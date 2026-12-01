@@ -72,7 +72,8 @@ organizers:                        # unset: the built-in ones and the installed 
   - {use: experiments, argument: RUN_GROUP}   # options go to the class
 ```
 
-An installed package registers its organizers with the entry point group `bujang.organizers`.
+An installed package gives its organizers from its plugin (`Plugin.organizers()`, see
+`bujang.plugin`); the entry point group `bujang.organizers` is still read.
 A host embedding bujang can pass `Organizer` objects: `BujangConfig(organizers=[ByMonth()])`.
 Folders of the old layout (job folders at the root, `.pipelines/`) move into `jobs/` the first time
 bujang starts.
@@ -117,17 +118,114 @@ set `artifact_sandbox: false` for reports you trust.
 The JSONL files of these folders (`*.jsonl`, `*.ndjson`, `*.data`) feed the
 **Overview** tab of the job logs page, which plots them with Vega-Lite (what Altair produces):
 
-* `GET /api/slurm/jobs/<job id>/data`: the files, each with its events and fields (type, count,
-  min / max or the distinct values), cached until the file changes.
+* `GET /api/slurm/jobs/<job id>/data`: the files, each with the processor that read it and its
+  events (the `type` of the lines), each with its role and its fields (type, count, min / max or
+  the distinct values), cached until the file changes.
 * `GET /api/slurm/jobs/<job id>/data/rows?files=output/*.data&event=data&fields=rate,test&limit=50000`:
   the rows as a JSON array, each with `_file` and `_name` (the file name without its suffix).
   `files` takes comma separated paths or glob patterns, all files when absent; `require=rate` keeps
-  only the rows that have these fields (the others do not count in `limit`).
+  only the rows that have these fields (the others do not count in `limit`); `role=log` keeps the
+  rows of one role (comma separated).
 
-An event record `{"event": "data", "data": {...}}` becomes the row `{"event": "data", ...}`;
-nested values keep their nesting, so a field reads `gpudata.0.power`. The rows URL is a data source
-for Altair as is:
+Any JSON object per line works. The lines are grouped by their `type` (`event` when there is no
+`type`); the values of `data` are spread next to the other keys, so the line
+`{"time": 1764597960.1, "type": "train", "data": {"loss": 0.4}}` becomes the row
+`{"time": 1764597960.1, "type": "train", "loss": 0.4}`. Nested values keep their nesting, so a field
+reads `gpudata.0.power`. The rows URL is a data source for Altair as is:
 
 ```python
-alt.Chart(alt.Data(url=".../api/slurm/jobs/<job id>/data/rows?event=data", format=alt.DataFormat(type="json")))
+alt.Chart(alt.Data(url=".../api/slurm/jobs/<job id>/data/rows?event=train", format=alt.DataFormat(type="json")))
 ```
+
+Each event has a **role**: `metric` (plotted), `log` (the log view) or `other` (neither). A
+`logging` record (a `level` and a `message`, or the type `log`) is a log, the events `line`,
+`config`, `meta`, `start`, `end`, `stop` and `error` are `other`, the rest is `metric`.
+
+These are the rules of the generic processor. A plugin reads files of another shape with a
+processor of its own (`Plugin.jsonl_processors()`): the first one whose `match()` takes a file
+reads it, the generic one reads the others.
+
+```python
+from bujang.plugin import LOG, METRIC, OTHER, JsonlProcessor, Plugin
+
+
+class Bench(JsonlProcessor):
+    name = "bench"
+
+    def match(self, path, first):  # first: the first JSON object of the file, or None
+        return first is not None and "kind" in first
+
+    def unwrap(self, record):  # (event, row) of a line, None to skip it
+        return record["kind"], record.get("values", {})
+
+    def role(self, event, row):  # the schema takes the role of an event's first row
+        return LOG if event == "note" else METRIC
+
+
+class MyPlugin(Plugin):
+    def jsonl_processors(self):
+        return [Bench]
+```
+
+### Overview layout
+
+The Overview tab shows panels: the log view (the rows of role `log`) and charts. Its layout is JSON:
+
+```json
+{"panels": [
+  {"kind": "logs", "title": "Logs", "levels": ["info", "warning", "error"]},
+  {"kind": "chart", "title": "Loss", "event": "train", "x": "step", "y": "loss"},
+  {"kind": "chart", "event": "test", "files": "output/*.jsonl", "spec": {"mark": "bar", "encoding": {}}}
+]}
+```
+
+A chart draws the rows of its `event` (of its `files`, all when absent) with a Vega-Lite `spec`
+(its data is the named dataset `rows`), or with the fields of the chart builder (`mark`, `x`, `y`,
+`aggregate`, `color`, `column`, `row`, `log_x`, `log_y`, `zero`); with neither, the page picks the
+fields. The layout of a job is the first of:
+
+1. the one saved for its **experiment**
+2. the one saved for its **script**: the template it was submitted from (`meta/template.txt`,
+   `mila/mnist.sh` is `mnist`), else its job name (its id without the `_<8 characters>` suffix)
+3. the one of a **plugin** (`Plugin.overview_layout(job, data)`; None leaves the job to the next)
+4. the **`overview_layout` setting** ([Configuration](CONFIGURATION.md))
+5. the built-in one: the log view when the job has logs, then a chart per plotted event
+
+On the job page, the Overview tab shows where the layout comes from. **Edit** moves and removes
+panels, **Add to layout** (under the chart of the explorer below the panels) adds the chart being
+built, and the layout is then saved for the experiment, for the script, or as the default (the
+setting); **Reset** removes the layout saved for the experiment or the script.
+
+* `GET /api/slurm/jobs/<job id>/overview/layout`: `{layout, source: {kind, name}, keys: {experiment,
+  script}}`; `source` says where it comes from, `keys` what a layout can be saved for.
+* `GET /api/slurm/overview/layouts`: the saved ones; `POST /api/slurm/overview/layouts`
+  `{"scope": "experiment" | "script", "key": ..., "layout": {...}}` saves one, `"layout": null`
+  removes it. They are kept in `state.db` (`overview_layouts`).
+
+### Writing JSONL data
+
+`bujang.logs` writes these lines from a job. It uses the standard library only, so a job installs
+bujang without the server: `pip install --no-deps bujang`. One line per call, `time` in epoch
+seconds, the values in `data`:
+
+```python
+from bujang.logs import event, setup_jsonl
+
+event("train", epoch=1, step=100, loss=0.42)  # $BUJANG_OUTPUT_DIR/data.jsonl
+event("test", {"accuracy": 0.98})
+# {"time": 1764597960.123, "type": "train", "data": {"epoch": 1, "step": 100, "loss": 0.42}}
+
+setup_jsonl()  # optional: the `logging` records to $BUJANG_OUTPUT_DIR/log.jsonl (type "log")
+```
+
+* `event()` does not go through `logging`; `setup_events(path, static={"rank": 0})` chooses its file
+  (and values added to every line), `JsonlWriter(path)` writes a file of your own.
+* `setup_jsonl()` adds a `logging` handler (on the root logger by default) writing the same shape,
+  with `level`, `logger`, `message` and `exception` next to `data`; `extra={"type": "gpu", "data":
+  {...}}` sets the type and the values of a record, the other `extra=` fields go in `data`.
+* Both write to `$BUJANG_OUTPUT_DIR` (the current folder outside a job), one file per process:
+  `data.<rank>.jsonl` when the job has several (`RANK` / `WORLD_SIZE`, `SLURM_PROCID` / `SLURM_NTASKS`).
+* NaN and infinities, not JSON, are written as the strings `"nan"`, `"inf"`, `"-inf"`.
+
+The Mila MNIST example ([bujang_example](https://github.com/milabench/bujang_example), `mnist/train.py`)
+writes `train`, `test` and `epoch` events this way.

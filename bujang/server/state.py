@@ -12,6 +12,8 @@
   removed when it ends. ``task_runs``: their history (how long, how it ended, what it moved), kept
   ``task_history_days`` days. ``sync_queue``: the tickets of the rsyncs waiting for their cluster
   (one rsync per cluster at a time, first come first served). See :mod:`bujang.server.janitor`.
+* ``overview_layouts``: the layouts of the Overview tab saved for an experiment or a script
+  (:mod:`bujang.server.overview`). Kept across index rebuilds.
 
 The tables are on a ``MetaData`` of their own (``STATE_METADATA``), not on ``bujang.models.Base``: they
 belong to the local cache, never to a host's database or its migrations. The file is always SQLite: WAL,
@@ -158,6 +160,16 @@ periodic_table = Table(
     Column("result", Text),
 )
 
+# the Overview layout saved for an experiment or a script (bujang.server.overview)
+overview_layouts_table = Table(
+    "overview_layouts",
+    STATE_METADATA,
+    Column("scope", Text, primary_key=True),
+    Column("key", Text, primary_key=True),
+    Column("layout", Text, nullable=False),
+    Column("updated", Float),
+)
+
 # derived from jobs/: dropped and rebuilt when INDEX_VERSION changes
 jobs_table = Table(
     "jobs",
@@ -193,7 +205,15 @@ links_table = Table(
     Index("links_job", "jr_job_id"),
 )
 
-_KEPT_TABLES = (kv_table, activity_table, tasks_table, task_runs_table, sync_queue_table, periodic_table)
+_KEPT_TABLES = (
+    kv_table,
+    activity_table,
+    tasks_table,
+    task_runs_table,
+    sync_queue_table,
+    periodic_table,
+    overview_layouts_table,
+)
 _INDEX_TABLES = (jobs_table, links_table)
 
 _JSON_COLUMNS = ("info", "acc", "agent", "groups")
@@ -480,6 +500,42 @@ class StateDB:
         )
         with self.read() as conn:
             return [r[0] for r in conn.execute(stmt)]
+
+    #
+    # Overview layouts saved for an experiment or a script
+    #
+    def overview_layout(self, scope: str, key: str) -> dict | None:
+        row = self._first(
+            select(overview_layouts_table.c.layout).where(
+                overview_layouts_table.c.scope == scope, overview_layouts_table.c.key == key
+            )
+        )
+        return None if row is None else _loads(row[0])
+
+    def overview_layouts(self) -> list[dict]:
+        stmt = select(overview_layouts_table).order_by(overview_layouts_table.c.scope, overview_layouts_table.c.key)
+        with self.read() as conn:
+            return [
+                {"scope": r.scope, "key": r.key, "layout": _loads(r.layout), "updated": r.updated}
+                for r in conn.execute(stmt)
+            ]
+
+    def save_overview_layout(self, scope: str, key: str, layout: dict | None):
+        """Save the layout of (scope, key); None removes it"""
+        where = (overview_layouts_table.c.scope == scope, overview_layouts_table.c.key == key)
+        with self.write() as conn:
+            if layout is None:
+                conn.execute(delete(overview_layouts_table).where(*where))
+                return
+            stmt = sqlite_insert(overview_layouts_table).values(
+                scope=scope, key=key, layout=json.dumps(layout), updated=time.time()
+            )
+            conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["scope", "key"],
+                    set_={"layout": stmt.excluded.layout, "updated": stmt.excluded.updated},
+                )
+            )
 
     def job_groups(self) -> dict[str, int]:
         """The manual groups of the jobs (meta/groups.txt) and their number of jobs"""

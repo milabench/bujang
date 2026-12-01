@@ -31,9 +31,10 @@ import logging
 import os
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
-from pathlib import Path
 
 import yaml
+
+from ..plugin import Plugin, plugin_dir  # noqa: F401  (plugin_dir: kept importable from here)
 
 log = logging.getLogger("bujang")
 
@@ -46,16 +47,17 @@ _LAYOUT = ("clusters.yaml", "clusters.yml", "profiles.yaml", "profiles.yml")
 _CONFIG_KEYS = ("clusters", "profiles", "scripts", "global_scripts")
 
 
-@dataclass
-class BujangPlugin:
-    """A distribution shipping cluster configuration: `config_dir` has the config directory layout.
+@dataclass(repr=False)
+class BujangPlugin(Plugin):
+    """A plugin made of configuration only (see `bujang.plugin.Plugin` for the hooks): `config_dir` has
+    the config directory layout.
 
     `ssh_config`: optional ~/.ssh/config entries for the ssh aliases of its clusters, installed by
     `bujang ssh install` (ALL_CAPS_WITH_UNDERSCORE tokens are placeholders filled at install).
     """
 
-    name: str
-    config_dir: str
+    name: str = ""
+    config_dir: str | None = None
     version: str | None = None
     ssh_config: str | None = None
 
@@ -95,9 +97,18 @@ class ConfigSource:
 #
 # Plugins
 #
-def _as_plugin(name: str, obj, version=None) -> BujangPlugin:
-    """Entry point object -> BujangPlugin: a plugin, a dict, a path, a module, or a callable returning one"""
-    if isinstance(obj, BujangPlugin):
+def _as_plugin(name: str, obj, version=None) -> Plugin:
+    """Entry point object -> Plugin: a Plugin (class or object), a dict, a path, a module, or a callable
+    returning one"""
+    if isinstance(obj, type) and issubclass(obj, Plugin):
+        obj = obj()
+    if isinstance(obj, Plugin):
+        obj.name = obj.name or name
+        if obj.version is None:
+            obj.version = version
+        for attr in ("config_dir", "ssh_config"):
+            if getattr(obj, attr, None) is not None:
+                setattr(obj, attr, str(getattr(obj, attr)))
         return obj
     if isinstance(obj, dict):
         ssh = obj.get("ssh_config")
@@ -122,7 +133,7 @@ def _as_plugin(name: str, obj, version=None) -> BujangPlugin:
     raise TypeError(f"Plugin {name}: cannot read {obj!r}")
 
 
-def discover_plugins(names: list[str] | None = None) -> list[BujangPlugin]:
+def discover_plugins(names: list[str] | None = None) -> list[Plugin]:
     """Installed plugins (entry point group `bujang.plugins`), sorted by name.
 
     names: only these plugins; None: all of them; []: none
@@ -252,7 +263,8 @@ def collect_sources(plugins: list[str] | None, config_paths: list[str], user_con
 
     found = discover_plugins(plugins)
     for plugin in found:
-        sources.extend(load_path(plugin.config_dir, kind="plugin", name=plugin.name))
+        if plugin.config_dir:
+            sources.extend(load_path(plugin.config_dir, kind="plugin", name=plugin.name))
 
     if user_config_dir:
         folder = os.path.expanduser(user_config_dir)
@@ -270,7 +282,7 @@ def collect_sources(plugins: list[str] | None, config_paths: list[str], user_con
 @dataclass
 class MergedConfig:
     sources: list[ConfigSource]
-    plugins: list[BujangPlugin]
+    plugins: list[Plugin]
     clusters: dict = field(default_factory=dict)
     cluster_sources: dict = field(default_factory=dict)
 
@@ -338,8 +350,3 @@ class MergedConfig:
             "scripts": self.script_roots(),
             "cluster_scripts": [{"cluster": c, "path": p} for c, p in self.cluster_script_dirs()],
         }
-
-
-def plugin_dir(module_file: str, *parts: str) -> str:
-    """Helper for plugins: a folder next to the plugin module"""
-    return str(Path(module_file).parent.joinpath(*parts))

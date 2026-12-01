@@ -38,7 +38,9 @@ def test_sweep_dialog_files_schedule(tmp_path):
             "type": "parallel",
             "name": "sweep",
             "label": f"{name} LR={{LR}}",
-            "jobs": [{"type": "job", "script": f"{name}.sh", "profile": f"{cluster}/{name}", "env": env} for env in envs],
+            "jobs": [
+                {"type": "job", "script": f"{name}.sh", "profile": f"{cluster}/{name}", "env": env} for env in envs
+            ],
         },
         "job_id": None,
     }
@@ -52,3 +54,51 @@ def test_sweep_dialog_files_schedule(tmp_path):
     assert [s["dependency"] for s in scheduler.slurm] == [[], []]
     for submitted, env in zip(scheduler.slurm, envs):
         assert f"\nexport LR={env['LR']}\n" in submitted["script"]
+
+
+def test_sweep_dialog_steps_schedule(tmp_path):
+    """Arguments put in steps: a sequential pipeline, step 1 one job (PREPARE=1), step 2 a parallel group of
+    the swept values (PREPARE back to its value of the other steps), each job with the profile picked for it"""
+    bujang = _bujang(tmp_path, plugins=[], clusters={"alpha": {}})
+    name, cluster = "train_sweep", "alpha"
+    script = SCRIPT.replace("export BS=32\n", "export BS=32\nexport PREPARE=0\n")
+
+    assert bujang.save_template({"name": f"{cluster}/{name}.sh", "content": script})["success"]
+    assert bujang.save_profile({"name": name, "cluster": cluster, "sbatch_args": ["--cpus-per-task=2"]})["success"]
+    assert bujang.save_profile({"name": "gpu", "cluster": cluster, "sbatch_args": ["--gres=gpu:1"]})["success"]
+    job = {"type": "job", "script": f"{name}.sh"}
+    pipeline = {
+        "name": name,
+        "type": "pipeline",
+        "definition": {
+            "type": "sequential",
+            "name": "main",
+            "jobs": [
+                {**job, "profile": f"{cluster}/{name}", "env": {"LR": "0.1", "BS": "32", "PREPARE": "1"}},
+                {
+                    "type": "parallel",
+                    "name": "LR_BS",
+                    "label": f"{name} LR={{LR}} BS={{BS}}",
+                    "jobs": [
+                        {**job, "profile": f"{cluster}/gpu", "env": {"LR": lr, "BS": bs, "PREPARE": "0"}}
+                        for lr in ("0.1", "0.01")
+                        for bs in ("32", "64")
+                    ],
+                },
+            ],
+        },
+        "job_id": None,
+    }
+    assert bujang.pipeline_save(pipeline) == {"status": "ok"}
+
+    _, scheduler = _schedule(bujang, name)
+    prepare, *train = scheduler.slurm
+    assert len(train) == 4
+    assert "\nexport PREPARE=1\n" in prepare["script"]
+    assert "--cpus-per-task=2" in prepare["sbatch_args"]
+    assert prepare["dependency"] == []
+    for submitted in train:
+        assert "\nexport PREPARE=0\n" in submitted["script"]
+        assert "--gres=gpu:1" in submitted["sbatch_args"]
+        # every training job waits on the preparation only
+        assert len(submitted["dependency"]) == 1

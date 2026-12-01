@@ -36,9 +36,10 @@ from ..config import BujangConfig
 from ..errors import BujangError
 from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
+from ..plugin import jsonl_processors
 from ..sshlogin import LoginManager
 from . import janitor as J
-from . import jsonldata, migration
+from . import jsonldata, migration, overview
 from . import periodic as P
 from . import slurm as S
 from .agent import AgentLog, read_tag
@@ -55,7 +56,7 @@ from .scheduled import CHECKER_JOB_ID, ScheduledJobs
 from .secrets import SECRET_NAME, SecretStore, create_default_store, mask_value, resolve_secrets
 from .settings import SettingsService
 from .slurm import ClusterContext
-from .sources import ConfigSource, MergedConfig, collect_sources, resolve_clusters
+from .sources import DEFAULTS_DIR, ConfigSource, MergedConfig, collect_sources, resolve_clusters
 from .state import FILENAME as STATE_FILE
 from .state import StateDB
 from .templates import Templates
@@ -165,6 +166,7 @@ class Bujang:
             config.organizers,
             base_dir=os.path.expanduser(config.user_config_dir) if config.user_config_dir else None,
             defaults={"experiments": {"argument": config.experiment_argument}},
+            plugins=plugins,
         )
         local_folders = {c.local_folder for c in self.clusters.values()} | {"."}
         try:
@@ -212,12 +214,16 @@ class Bujang:
             lambda: list(self.clusters),
             lambda: self.default_cluster_name or "default",
             lambda: self.config_sources.cluster_script_dirs(),
+            show_examples=lambda: self.config.show_examples,
+            builtin_root=DEFAULTS_DIR,
         )
         self.agent = AgentLog(self.local_cache, self.state)
         # the local cache is in a git repository (POST /job/save), found on first use
         self._in_git: bool | None = None
         # schema of the JSONL files of the artifact folders (GET /jobs/<jr>/data)
         self.data_schemas = jsonldata.SchemaCache()
+        # the processors of the plugins, tried before the generic one (Plugin.jsonl_processors)
+        self.jsonl_processors = jsonl_processors(self.config_sources.plugins)
         self.scheduled = ScheduledJobs(self)
         # the background tasks (sync, book keeping, ...): rows of state.db, run by start()
         self.periodic = Periodic(self)
@@ -289,6 +295,7 @@ class Bujang:
         """Read the cluster configuration again (plugins, user files, explicit config)"""
         sources, plugins = collect_sources(self.config.plugins, self.config.config_paths, self.config.user_config_dir)
         self.config_sources = MergedConfig.merge(sources + self._explicit_sources(), plugins)
+        self.jsonl_processors = jsonl_processors(plugins)
         self.clusters = S.clusters_from_dict(self.config_sources.clusters, None, self.config.workdir)
         self._setup_local_clusters()
         if self.default_cluster_name not in self.clusters:
@@ -1658,6 +1665,7 @@ class Bujang:
                     mf.write(cluster_name)
                 self._save_submitted_script(meta_dir, script_content)
                 self._save_experiment(meta_dir, data.get("experiment"))
+                overview.save_template_name(meta_dir, data.get("template"))
                 self._save_label(meta_dir, label)
                 self._organize_job(jr_job_id)
 
@@ -1787,7 +1795,11 @@ class Bujang:
             # Without placeholders the script is run as is.
             try:
                 resolved_script = S.expand_placeholders(
-                    resolved_script, jr_job_id, remote_dir, scripts_dir=self.scripts_dir, fallback=False,
+                    resolved_script,
+                    jr_job_id,
+                    remote_dir,
+                    scripts_dir=self.scripts_dir,
+                    fallback=False,
                     run_id=data.get("pipeline_id"),
                 )
             except S.PlaceholderError as e:
@@ -1856,6 +1868,7 @@ class Bujang:
                 mf.write(f"ssh {host}")
             self._save_submitted_script(meta_dir, script_content)
             self._save_experiment(meta_dir, data.get("experiment"))
+            overview.save_template_name(meta_dir, data.get("template"))
             self._save_label(meta_dir, label)
             self._organize_job(jr_job_id)
 
@@ -3081,11 +3094,14 @@ class Bujang:
         if not _SAFE_ID.fullmatch(jr_job_id or ""):
             return {"error": "Invalid job id"}, 400
         self._refresh_artifacts(jr_job_id)
+        return self._data_schema(jr_job_id)
+
+    def _data_schema(self, jr_job_id) -> dict:
         files = []
         for rel, path in self._data_files(jr_job_id):
             try:
                 stat = os.stat(path)
-                schema = self.data_schemas.get(path)
+                schema = self.data_schemas.get(path, jsonldata.processor_for(path, self.jsonl_processors))
             except Exception as err:
                 log.debug("jsonl schema of %s failed", path, exc_info=True)
                 files.append({"path": rel, "error": str(err)})
@@ -3098,11 +3114,12 @@ class Bujang:
             "truncated": len(files) >= MAX_ARTIFACTS,
         }
 
-    def data_rows(self, jr_job_id, files=None, event=None, fields=None, limit=None, require=None):
+    def data_rows(self, jr_job_id, files=None, event=None, fields=None, limit=None, require=None, role=None):
         """The rows of the JSONL files of a job as a JSON array (a Vega-Lite / Altair data url).
 
         `files`: comma separated paths or glob patterns (relative to the job folder, all files when
-        absent); `event`: comma separated events to keep; `fields`: comma separated dotted fields to
+        absent); `event`: comma separated events to keep; `role`: comma separated roles to keep
+        (metric, log, other: `log` for the log view); `fields`: comma separated dotted fields to
         keep; `require`: comma separated dotted fields a row must have; `limit`: the number of rows
         (default 50000). Each row has `_file` and `_name`.
         """
@@ -3113,7 +3130,52 @@ class Bujang:
         except ValueError:
             return {"error": "Invalid limit"}, 400
         selected = jsonldata.select(self._data_files(jr_job_id), files)
-        return jsonldata.rows(selected, events=event, fields=fields, limit=limit, require=require)
+        return jsonldata.rows(
+            selected,
+            events=event,
+            fields=fields,
+            limit=limit,
+            require=require,
+            roles=role,
+            processors=self.jsonl_processors,
+        )
+
+    #
+    # Routes: layout of the Overview tab (see overview)
+    #
+    def overview_layout(self, jr_job_id):
+        """The layout of a job's Overview tab: {"layout", "source": {"kind", "name"}, "keys"}. `source`:
+        where it comes from (experiment, script, plugin, setting, default); `keys`: the experiment
+        and script a layout can be saved for (POST /overview/layouts)"""
+        if not _SAFE_ID.fullmatch(jr_job_id or ""):
+            return {"error": "Invalid job id"}, 400
+        folder = self.job_dir(jr_job_id)
+        if not os.path.isdir(folder):
+            return {"error": f"Job {jr_job_id} not found"}, 404
+        return overview.resolve(
+            JobInfo(jr_job_id, folder),
+            self._data_schema(jr_job_id),
+            self.state.overview_layout,
+            plugins=self.config_sources.plugins,
+            setting=self.config.overview_layout,
+        )
+
+    def overview_layouts(self):
+        """The layouts saved for an experiment or a script"""
+        return self.state.overview_layouts()
+
+    def overview_layouts_save(self, body):
+        """Save the layout of an experiment or a script: {"scope", "key", "layout"}; `layout` null
+        removes it (the next source of the job's layout is used)"""
+        if not isinstance(body, dict):
+            return {"error": 'expected {"scope", "key", "layout"}'}, 400
+        try:
+            scope, key = overview.validate_key(body.get("scope"), body.get("key"))
+            layout = None if body.get("layout") is None else overview.validate(body["layout"])
+        except ValueError as exc:
+            return {"error": str(exc)}, 400
+        self.state.save_overview_layout(scope, key, layout)
+        return {"success": True, "scope": scope, "key": key, "removed": layout is None}
 
     #
     # Routes: organizers
@@ -3449,6 +3511,8 @@ class Bujang:
                     "experiment": experiment,
                     "started": os.path.getmtime(path),
                     "status": "submitted",
+                    # last known state of its jobs (saved by pipeline_run_status), None when never checked
+                    **self._read_run_state(run_id),
                 }
 
         for run_id, entry in self._pipeline_submissions.items():
@@ -3496,6 +3560,7 @@ class Bujang:
                 traceback.print_exc()
                 progress = {"state": "unknown", "steps": _run_steps(run["definition"]), "log": f"error: {e}"}
             self._pipeline_status_cache[run_id] = (time.time(), progress)
+            self._write_run_state(run_id, progress)
             # the run folder keeps a copy of the log of the clusters
             if progress.get("log") and not progress["log"].startswith("error: "):
                 try:
@@ -3506,6 +3571,26 @@ class Bujang:
 
         response.update(progress)
         return response
+
+    def _read_run_state(self, run_id):
+        """{"state", "checked"} of run_state.json in the run folder: what the runs list shows"""
+        try:
+            with open(os.path.join(self.run_folder(run_id), "run_state.json")) as fp:
+                data = json.load(fp)
+            return {"state": data.get("state"), "checked": data.get("checked")}
+        except (OSError, ValueError, AttributeError):
+            return {"state": None, "checked": None}
+
+    def _write_run_state(self, run_id, progress):
+        """Keep the state of a run in its folder: the runs list shows it without asking the clusters"""
+        state = progress.get("state")
+        if not state or state == "unknown":
+            return
+        try:
+            with open(os.path.join(self.run_folder(run_id), "run_state.json"), "w") as fp:
+                json.dump({"state": state, "checked": time.time()}, fp)
+        except OSError:
+            pass
 
     def pipeline_run_template(self, name, body=None):
         context = (body or {}).get("context", {})

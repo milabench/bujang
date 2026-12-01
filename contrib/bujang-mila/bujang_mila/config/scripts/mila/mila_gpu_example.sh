@@ -7,7 +7,7 @@
 #SBATCH --mem=16G
 #SBATCH --time=1:00:00
 #
-# Mila - MNIST on one GPU (mnist/main.py of pytorch/examples).
+# Mila - MNIST on one GPU (mnist/train.py of milabench/bujang_example).
 #
 # Shows:
 #   - the workspace: the code, MNIST and the virtualenv go to $BUJANG_WORKSPACE_DIR
@@ -16,8 +16,10 @@
 #   - PREPARE=1: the setup only, no training, e.g. on a CPU node first so the GPU time goes to the
 #     training: step 1 of mila_split_example (profile mila/partitions/unkillable-cpu, which drops
 #     the GPU of the #SBATCH lines), then the same script with PREPARE=0 on a GPU finds it all there.
-#   - the results: output/ ($BUJANG_OUTPUT_DIR: the model, train.log, metrics.txt) comes back to
-#     your machine with the job folder.
+#   - the results: output/ ($BUJANG_OUTPUT_DIR) comes back to your machine with the job folder:
+#     data.jsonl, the training data (loss, accuracy, samples/s) that train.py writes with
+#     bujang.logs, plotted by the Overview tab of the job page; log.jsonl, its messages. The model
+#     is not a result to sync back: it goes to $BUJANG_WORKSPACE_DIR/checkpoints.
 #   - the #SBATCH defaults for this cluster. The profile picked in the UI wins over them. The
 #     mila/partitions/<partition> profiles ask for the most a job of each partition may use:
 #     unkillable (1 GPU, 6 CPUs, 32G, 2 days, highest priority), main (2 GPUs, 8 CPUs, 48G, 5 days),
@@ -45,22 +47,22 @@ set -euo pipefail
 
 # ---- Script
 # what the run sets up in its workspace (~/scratch/workspace/<run>, kept on the cluster, not synced)
-REPO_URL=https://github.com/pytorch/examples.git
-REPO_REF=acc295dc7b90714f1bf47f06004fc19a7fe235c4   # a commit: the flags of mnist/main.py may change
-PACKAGES="torch torchvision"
+REPO_URL=https://github.com/milabench/bujang_example.git
+REPO_REF=main
+# bujang.logs uses the standard library only: bujang goes in without its server dependencies
+PACKAGES="torch torchvision argklass"
+BUJANG="bujang>=0.1.13"
 DATA_URL=https://ossci-datasets.s3.amazonaws.com/mnist
 DATA_FILES="train-images-idx3-ubyte train-labels-idx1-ubyte t10k-images-idx3-ubyte t10k-labels-idx1-ubyte"
-CODE=$BUJANG_WORKSPACE_DIR/pytorch-examples-${REPO_REF:0:12}
+CODE=$BUJANG_WORKSPACE_DIR/bujang_example
 DATA=$BUJANG_WORKSPACE_DIR/data
 VENV=$BUJANG_WORKSPACE_DIR/venv-mnist
 
-# the code at REPO_REF (one commit), unless already there
+# the code at REPO_REF (one commit), fetched again by each step: a branch moves
 fetch_code() {
-    [ -d "$CODE" ] && return
-    rm -rf "$CODE.tmp" && git init --quiet "$CODE.tmp"
-    git -C "$CODE.tmp" fetch --quiet --depth 1 "$REPO_URL" "$REPO_REF"
-    git -C "$CODE.tmp" checkout --quiet FETCH_HEAD
-    mv "$CODE.tmp" "$CODE"
+    [ -d "$CODE/.git" ] || git init --quiet "$CODE"
+    git -C "$CODE" fetch --quiet --depth 1 "$REPO_URL" "$REPO_REF"
+    git -C "$CODE" checkout --quiet --force FETCH_HEAD
 }
 
 # MNIST uncompressed in <DATA>/MNIST/raw: torchvision finds it there and downloads nothing
@@ -80,25 +82,24 @@ make_venv() {
     [ -x "$VENV/bin/python" ] || uv venv --quiet --python 3.12 "$VENV"
     # shellcheck disable=SC2086  # PACKAGES is a list
     uv pip install --quiet --python "$VENV/bin/python" $PACKAGES
+    uv pip install --quiet --python "$VENV/bin/python" --no-deps "$BUJANG"
 }
 
-# mnist/main.py reads ../data and saves mnist_cnn.pt in the current folder: it runs in output/
-train() (   # a subshell: the cd stays in it
-    local args=(--epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --lr "$LEARNING_RATE" --save-model)
+# mnist/train.py writes data.jsonl and log.jsonl to $BUJANG_OUTPUT_DIR (synced back), mnist_cnn.pt to
+# $BUJANG_WORKSPACE_DIR/checkpoints (stays on the cluster)
+train() {
+    local args=(--data "$DATA" --epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --lr "$LEARNING_RATE" --save-model)
     if [ "$DRY_RUN" = 1 ]; then args+=(--dry-run); fi
-    ln -sfn "$DATA" "$BUJANG_JOB_DIR/data"
-    cd "$BUJANG_OUTPUT_DIR"
     export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
-    "$VENV/bin/python" "$CODE/mnist/main.py" "${args[@]}" 2>&1 | tee train.log
-    grep "^Test set" train.log | tee metrics.txt
-)
+    "$VENV/bin/python" "$CODE/mnist/train.py" "${args[@]}"
+}
 
 # ---- Flow
 # 1. setup: what a PREPARE=1 step of the run did is kept; steps setting up together wait for each other
 exec 9> "$BUJANG_WORKSPACE_DIR/setup.lock" && flock -w 1800 9
 fetch_code
-fetch_data
 make_venv
+fetch_data
 exec 9>&-
 git -C "$CODE" log -1 --format="%H %s" | tee "$BUJANG_OUTPUT_DIR/commit.txt"
 

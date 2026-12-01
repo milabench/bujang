@@ -116,7 +116,8 @@ The UI's Settings page (`/settings`) shows and edits what `bujang init`, `bujang
 `bujang secret` manage, through the same code:
 
 * **Folders**: the job folder (`local_cache`, applies at the next start), the default remote workdir
-  (`workdir`, applies now), each cluster's `remote_folder` and where it comes from, the user file
+  (`workdir`, applies now), whether the example scripts and pipelines are listed (`show_examples`,
+  applies now), each cluster's `remote_folder` and where it comes from, the user file
   and the config sources. Saving writes `~/.config/bujang/config.yaml` like `bujang init`. A badge says
   when a `BUJANG_*` variable or the host's code sets the field, so the file has no effect.
 * **Database**: the URL with its password masked, the backend, the row counts of bujang's tables.
@@ -188,7 +189,11 @@ The routes are `GET /api/slurm/janitor` (the overview), `GET /api/slurm/janitor/
 
 `bujang serve` and `bujang dev` serve the MCP endpoint by default, on the same port as the API
 and the UI. Agents submit and monitor jobs through the same code as the UI, and what they do
-shows up on the Agent Activity page:
+shows up on the Agent Activity page. Besides submitting, an agent can save scripts, pipelines and
+profiles for later (`save_template`, `save_pipeline`, `save_profile`, with a `reason`; they refuse
+to replace an existing one unless `overwrite=True`, and are off with `BUJANG_MCP_READONLY`), and
+set up the Overview tab of an experiment's jobs (`get_overview_layout`, `save_overview_layout`, see
+[Overview layout](JOB_FOLDER.md#overview-layout)):
 
 ```bash
 claude mcp add --transport http bujang http://127.0.0.1:8765/mcp --header "X-Agent-Name: my-agent"

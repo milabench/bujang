@@ -121,6 +121,8 @@ export interface SlurmJobsResponse {
 export interface SlurmJobSubmitRequest {
     script: string;
     job_name?: string;
+    /** the template the script came from (meta/template.txt: the script of the Overview layouts) */
+    template?: string;
     sbatch_args?: string[];
     // Script arguments extracted from export statements
     script_args?: Record<string, string>;
@@ -364,6 +366,9 @@ export interface PipelineRunResponse {
 /** submitting: the jobs are being submitted; failed: the submission failed (nothing runs) */
 export type PipelineSubmissionStatus = 'submitting' | 'submitted' | 'failed';
 
+/** State of the jobs of a submitted run */
+export type PipelineRunState = 'running' | 'failing' | 'failed' | 'completed' | 'unknown';
+
 /** A pipeline run in the list of runs */
 export interface PipelineRunSummary {
     run_id: string;
@@ -373,6 +378,10 @@ export interface PipelineRunSummary {
     started: number;
     status: PipelineSubmissionStatus;
     error?: string | null;
+    /** last known state of its jobs (saved each time its progress is read), null when never read */
+    state?: PipelineRunState | null;
+    /** when `state` was read (epoch seconds) */
+    checked?: number | null;
 }
 
 /** A step of a run with its current state (sacct/squeue state, HELD, or the ssh step state) */
@@ -394,7 +403,7 @@ export interface PipelineRunStatus {
     status: PipelineSubmissionStatus;
     error?: string | null;
     // once submitted
-    state?: 'running' | 'failing' | 'failed' | 'completed' | 'unknown';
+    state?: PipelineRunState;
     steps?: PipelineRunStep[];
     log?: string;
     /** the definition the run was started with (the saved pipeline may have changed since) */
@@ -596,12 +605,12 @@ export interface SettingsOrigin {
     path: string | null;
 }
 
-/** One editable field of the user file (local_cache, workdir, database_url). */
-export interface SettingsField {
+/** One editable field of the user file (local_cache, workdir, database_url, show_examples). */
+export interface SettingsField<T = string> {
     /** Value the running server uses (database_url: password masked). */
-    value: string | null;
+    value: T | null;
     /** Value in the user file, null when absent. */
-    file: string | null;
+    file: T | null;
     origin: SettingsOrigin;
     /** Name of the BUJANG_* variable when it is set (it wins over the file). */
     env: string | null;
@@ -616,6 +625,14 @@ export interface SettingsField {
 }
 
 export type SettingsFieldName = 'local_cache' | 'workdir' | 'database_url';
+
+export type SettingsFields = Record<SettingsFieldName, SettingsField> & {
+    show_examples: SettingsField<boolean>;
+    /** What the MCP server tells the agents when they connect (null: general.mcp.default_instructions). */
+    mcp_instructions: SettingsField;
+    /** The default layout of the Overview tab (null: the built-in one). */
+    overview_layout: SettingsField<OverviewLayout>;
+};
 
 export interface SettingsCluster {
     name: string;
@@ -669,6 +686,8 @@ export interface SettingsMcp {
     url: string | null;
     /** Turned off (--no-mcp). */
     disabled: boolean;
+    /** The instructions sent to the agents when mcp_instructions is empty. */
+    default_instructions: string;
 }
 
 export interface SettingsGeneral {
@@ -690,7 +709,7 @@ export interface SettingsInfo {
     writable: boolean;
     read_only_reason: string | null;
     user_file: { path: string | null; exists: boolean; user_config_dir: string | null; error: string | null };
-    fields: Record<SettingsFieldName, SettingsField>;
+    fields: SettingsFields;
     secrets_file: string;
     clusters: SettingsCluster[];
     sources: {
@@ -895,6 +914,55 @@ export interface JobDataField {
     values?: string[] | null;
 }
 
+/** A panel of the Overview tab: the log view, or a chart of an event */
+export type OverviewPanel =
+    | { kind: 'logs'; title?: string; levels?: string[]; files?: string }
+    | {
+        kind: 'chart';
+        title?: string;
+        event?: string;
+        /** comma separated paths or globs, relative to the job folder */
+        files?: string;
+        /** Vega-Lite, its data the named dataset "rows"; else the builder fields below; neither: guessed */
+        spec?: Record<string, unknown>;
+        mark?: string;
+        x?: string;
+        y?: string;
+        aggregate?: string;
+        color?: string;
+        column?: string;
+        row?: string;
+        log_x?: boolean;
+        log_y?: boolean;
+        zero?: boolean;
+    };
+
+export interface OverviewLayout {
+    panels: OverviewPanel[];
+}
+
+export type OverviewScope = 'experiment' | 'script';
+
+/** GET /jobs/<jr>/overview/layout */
+export interface JobOverviewLayout {
+    layout: OverviewLayout;
+    /** where it comes from: saved for the experiment / script, a plugin, the setting, the built-in one */
+    source: { kind: OverviewScope | 'plugin' | 'setting' | 'default'; name: string | null };
+    /** what a layout can be saved for */
+    keys: { experiment: string | null; script: string };
+}
+
+/** GET /overview/layouts */
+export interface SavedOverviewLayout {
+    scope: OverviewScope;
+    key: string;
+    layout: OverviewLayout;
+    updated: number | null;
+}
+
+/** What an event of a JSONL file is for: plotted, shown in the log view, or neither */
+export type JobDataRole = 'metric' | 'log' | 'other';
+
 /** GET /jobs/<jr>/data: the JSONL files of the artifact folders of a job and their schema */
 export interface JobData {
     jr_job_id: string;
@@ -904,8 +972,10 @@ export interface JobData {
         size?: number;
         mtime?: number;
         rows?: number;
-        /** per event ("" for the records without an event envelope), its row count and fields */
-        events?: { event: string; count: number; truncated: boolean; fields: JobDataField[] }[];
+        /** the JSONL processor that read the file ("generic", or one of a plugin) */
+        processor?: string;
+        /** per event ("" for the records without an event envelope), its role, row count and fields */
+        events?: { event: string; role: JobDataRole; count: number; truncated: boolean; fields: JobDataField[] }[];
         error?: string;
     }[];
     truncated: boolean;

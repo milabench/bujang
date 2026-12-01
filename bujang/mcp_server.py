@@ -40,6 +40,7 @@ Environment
     BUJANG_MCP_CLUSTERS     comma separated clusters the agent may submit to (all)
     BUJANG_MCP_CANCEL_ANY   1: the agent may cancel jobs it did not submit
     BUJANG_MCP_WAIT_MAX     longest wait_for_job call in seconds (240, under the 300 s client timeout)
+    BUJANG_MCP_INSTRUCTIONS what the agents are told when they connect (the `mcp_instructions` setting)
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ import uuid
 from contextvars import ContextVar
 from typing import Any, Literal
 from urllib.parse import quote
+
+from .config import DEFAULT_MCP_INSTRUCTIONS
 
 try:
     from mcp.server.mcpserver import Context, MCPServer  # mcp >= 2
@@ -99,9 +102,11 @@ def configure(
     host=None,
     port=None,
     wait_max=None,
+    instructions=None,
 ):
     """Change the settings read from the environment (the environment gives the defaults).
 
+    `instructions`: what the agents are told when they connect (None: unchanged, "": the default).
     `name` (the MCP server name) is used when the server object is created, on first use of
     `get_server()` / `mcp` / `serve_in_background()`: set it before.
     """
@@ -133,6 +138,8 @@ def configure(
         MCP_PORT = int(port)
     if wait_max is not None:
         WAIT_MAX = int(wait_max)
+    if instructions is not None:
+        set_instructions(instructions)
 
 
 # stdio: one session per server process, i.e. per agent conversation
@@ -201,14 +208,40 @@ def _who() -> dict:
 _server = None
 _TOOLS: list = []
 
-INSTRUCTIONS = (
-    "Submit and monitor Slurm jobs on the clusters known to bujang. "
-    "A person watches what you do on the bujang Agent Activity page: call `log_note` to state your plan "
-    "before submitting, and your findings once jobs finish. Every action that changes something needs a "
-    "`reason`. Prefer existing templates and profiles (`list_templates`, `list_profiles`) over handwritten "
-    "scripts. Jobs take minutes to hours: use `wait_for_job` or check back with `job_status` instead of "
-    "polling in a tight loop. Set the experiment fields at submit time to group jobs together"
-)
+# What the agent is told when it connects; the `mcp_instructions` setting replaces it (set_instructions)
+DEFAULT_INSTRUCTIONS = DEFAULT_MCP_INSTRUCTIONS
+INSTRUCTIONS = os.environ.get("BUJANG_MCP_INSTRUCTIONS", "").strip() or DEFAULT_INSTRUCTIONS
+# what the plugins add to the default instructions (Plugin.mcp_instructions(), set_plugins)
+PLUGIN_INSTRUCTIONS: list[str] = []
+
+
+def default_instructions() -> str:
+    """The default instructions followed by the paragraphs of the plugins"""
+    return "\n\n".join([DEFAULT_INSTRUCTIONS, *PLUGIN_INSTRUCTIONS])
+
+
+def set_plugins(plugins):
+    """The plugins whose `mcp_instructions()` are added to the default instructions"""
+    global PLUGIN_INSTRUCTIONS
+    from .plugin import mcp_paragraphs
+
+    PLUGIN_INSTRUCTIONS = mcp_paragraphs(plugins)
+
+
+def set_instructions(text: str | None):
+    """Instructions sent to the agents connecting from now on (None or blank: the default ones, with
+    the plugins' paragraphs).
+
+    Clients read them when a session starts: the sessions already open keep the old ones.
+    """
+    global INSTRUCTIONS
+    INSTRUCTIONS = text.strip() if text and text.strip() else default_instructions()
+    if _server is not None:
+        # read at each session's initialize (mcp >= 2: _lowlevel_server, mcp 1.x: _mcp_server)
+        low = getattr(_server, "_lowlevel_server", None) or getattr(_server, "_mcp_server", None)
+        if low is not None:
+            low.instructions = INSTRUCTIONS
+    return INSTRUCTIONS
 
 
 def get_server():
@@ -217,9 +250,24 @@ def get_server():
     if _server is None:
         server = MCPServer(MCP_NAME, instructions=INSTRUCTIONS)
         for fn in _TOOLS:
-            server.tool()(fn)
+            _register(server, fn)
         _server = server
     return _server
+
+
+def _register(server, fn):
+    # the tools return compact JSON text: no structuredContent copy, no output schema
+    try:
+        server.tool(structured_output=False)(fn)
+    except TypeError:  # pragma: no cover, mcp < 1.10
+        server.tool()(fn)
+
+
+def _encode(result) -> str:
+    """What the agent reads: compact JSON (the mcp default is indent=2, one content block per list item)"""
+    if isinstance(result, str):
+        return result
+    return json.dumps(result, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 def __getattr__(name):
@@ -232,7 +280,9 @@ def __getattr__(name):
 def tool(fn):
     """mcp.tool() that knows who calls: the MCP Context is injected and kept in _caller
 
-    Tools calling other tools (submit_job -> get_template) keep the identity of the caller.
+    The function itself is returned unchanged (Python callers and tools calling tools get its
+    Python values, and the identity of the caller is kept); the MCP server gets a wrapper that
+    sends the result as compact JSON text.
     """
     # annotations are strings (from __future__), the synthetic signature needs the real types
     sig = inspect.signature(fn, eval_str=True)
@@ -249,7 +299,7 @@ def tool(fn):
         async def wrapper(*args, **kwargs):
             token = _enter(kwargs)
             try:
-                return await fn(*args, **kwargs)
+                return _encode(await fn(*args, **kwargs))
             finally:
                 if token is not None:
                     _caller.reset(token)
@@ -259,7 +309,7 @@ def tool(fn):
         def wrapper(*args, **kwargs):
             token = _enter(kwargs)
             try:
-                return fn(*args, **kwargs)
+                return _encode(fn(*args, **kwargs))
             finally:
                 if token is not None:
                     _caller.reset(token)
@@ -267,17 +317,17 @@ def tool(fn):
     params = list(sig.parameters.values())
     if not wants_ctx:
         params.append(inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Context))
-    sig = sig.replace(parameters=params)
+    sig = sig.replace(parameters=params, return_annotation=str)
     wrapper.__signature__ = sig
     wrapper.__annotations__ = {
         **{name: p.annotation for name, p in sig.parameters.items()},
-        "return": sig.return_annotation,
+        "return": str,
         "ctx": Context,
     }
     _TOOLS.append(wrapper)
     if _server is not None:
-        _server.tool()(wrapper)
-    return wrapper
+        _register(_server, wrapper)
+    return fn
 
 
 class _Response:
@@ -375,14 +425,44 @@ def cluster_status(cluster: str) -> dict:
 
 
 @tool
-def list_profiles(cluster: str | None = None) -> list[dict]:
-    """Preconfigured slurm requests (node type, GPUs, time) usable as `profile` in submit_job"""
-    profiles = _get("/profiles", "list_profiles")
+def list_profiles(cluster: str | None = None) -> dict:
+    """Preconfigured slurm requests (node type, GPUs, time) usable as `profile` in submit_job.
+
+    Give `cluster`: every cluster's list is long. Returns {cluster: {node: {"about": ..., "profiles":
+    {name: "sbatch args"}}}}; "ssh: <hosts>" marks a profile for the ssh steps of a pipeline.
+    """
+    return _group_profiles(_profiles(cluster, "list_profiles"))
+
+
+def _profiles(cluster=None, tool="list_profiles") -> list[dict]:
+    profiles = _get("/profiles", tool)
     if cluster:
         profiles = [p for p in profiles if p.get("cluster") == cluster]
-    return [
-        {k: p.get(k) for k in ("name", "cluster", "node", "description", "sbatch_args", "executor")} for p in profiles
-    ]
+    return profiles
+
+
+def _group_profiles(profiles) -> dict:
+    """The profiles by cluster and node, the description said once per node when it is shared"""
+    groups: dict = {}
+    for p in profiles:
+        groups.setdefault(p.get("cluster") or "?", {}).setdefault(p.get("node") or "-", []).append(p)
+    out: dict = {}
+    for cluster, nodes in groups.items():
+        for node, items in nodes.items():
+            about = {p.get("description") or "" for p in items}
+            shared = about.pop() if len(about) == 1 else None
+            entry = {"about": shared} if shared and shared != node else {}
+            entry["profiles"] = {}
+            for p in items:
+                if p.get("executor", "slurm") == "ssh":
+                    value = "ssh: " + " ".join(p.get("hosts") or [])
+                else:
+                    value = " ".join(p.get("sbatch_args") or [])
+                if shared is None and p.get("description"):
+                    value += f"  # {p['description']}"
+                entry["profiles"][p.get("name")] = value
+            out.setdefault(cluster, {})[node] = entry
+    return out
 
 
 @tool
@@ -410,6 +490,87 @@ def get_pipeline(name: str) -> dict:
 
 
 #
+# Authoring: the saved scripts, pipelines and profiles (the person's own, listed in the UI)
+#
+
+
+def _exists(found: bool, kind: str, name: str, overwrite: bool):
+    if found and not overwrite:
+        raise AgentToolError(
+            f"{kind} {name} already exists: pick another name, or pass overwrite=True to replace it "
+            "(a saved copy hides a built-in or plugin one of the same name)"
+        )
+
+
+def _template_exists(name: str) -> bool:
+    try:
+        _get(f"/templates/{quote(name)}", "save_template")
+        return True
+    except AgentToolError:
+        return False
+
+
+@tool
+def save_template(name: str, content: str, reason: str, overwrite: bool = False) -> dict:
+    """Save a script template, usable as `template` in submit_job and in pipelines.
+
+    `name`: a file name ending in .sh ("train.sh"), or "<cluster>/train.sh" for a cluster's folder
+    (default: the default cluster). `content`: the sbatch script; its arguments are the `export NAME=value`
+    lines, the placeholders are checked. Refuses to replace an existing template unless `overwrite`.
+    """
+    _require_write(reason)
+    if not name.endswith((".sh", ".sbatch", ".bash")):
+        raise AgentToolError("`name` must end in .sh, .sbatch or .bash")
+    _exists(_template_exists(name), "Template", name, overwrite)
+    return _post("/save-template", "save_template", reason, {"name": name, "content": content})
+
+
+@tool
+def save_pipeline(name: str, definition: dict, reason: str, description: str = "", overwrite: bool = False) -> dict:
+    """Save a pipeline, runnable with run_pipeline(name=...).
+
+    `definition`: the root node, as in the `definition` of get_pipeline (a sequential / parallel group of
+    jobs). `name`: "<name>" or "<cluster>/<name>", without .json. Refuses to replace an existing pipeline
+    unless `overwrite`.
+    """
+    _require_write(reason)
+    try:
+        _get(f"/pipeline/template/load/{quote(name)}", "save_pipeline")
+        found = True
+    except AgentToolError:
+        found = False
+    _exists(found, "Pipeline", name, overwrite)
+    clusters = {step.get("cluster") for step in _pipeline_steps(definition) if step.get("cluster")}
+    for c in clusters:
+        _require_cluster(c)
+    # the file the UI saves: the route takes the folder from the name ("<cluster>/" or the default cluster)
+    body = {"name": name, "type": "pipeline", "description": description, "definition": definition}
+    _post("/pipeline/template/save", "save_pipeline", reason, body)
+    return {"status": "ok", "name": name}
+
+
+@tool
+def save_profile(
+    name: str, sbatch_args: list[str], reason: str, cluster: str | None = None, overwrite: bool = False
+) -> dict:
+    """Save a profile: sbatch arguments usable as `profile` in submit_job and in pipelines.
+
+    `sbatch_args`: ["--gres=gpu:1", "--time=2:00:00", ...] (--dependency is dropped). `cluster`: the
+    cluster it belongs to (default: the default cluster). Refuses to replace an existing profile unless
+    `overwrite`.
+    """
+    _require_write(reason)
+    if cluster:
+        _require_cluster(cluster)
+    found = any(p.get("name") == name for p in _get("/profiles", "save_profile"))
+    _exists(found, "Profile", name, overwrite)
+    body = {"name": name, "sbatch_args": list(sbatch_args)}
+    if cluster:
+        body["cluster"] = cluster
+    return _post("/save-profile", "save_profile", reason, body)
+
+
+#
 # Actions
 #
 
@@ -426,6 +587,7 @@ def submit_job(
     env: dict[str, str] | None = None,
     experiment: str | None = None,
     label: str | None = None,
+    paths: list[str] | None = None,
 ) -> dict:
     """Submit one sbatch job.
 
@@ -438,9 +600,13 @@ def submit_job(
     `label`: what the job is, shown in the job list in place of its id (the id comes from the job name)
     ("train lr={LR} bs={BATCH_SIZE}": `{NAME}` is the value of the script argument / env NAME). Without
     it, the script's `export BUJANG_JOB_LABEL=...` line, if any.
+    `paths`: absolute paths of files or folders on this machine, attached to the job: the script finds
+    them in $BUJANG_INPUT_DIR (a file by its name, a folder with its tree, hidden files left out). Read
+    by the bujang server, they cost no tokens; at most `attachment_max_mb` in all (100 MB).
     """
     _require_write(reason)
     _require_cluster(cluster)
+    files = _read_paths(paths) if paths else None
 
     if (template is None) == (script is None):
         raise AgentToolError("Give exactly one of `template` or `script`")
@@ -449,7 +615,7 @@ def submit_job(
 
     args = []
     if profile:
-        found = [p for p in list_profiles(cluster) if p["name"] == profile]
+        found = [p for p in _profiles(cluster, "submit_job") if p["name"] == profile]
         if not found:
             raise AgentToolError(f"No profile {profile} on {cluster}, see list_profiles")
         if found[0].get("executor", "slurm") != "slurm":
@@ -473,18 +639,96 @@ def submit_job(
         script = "\n".join(lines[:at] + [exports] + lines[at:])
 
     body = {"cluster": cluster, "script": script, "sbatch_args": args}
+    if template:
+        body["template"] = template
     if job_name:
         body["job_name"] = job_name
     if experiment:
         body["experiment"] = experiment
     if label:
         body["label"] = label
+    if files:
+        body["files"] = files
 
     result = _post("/submit", "submit_job", reason, body)
-    result["cluster"] = cluster
-    result["ui"] = _job_ui(result.get("jr_job_id"), result.get("job_id"))
-    result.pop("message", None)
-    return result
+    if files:
+        return _submitted(result, attached=len(files))
+    return _submitted(result)
+
+
+def _attachment_limit() -> float:
+    """Bytes the API accepts in all (attachment_max_mb of the app in process, else the default)"""
+    bujang = getattr(getattr(_app, "state", None), "bujang", None)
+    mb = bujang.config.attachment_max_mb if bujang is not None else 100
+    return float(mb or 0) * 1024 * 1024
+
+
+def _read_paths(paths: list[str]) -> list[dict]:
+    """The `files` of /submit for local files and folders: [{"name", "content" (base64)}].
+
+    A file is attached by its name, a folder as <folder name>/<its tree>; hidden files and folders
+    (.git, .venv, ...) and __pycache__ are left out. The sizes are checked before anything is read.
+    """
+    import base64
+
+    found: list[tuple[str, str]] = []
+    for raw in paths:
+        path = os.path.expanduser(raw)
+        if not os.path.isabs(path):
+            raise AgentToolError(
+                f"`paths`: {raw} is not absolute (the bujang server does not run in your working directory)"
+            )
+        path = os.path.normpath(path)
+        if os.path.isfile(path):
+            found.append((os.path.basename(path), path))
+        elif os.path.isdir(path):
+            base = os.path.basename(path)
+            for root, dirs, names in os.walk(path):
+                dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
+                for name in sorted(names):
+                    if name.startswith("."):
+                        continue
+                    full = os.path.join(root, name)
+                    if os.path.isfile(full):
+                        found.append((f"{base}/{os.path.relpath(full, path).replace(os.sep, '/')}", full))
+        else:
+            raise AgentToolError(f"`paths`: {raw} is not a file or a folder")
+
+    if not found:
+        raise AgentToolError("`paths`: no file to attach (empty folders, or only hidden files)")
+    seen: dict[str, str] = {}
+    for name, full in found:
+        if name in seen:
+            raise AgentToolError(f"`paths`: {seen[name]} and {full} would both be input/{name}")
+        seen[name] = full
+
+    limit = _attachment_limit()
+    total = sum(os.path.getsize(full) for _, full in found)
+    if limit and total > limit:
+        raise AgentToolError(
+            f"`paths`: {total / 1024 / 1024:.1f} MB to attach, more than the {limit / 1024 / 1024:g} MB allowed "
+            "(attachment_max_mb): put big inputs on the cluster instead"
+        )
+
+    files = []
+    for name, full in found:
+        try:
+            with open(full, "rb") as fp:
+                content = fp.read()
+        except OSError as exc:
+            raise AgentToolError(f"`paths`: cannot read {full}: {exc}") from None
+        files.append({"name": name, "content": base64.b64encode(content).decode("ascii")})
+    return files
+
+
+def _submitted(result, **extra) -> dict:
+    """The ids of a submitted job and its page (the API's success flag and sbatch output left out)"""
+    return {
+        "jr_job_id": result.get("jr_job_id"),
+        "job_id": result.get("job_id"),
+        **extra,
+        "ui": _job_ui(result.get("jr_job_id"), result.get("job_id")),
+    }
 
 
 @tool
@@ -494,10 +738,7 @@ def rerun_job(jr_job_id: str, reason: str) -> dict:
     cluster = _get(f"/jobs/{quote(jr_job_id)}/cluster", "rerun_job")["cluster"]
     _require_cluster(cluster)
     result = _get(f"/rerun/{quote(jr_job_id)}", "rerun_job", reason=reason)
-    result["cluster"] = cluster
-    result["ui"] = _job_ui(result.get("jr_job_id"), result.get("job_id"))
-    result.pop("message", None)
-    return result
+    return _submitted(result, cluster=cluster)
 
 
 @tool
@@ -516,7 +757,8 @@ def cancel_job(job_id: str, reason: str, cluster: str | None = None) -> dict:
     path = f"/cancel/{quote(str(job_id))}"
     if cluster:
         path += f"?cluster={quote(cluster)}"
-    return _post(path, "cancel_job", reason)
+    _post(path, "cancel_job", reason)
+    return {"cancelled": str(job_id)}
 
 
 @tool
@@ -543,7 +785,8 @@ def run_pipeline(
     body = {"definition": definition, "context": {}}
     if experiment:
         body["experiment"] = experiment
-    return _post("/pipeline/run", "run_pipeline", reason, body)
+    result = _post("/pipeline/run", "run_pipeline", reason, body)
+    return {"run_id": result.get("run_id"), "name": result.get("name")}
 
 
 def _pipeline_steps(node):
@@ -661,7 +904,7 @@ def job_status(jr_job_id: str) -> dict:
 async def wait_for_job(jr_job_id: str, timeout_s: int = 240, poll_s: int = 30, ctx: Context | None = None) -> dict:
     """Wait until the job reaches a terminal state, at most `timeout_s` per call (capped, default 240 s).
 
-    Returns the job status; `timed_out: true` means it is still going: call wait_for_job again.
+    Returns {state, timed_out, waited_s}; `timed_out: true` means it is still going: call wait_for_job again.
     """
     import anyio
 
@@ -674,12 +917,12 @@ async def wait_for_job(jr_job_id: str, timeout_s: int = 240, poll_s: int = 30, c
         status = await anyio.to_thread.run_sync(_status, jr_job_id, "wait_for_job")
         state = status.get("state") or ""
         if state in TERMINAL_STATES or time.time() >= deadline:
-            status["timed_out"] = state not in TERMINAL_STATES
-            if status["timed_out"]:
-                status["hint"] = (
-                    f"still {state or 'unknown'} after {int(time.time() - start)} s, call wait_for_job again"
-                )
-            return status
+            # the job's settings are in job_status: a wait answers only what changes between calls
+            return {
+                "state": state or None,
+                "timed_out": state not in TERMINAL_STATES,
+                "waited_s": int(time.time() - start),
+            }
 
         if ctx is not None:
             # keeps the client from giving up on a silent tool, when it asked for progress
@@ -694,17 +937,31 @@ async def wait_for_job(jr_job_id: str, timeout_s: int = 240, poll_s: int = 30, c
 def job_logs(
     jr_job_id: str,
     stream: Literal["stdout", "stderr"] = "stdout",
-    tail_lines: int = 200,
+    tail_lines: int = 50,
     offset: int | None = None,
-    max_bytes: int = 20000,
+    max_bytes: int = 8000,
+    grep: str | None = None,
 ) -> dict:
     """Output of a job, synced from the cluster.
 
-    By default the last `tail_lines` lines (within `max_bytes`). Give `offset` to read `max_bytes` from
-    there instead (the response has the total `size`, to page through a long log).
+    By default the last `tail_lines` lines (within `max_bytes`). `grep`: a regular expression
+    ("error|Traceback|nan"): only the matching lines of the last 200 kB, the last `tail_lines` of them,
+    with their line numbers counted from the end. Give `offset` to read `max_bytes` from there instead
+    (the response has the total `size` and the `end` of the range, to page through a long log).
     """
+    import re
+
     jr = quote(jr_job_id)
     max_bytes = max(1000, min(max_bytes, 200_000))
+    tail_lines = max(1, tail_lines)
+    pattern = None
+    if grep:
+        try:
+            pattern = re.compile(grep)
+        except re.error as exc:
+            raise AgentToolError(f"`grep` is not a regular expression: {exc}") from None
+        if offset is None:
+            max_bytes = 200_000  # only the matches are sent back
     # an empty range syncs the job folder and gives the size
     head = _get(f"/jobs/{jr}/{stream}/0/0", "job_logs")
     size = head.get("size", 0)
@@ -713,21 +970,68 @@ def job_logs(
     end = min(size, start + max_bytes)
     data = _get(f"/jobs/{jr}/{stream}/{start}/{end}", "job_logs").get("data", "") if end > start else ""
 
-    if offset is None:
-        lines = data.splitlines()
-        if start > 0 and lines:
-            lines = lines[1:]  # first line is cut
+    out = {"size": size}
+    if offset is not None:
+        out["end"] = end
+    lines = data.splitlines()
+    if offset is None and start > 0 and lines:
+        lines = lines[1:]  # first line is cut
+    if pattern is not None:
+        count = len(lines)
+        matches = [f"-{count - i}: {line}" for i, line in enumerate(lines) if pattern.search(line)]
+        out["matches"] = len(matches)
+        data = "\n".join(matches[-tail_lines:])
+    elif offset is None:
         data = "\n".join(lines[-tail_lines:])
+    # the log is from the last sync: said only when it is not fresh
+    if head.get("status") not in (None, "rsynced"):
+        out["sync"] = head.get("status")
+    out["data"] = data
+    return out
 
-    return {
-        "jr_job_id": jr_job_id,
-        "stream": stream,
-        "size": size,
-        "start": start,
-        "end": end,
-        "sync": head.get("status"),
-        "data": data,
-    }
+
+@tool
+def get_overview_layout(jr_job_id: str) -> dict:
+    """The layout of the Overview tab of a job (its log view and charts) and where it comes from.
+
+    `source.kind`: experiment / script (saved with save_overview_layout), plugin, setting or default.
+    `keys`: the experiment and script a layout can be saved for. `data`: the JSONL files of the job,
+    their events (with their role: metric, log, other) and field names, to write chart panels.
+    """
+    jr = quote(jr_job_id)
+    found = _get(f"/jobs/{jr}/overview/layout", "get_overview_layout")
+    data = _get(f"/jobs/{jr}/data", "get_overview_layout")
+    found["data"] = [
+        {
+            "path": f["path"],
+            "events": [
+                {
+                    "event": e["event"],
+                    "role": e.get("role"),
+                    "count": e["count"],
+                    "fields": [x["name"] for x in e["fields"]],
+                }
+                for e in f.get("events") or []
+            ],
+        }
+        for f in data.get("files") or []
+    ]
+    return found
+
+
+@tool
+def save_overview_layout(scope: Literal["experiment", "script"], key: str, layout: dict | None, reason: str) -> dict:
+    """Save the Overview layout of every job of an experiment or of a script (`keys` of get_overview_layout);
+    `layout` null removes it.
+
+    `layout`: {"panels": [...]}, each panel {"kind": "logs", "title"?, "levels"?: ["info", ...]} or
+    {"kind": "chart", "title"?, "event", "files"?: "output/*.jsonl", and either "x" / "y" / "color" /
+    "mark" / "aggregate" (fields of the rows, dotted for nested values) or a Vega-Lite "spec" whose data
+    is the named dataset "rows"}. A layout saved for the experiment wins over the script's.
+    """
+    _require_write(reason)
+    body = {"scope": scope, "key": key, "layout": layout}
+    return _post("/overview/layouts", "save_overview_layout", reason, body)
 
 
 @tool
@@ -737,21 +1041,23 @@ def pipeline_runs(limit: int = 20) -> list[dict]:
 
 
 @tool
-def pipeline_status(run_id: str, log_lines: int = 50) -> dict:
+def pipeline_status(run_id: str, log_lines: int = 20) -> dict:
     """State of a pipeline run and of each of its steps, with the end of the pipeline log"""
     run = _get(f"/pipeline/runs/{quote(run_id)}", "pipeline_status")
+    # the definition the run was started with: the agent has it (get_pipeline), it does not change
+    run.pop("definition", None)
     if isinstance(run.get("log"), str):
-        run["log"] = "\n".join(run["log"].splitlines()[-log_lines:])
+        run["log"] = "\n".join(run["log"].splitlines()[-max(0, log_lines) :])
     if "steps" in run:
         run["steps"] = [
             {
                 k: s.get(k)
                 for k in ("step", "name", "job_id", "slurm_jobid", "cluster", "executor", "profile", "state")
-                if k in s
+                if s.get(k) is not None
             }
             for s in run["steps"]
         ]
-    return run
+    return {k: v for k, v in run.items() if v is not None}
 
 
 @tool
@@ -794,6 +1100,11 @@ def mount(app, *, path: str = "/mcp", host: str = "127.0.0.1", url: str | None =
     app.router.routes[0:0] = list(mcp_app.routes)
     _app = app
     _client = TestClient(app, raise_server_exceptions=False)
+    # the app's `mcp_instructions` setting, when it is a bujang app (the settings page changes it later)
+    bujang = getattr(getattr(app, "state", None), "bujang", None)
+    if bujang is not None:
+        set_plugins(bujang.config_sources.plugins)
+        set_instructions(bujang.config.mcp_instructions)
     if url is not None:
         configure(url=url)
         SERVED_URL = url.rstrip("/") + path
@@ -852,6 +1163,16 @@ def main():
     parser.add_argument("--name", default=MCP_NAME, help=f"name of the MCP server ({MCP_NAME})")
     args = parser.parse_args()
     configure(url=args.url, api_prefix=args.api_prefix, name=args.name, host=args.host, port=args.port)
+    try:
+        # the `mcp_instructions` setting of this machine (user file, plugins, BUJANG_MCP_INSTRUCTIONS)
+        from .server.settings import resolve_config
+        from .server.sources import discover_plugins
+
+        config = resolve_config()
+        set_plugins(discover_plugins(config.plugins))
+        set_instructions(config.mcp_instructions)
+    except Exception as exc:  # pragma: no cover, the default instructions then
+        print(f"[mcp] settings not read, default instructions: {exc!r}")
 
     if args.http:
         get_server().run("streamable-http", host=args.host, port=args.port)

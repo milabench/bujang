@@ -81,7 +81,16 @@ ROUTES: list[Route] = [
     Route("GET", "/jobs/{jr_job_id}/artifacts/{path:path}", "artifact_file"),
     # JSONL data of the artifact folders, for plots: the files with their schema, and their rows
     Route("GET", "/jobs/{jr_job_id}/data", "data_list"),
-    Route("GET", "/jobs/{jr_job_id}/data/rows", "data_rows", query=("files", "event", "fields", "limit", "require")),
+    Route(
+        "GET",
+        "/jobs/{jr_job_id}/data/rows",
+        "data_rows",
+        query=("files", "event", "fields", "limit", "require", "role"),
+    ),
+    # Layout of the Overview tab: the one of a job (and where it comes from), the saved ones
+    Route("GET", "/jobs/{jr_job_id}/overview/layout", "overview_layout"),
+    Route("GET", "/overview/layouts", "overview_layouts"),
+    Route("POST", "/overview/layouts", "overview_layouts_save", body=True),
     # Templates and profiles
     Route("GET", "/templates", "templates_list"),
     Route("GET", "/templates/{template_name:path}", "template_content"),

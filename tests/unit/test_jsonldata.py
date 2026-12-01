@@ -85,11 +85,11 @@ def test_data_rows(http):
         {
             "rate": 1.5,
             "gpudata": {"0": {"power": 200}},
-            "event": "data",
+            "type": "data",
             "_file": "runs/run.1/net.0.data",
             "_name": "net.0",
         },
-        {"rate": 3.0, "event": "data", "_file": "runs/run.1/net.0.data", "_name": "net.0"},
+        {"rate": 3.0, "type": "data", "_file": "runs/run.1/net.0.data", "_name": "net.0"},
     ]
     # the rows without the required field are skipped, they do not count in the limit
     rows = _json(
@@ -119,3 +119,46 @@ def test_schema_cache(tmp_path):
     os.utime(path, ns=(1, 2))
     second = cache.get(str(path))
     assert second["rows"] == 2 and second is not first
+
+
+def test_bujang_logs_lines(tmp_path):
+    """The lines of bujang.logs: grouped by type, data spread next to time / level / logger"""
+    import logging
+
+    from bujang.logs import JsonlWriter, setup_jsonl
+
+    # the two writers of bujang.logs in one file: a logging record and events
+    path = tmp_path / "log.jsonl"
+    log = logging.getLogger("bujang.test_jsonldata")
+    handler = setup_jsonl(path, logger=log, propagate=False)
+    try:
+        log.info("starting")
+    finally:
+        log.removeHandler(handler)
+        handler.close()
+    with JsonlWriter(path) as writer:
+        writer.event("train", epoch=1, loss=0.5)
+        writer.event("train", {"epoch": 2, "loss": float("nan")})
+
+    schema = jsonldata.scan(str(path))
+    assert {e["event"]: e["count"] for e in schema["events"]} == {"log": 1, "train": 2}
+    train = next(e for e in schema["events"] if e["event"] == "train")
+    fields = {f["name"]: f for f in train["fields"]}
+    assert fields["epoch"]["min"] == 1 and fields["epoch"]["max"] == 2 and fields["time"]["type"] == "number"
+    assert fields["loss"]["type"] == "mixed", "nan is written as a string"
+
+    rows = jsonldata.rows([("output/log.jsonl", str(path))], events="train", fields="epoch,loss")
+    assert rows[0] == {"epoch": 1, "loss": 0.5, "type": "train", "_file": "output/log.jsonl", "_name": "log"}
+    [row] = jsonldata.rows([("output/log.jsonl", str(path))], events="log")
+    assert row["message"] == "starting" and row["level"] == "info" and "data" not in row
+
+
+def test_unwrap_shapes():
+    assert jsonldata.unwrap([1]) is None
+    assert jsonldata.unwrap({"x": 1}) == ("", {"x": 1})
+    assert jsonldata.unwrap({"type": "gpu", "time": 1.5, "data": {"util": 0.9}}) == (
+        "gpu",
+        {"type": "gpu", "time": 1.5, "util": 0.9},
+    )
+    # lines with an `event` and no `type` (files written before), a data that is not an object
+    assert jsonldata.unwrap({"event": "line", "data": "hello"}) == ("line", {"type": "line", "value": "hello"})

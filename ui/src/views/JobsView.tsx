@@ -359,7 +359,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
 
                 {/* Header Section */}
                 <Box>
-                    <HStack justify="space-between" align="center" mb={4}>
+                    <HStack justify="space-between" align="center">
                         <HStack gap={3} align="center">
                             <Heading size="xl" fontWeight="bold" color="var(--color-text)">
                                 Jobs

@@ -35,6 +35,11 @@ import type {
     JobEnvironment,
     JobArtifacts,
     JobData,
+    JobDataRole,
+    JobOverviewLayout,
+    OverviewLayout,
+    OverviewScope,
+    SavedOverviewLayout,
     JobMarks,
     UpdateResult,
     SettingsSecrets,
@@ -504,9 +509,14 @@ export const getSettings = async (): Promise<SettingsInfo> => {
     } catch (error) { return handleError(error); }
 };
 
-/** Write local_cache / workdir / database_url (null: remove it) to the user file. */
+/** Write local_cache / workdir / database_url / show_examples (null: remove it) to the user file. */
 export const updateSettings = async (
-    values: Partial<Record<'local_cache' | 'workdir' | 'database_url', string | null>>,
+    values: Partial<
+        Record<'local_cache' | 'workdir' | 'database_url' | 'mcp_instructions', string | null> & {
+            show_examples: boolean;
+            overview_layout: OverviewLayout | null;
+        }
+    >,
 ): Promise<SettingsUpdateResponse> => {
     try {
         const response = await api.put('/settings', values);
@@ -526,6 +536,32 @@ export const getJobArtifacts = async (jrJobId: string): Promise<JobArtifacts> =>
 export const jobArtifactUrl = (jrJobId: string, path: string): string =>
     `${currentBase}/jobs/${encodeURIComponent(jrJobId)}/artifacts/${path.split('/').map(encodeURIComponent).join('/')}`;
 
+/** The layout of a job's Overview tab and where it comes from. */
+export const getJobOverviewLayout = async (jrJobId: string): Promise<JobOverviewLayout> => {
+    try {
+        const response = await api.get(`/jobs/${encodeURIComponent(jrJobId)}/overview/layout`, { timeout: 60000 });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** The Overview layouts saved for an experiment or a script. */
+export const getOverviewLayouts = async (): Promise<SavedOverviewLayout[]> => {
+    try {
+        const response = await api.get('/overview/layouts');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Save the Overview layout of an experiment or a script; null removes it. */
+export const saveOverviewLayout = async (
+    scope: OverviewScope, key: string, layout: OverviewLayout | null,
+): Promise<{ success: boolean; scope: OverviewScope; key: string; removed: boolean }> => {
+    try {
+        const response = await api.post('/overview/layouts', { scope, key, layout });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
 /** The JSONL files of the artifact folders of a job, with their events and fields (cached server side). */
 export const getJobData = async (jrJobId: string): Promise<JobData> => {
     try {
@@ -538,6 +574,8 @@ export const getJobData = async (jrJobId: string): Promise<JobData> => {
 export interface JobDataRowsQuery {
     files?: string[];
     events?: string[];
+    /** only the rows of these roles ('log': the log view) */
+    roles?: JobDataRole[];
     fields?: string[];
     /** only the rows having these fields */
     require?: string[];
@@ -548,6 +586,7 @@ const rowsParams = (query: JobDataRowsQuery): URLSearchParams => {
     const params = new URLSearchParams();
     if (query.files?.length) params.set('files', query.files.join(','));
     if (query.events?.length) params.set('event', query.events.join(','));
+    if (query.roles?.length) params.set('role', query.roles.join(','));
     if (query.fields?.length) params.set('fields', query.fields.join(','));
     if (query.require?.length) params.set('require', query.require.join(','));
     if (query.limit) params.set('limit', String(query.limit));

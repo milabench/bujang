@@ -159,7 +159,10 @@ def test_get_settings(ro):
     assert general["plugins"] == [{"name": "demo", "version": "1.0.0", "ssh_config": True}]
     assert general["default_cluster"] == "alpha"
     assert general["server"]["standalone"] is False
+    default_instructions = general["mcp"].pop("default_instructions")
     assert general["mcp"] == {"mounted": False, "path": None, "disabled": False, "url": None}
+    assert "log_note" in default_instructions
+    assert data["fields"]["mcp_instructions"]["value"] is None
     assert "abcdefgh" not in json.dumps(data)
 
 
@@ -524,3 +527,49 @@ def test_ssh_test_uses_the_real_runner_by_default(home, monkeypatch):
     assert bujang.ssh_check_runner is None
     out = bujang.settings.ssh_test({"clusters": ["alpha"]})
     assert out["ok"] and fake.calls
+
+
+def test_put_show_examples_applies_now(home):
+    from bujang import BujangError
+
+    bujang = make_bujang(home / "one", user_config_dir=str(home / "cfg"), settings_writable=True)
+    assert "hello_world.sh" in bujang.templates.list_templates()
+    out = bujang.settings.update({"show_examples": False})
+    assert out["applied"] == ["show_examples"] and out["restart"] == []
+    assert out["settings"]["fields"]["show_examples"]["value"] is False
+    assert yaml.safe_load((home / "cfg" / "config.yaml").read_text()) == {"show_examples": False}
+    assert "hello_world.sh" not in bujang.templates.list_templates()
+    with pytest.raises(BujangError):
+        bujang.settings.update({"show_examples": "no"})
+
+
+def test_put_mcp_instructions_applies_now(home, monkeypatch):
+    pytest.importorskip("mcp")
+    from bujang import BujangError, mcp_server
+
+    monkeypatch.setattr(mcp_server, "INSTRUCTIONS", mcp_server.DEFAULT_INSTRUCTIONS)
+    bujang = make_bujang(home / "one", user_config_dir=str(home / "cfg"), settings_writable=True)
+    text = "Use only the cpu profiles.\nAsk before running more than 4 jobs."
+    out = bujang.settings.update({"mcp_instructions": f"  {text}\r\n"})
+    assert out["applied"] == ["mcp_instructions"] and out["restart"] == []
+    assert out["settings"]["fields"]["mcp_instructions"]["value"] == text
+    assert yaml.safe_load((home / "cfg" / "config.yaml").read_text()) == {"mcp_instructions": text}
+    assert mcp_server.INSTRUCTIONS == text
+
+    # blank: back to the default ones, the key removed from the user file
+    bujang.settings.update({"mcp_instructions": "  "})
+    assert mcp_server.INSTRUCTIONS == mcp_server.DEFAULT_INSTRUCTIONS
+    assert "mcp_instructions" not in (yaml.safe_load((home / "cfg" / "config.yaml").read_text()) or {})
+
+    for bad in (3, "a\x00b", "x" * 5000):
+        with pytest.raises(BujangError):
+            bujang.settings.update({"mcp_instructions": bad})
+
+
+def test_put_twice_applies_both(home):
+    # the second PUT of a field the first one applied (the sources were read at start up)
+    bujang = make_bujang(home / "one", user_config_dir=str(home / "cfg"), settings_writable=True)
+    assert bujang.settings.update({"show_examples": False})["applied"] == ["show_examples"]
+    out = bujang.settings.update({"show_examples": True})
+    assert out["applied"] == ["show_examples"] and bujang.config.show_examples is True
+    assert out["settings"]["fields"]["show_examples"]["overridden"] is False

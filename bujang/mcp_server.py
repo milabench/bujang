@@ -39,7 +39,7 @@ Environment
     BUJANG_MCP_READONLY     1: monitoring only, no submit / cancel / rerun
     BUJANG_MCP_CLUSTERS     comma separated clusters the agent may submit to (all)
     BUJANG_MCP_CANCEL_ANY   1: the agent may cancel jobs it did not submit
-    BUJANG_MCP_WAIT_MAX     longest wait_for_job call in seconds (240, under the 300 s client timeout)
+    BUJANG_MCP_WAIT_MAX     longest wait_for_job(s) call in seconds (240, under the 300 s client timeout)
     BUJANG_MCP_INSTRUCTIONS what the agents are told when they connect (the `mcp_instructions` setting)
 """
 
@@ -80,7 +80,7 @@ READONLY = _flag("BUJANG_MCP_READONLY")
 CANCEL_ANY = _flag("BUJANG_MCP_CANCEL_ANY")
 ALLOWED_CLUSTERS = {c.strip() for c in os.environ.get("BUJANG_MCP_CLUSTERS", "").split(",") if c.strip()}
 
-# longest wait_for_job call: Claude Code aborts a tool silent for 300 s
+# longest wait_for_job(s) call: Claude Code aborts a tool silent for 300 s
 WAIT_MAX = int(os.environ.get("BUJANG_MCP_WAIT_MAX", "240"))
 
 MCP_HOST = os.environ.get("BUJANG_MCP_HOST", "127.0.0.1")
@@ -349,11 +349,12 @@ def _send(method, path, headers, json_body, timeout):
         # in process (ASGI)
         response = _client.request(method, path, headers=headers, json=json_body)
     else:
-        import requests
+        # httpx comes with mcp: `bujang wait` and the standalone process need no extra
+        import httpx
 
         try:
-            response = requests.request(method, f"{BASE_URL}{path}", headers=headers, json=json_body, timeout=timeout)
-        except requests.RequestException as exc:
+            response = httpx.request(method, f"{BASE_URL}{path}", headers=headers, json=json_body, timeout=timeout)
+        except httpx.HTTPError as exc:
             raise AgentToolError(f"bujang unreachable at {BASE_URL}: {exc}") from exc
     try:
         return _Response(response.status_code, response.json())
@@ -865,33 +866,34 @@ def list_recent_jobs(limit: int = 20, agent_only: bool = False) -> list[dict]:
     return out[:limit]
 
 
-def _status(jr_job_id, tool):
+def _where(jr_job_id, tool):
+    """Cluster and executor of a job (they do not change: asked once per wait)"""
+    return _get(f"/jobs/{quote(jr_job_id)}/cluster", tool)
+
+
+def _state(jr_job_id, where, tool):
     jr = quote(jr_job_id)
-    where = _get(f"/jobs/{jr}/cluster", tool)
-    cluster = where["cluster"]
     # ssh step of a pipeline: no slurm job id, its runner writes its state
     if where.get("executor") == "ssh":
-        ssh = _get(f"/jobs/{jr}/ssh/status", tool)
-        state = ssh.get("state")
-        return {
-            "jr_job_id": jr_job_id,
-            "cluster": cluster,
-            "executor": "ssh",
-            "state": state,
-            "terminal": state in TERMINAL_STATES,
-        }
+        return _get(f"/jobs/{jr}/ssh/status", tool).get("state")
+    return _get(f"/jobs/{jr}/status/0", tool).get("status")
 
-    script = _get(f"/jobs/{jr}/script", tool)
-    state = _get(f"/jobs/{jr}/status/0", tool).get("status")
-    return {
+
+def _status(jr_job_id, tool):
+    where = _where(jr_job_id, tool)
+    state = _state(jr_job_id, where, tool)
+    out = {
         "jr_job_id": jr_job_id,
-        "cluster": cluster,
-        "executor": "slurm",
+        "cluster": where["cluster"],
+        "executor": "ssh" if where.get("executor") == "ssh" else "slurm",
         "state": state,
         "terminal": state in TERMINAL_STATES,
-        "job_name": script.get("job_name"),
-        "sbatch_args": script.get("sbatch_args"),
     }
+    if out["executor"] == "slurm":
+        script = _get(f"/jobs/{quote(jr_job_id)}/script", tool)
+        out["job_name"] = script.get("job_name")
+        out["sbatch_args"] = script.get("sbatch_args")
+    return out
 
 
 @tool
@@ -900,37 +902,127 @@ def job_status(jr_job_id: str) -> dict:
     return _status(jr_job_id, "job_status")
 
 
-@tool
-async def wait_for_job(jr_job_id: str, timeout_s: int = 240, poll_s: int = 30, ctx: Context | None = None) -> dict:
-    """Wait until the job reaches a terminal state, at most `timeout_s` per call (capped, default 240 s).
+# most jobs one wait watches
+WAIT_JOBS_MAX = 50
 
-    Returns {state, timed_out, waited_s}; `timed_out: true` means it is still going: call wait_for_job again.
-    """
+
+def _wait_ids(jr_job_ids) -> list[str]:
+    if isinstance(jr_job_ids, str):
+        jr_job_ids = [jr_job_ids]
+    ids = list(dict.fromkeys(i.strip() for i in jr_job_ids or () if i and i.strip()))
+    if not ids:
+        raise AgentToolError("Give at least one jr_job_id")
+    if len(ids) > WAIT_JOBS_MAX:
+        raise AgentToolError(f"At most {WAIT_JOBS_MAX} jobs per wait")
+    return ids
+
+
+def _poll(ids, places, tool) -> dict:
+    """State of each job; `places` keeps their cluster / executor between polls"""
+    states = {}
+    for jr in ids:
+        if jr not in places:
+            places[jr] = _where(jr, tool)
+        states[jr] = _state(jr, places[jr], tool) or None
+    return states
+
+
+def _waited(states, until, start) -> dict:
+    done = [jr for jr, state in states.items() if state in TERMINAL_STATES]
+    met = bool(done) if until == "any" else len(done) == len(states)
+    return {"states": states, "done": done, "timed_out": not met, "waited_s": int(time.time() - start)}
+
+
+def wait_command(jr_job_ids, until="any") -> str:
+    """The `bujang wait` command line waiting for the same jobs, to run in the background"""
+    return " ".join(["bujang wait", *jr_job_ids, *(["--all"] if until == "all" else []), "--url", BASE_URL])
+
+
+async def _wait(ids, until, timeout_s, poll_s, ctx, tool) -> dict:
     import anyio
 
     timeout_s = max(30, min(timeout_s, WAIT_MAX))
     poll_s = max(10, poll_s)
+    places: dict = {}
     start = time.time()
     deadline = start + timeout_s
     while True:
         # the API calls block (ssh, rsync): off the event loop, other agents keep going
-        status = await anyio.to_thread.run_sync(_status, jr_job_id, "wait_for_job")
-        state = status.get("state") or ""
-        if state in TERMINAL_STATES or time.time() >= deadline:
-            # the job's settings are in job_status: a wait answers only what changes between calls
-            return {
-                "state": state or None,
-                "timed_out": state not in TERMINAL_STATES,
-                "waited_s": int(time.time() - start),
-            }
+        states = await anyio.to_thread.run_sync(_poll, ids, places, tool)
+        result = _waited(states, until, start)
+        if not result["timed_out"] or time.time() >= deadline:
+            return result
 
         if ctx is not None:
             # keeps the client from giving up on a silent tool, when it asked for progress
             try:
-                await ctx.report_progress(time.time() - start, timeout_s, f"{jr_job_id}: {state}")
+                running = ", ".join(f"{jr}: {s}" for jr, s in states.items())
+                await ctx.report_progress(time.time() - start, timeout_s, running[:200])
             except Exception:
                 pass
         await anyio.sleep(min(poll_s, max(1, deadline - time.time())))
+
+
+def wait_jobs(jr_job_ids, until="any", timeout_s=None, poll_s=60, on_poll=None) -> dict:
+    """Blocking wait for the jobs, without time cap (`bujang wait`); `on_poll(states)` after each poll"""
+    ids = _wait_ids(jr_job_ids)
+    poll_s = max(10, poll_s)
+    places: dict = {}
+    start = time.time()
+    while True:
+        states = _poll(ids, places, "bujang_wait")
+        if on_poll is not None:
+            on_poll(states)
+        result = _waited(states, until, start)
+        if not result["timed_out"] or (timeout_s is not None and time.time() - start >= timeout_s):
+            return result
+        remaining = poll_s if timeout_s is None else min(poll_s, max(1, start + timeout_s - time.time()))
+        time.sleep(remaining)
+
+
+@tool
+async def wait_for_jobs(
+    jr_job_ids: list[str],
+    until: Literal["any", "all"] = "any",
+    timeout_s: int = 240,
+    poll_s: int = 30,
+    ctx: Context | None = None,
+) -> dict:
+    """Wait until any (or all) of the jobs reach a terminal state, at most `timeout_s` per call (capped, 240 s).
+
+    Returns {states: {jr_job_id: state}, done: [the finished ones], timed_out, waited_s}. With
+    until="any", call it again with the jobs not in `done`.
+
+    Jobs of tens of minutes or more: do not chain calls, run the `background` command it returns
+    (`bujang wait <ids> --url ...`) as a background shell task and end your turn; it exits, and you
+    are called back, when a job finishes.
+    """
+    ids = _wait_ids(jr_job_ids)
+    result = await _wait(ids, until, timeout_s, poll_s, ctx, "wait_for_jobs")
+    if result["timed_out"]:
+        result["background"] = wait_command(ids, until)
+    return result
+
+
+@tool
+async def wait_for_job(jr_job_id: str, timeout_s: int = 240, poll_s: int = 30, ctx: Context | None = None) -> dict:
+    """Wait until the job reaches a terminal state, at most `timeout_s` per call (capped, default 240 s).
+
+    Returns {state, timed_out, waited_s}; `timed_out: true` means it is still going. For several jobs,
+    or a long one, see wait_for_jobs.
+    """
+    result = await _wait([jr_job_id], "any", timeout_s, poll_s, ctx, "wait_for_job")
+    # the job's settings are in job_status: a wait answers only what changes between calls
+    out = {"state": result["states"][jr_job_id], "timed_out": result["timed_out"], "waited_s": result["waited_s"]}
+    if result["timed_out"]:
+        out["background"] = wait_command([jr_job_id])
+    return out
+
+
+# grep reads the whole log up to this size, the end of it past that
+GREP_MAX_BYTES = 64_000_000
+# a matching line is cut past this
+GREP_LINE_MAX = 1000
 
 
 @tool
@@ -941,13 +1033,18 @@ def job_logs(
     offset: int | None = None,
     max_bytes: int = 8000,
     grep: str | None = None,
+    from_start: bool = False,
 ) -> dict:
     """Output of a job, synced from the cluster.
 
-    By default the last `tail_lines` lines (within `max_bytes`). `grep`: a regular expression
-    ("error|Traceback|nan"): only the matching lines of the last 200 kB, the last `tail_lines` of them,
-    with their line numbers counted from the end. Give `offset` to read `max_bytes` from there instead
-    (the response has the total `size` and the `end` of the range, to page through a long log).
+    By default the last `tail_lines` lines (within `max_bytes`). Give `offset` to read `max_bytes`
+    from there instead (the response has the total `size` and the `end` of the range, to page
+    through a long log).
+
+    `grep`: a regular expression ("error|Traceback|nan"), searched in the whole log (in the
+    `max_bytes` from `offset` when given): `matches` is how many lines match, `data` the last
+    `tail_lines` of them (the first ones with `from_start`), as "<line number>: <line>", counted
+    from the start of the log (of the part searched: `searched_from`, a log over 64 MB).
     """
     import re
 
@@ -960,27 +1057,33 @@ def job_logs(
             pattern = re.compile(grep)
         except re.error as exc:
             raise AgentToolError(f"`grep` is not a regular expression: {exc}") from None
-        if offset is None:
-            max_bytes = 200_000  # only the matches are sent back
     # an empty range syncs the job folder and gives the size
     head = _get(f"/jobs/{jr}/{stream}/0/0", "job_logs")
     size = head.get("size", 0)
-
-    start = max(0, size - max_bytes) if offset is None else max(0, offset)
-    end = min(size, start + max_bytes)
-    data = _get(f"/jobs/{jr}/{stream}/{start}/{end}", "job_logs").get("data", "") if end > start else ""
-
     out = {"size": size}
-    if offset is not None:
-        out["end"] = end
+
+    if pattern is not None and offset is None:
+        # only the matches are sent back: the whole log, or its end when it is huge
+        start = max(0, size - GREP_MAX_BYTES)
+        data = _get(f"/jobs/{jr}/{stream}/{start}/{size}", "job_logs").get("data", "") if size else ""
+        if start:
+            out["searched_from"] = start
+    else:
+        start = max(0, size - max_bytes) if offset is None else max(0, offset)
+        end = min(size, start + max_bytes)
+        data = _get(f"/jobs/{jr}/{stream}/{start}/{end}", "job_logs").get("data", "") if end > start else ""
+        if offset is not None:
+            out["end"] = end
+
     lines = data.splitlines()
+    first = 1
     if offset is None and start > 0 and lines:
         lines = lines[1:]  # first line is cut
+        first = 2
     if pattern is not None:
-        count = len(lines)
-        matches = [f"-{count - i}: {line}" for i, line in enumerate(lines) if pattern.search(line)]
+        matches = [f"{first + i}: {line[:GREP_LINE_MAX]}" for i, line in enumerate(lines) if pattern.search(line)]
         out["matches"] = len(matches)
-        data = "\n".join(matches[-tail_lines:])
+        data = "\n".join(matches[:tail_lines] if from_start else matches[-tail_lines:])
     elif offset is None:
         data = "\n".join(lines[-tail_lines:])
     # the log is from the last sync: said only when it is not fresh
@@ -990,18 +1093,9 @@ def job_logs(
     return out
 
 
-@tool
-def get_overview_layout(jr_job_id: str) -> dict:
-    """The layout of the Overview tab of a job (its log view and charts) and where it comes from.
-
-    `source.kind`: experiment / script (saved with save_overview_layout), plugin, setting or default.
-    `keys`: the experiment and script a layout can be saved for. `data`: the JSONL files of the job,
-    their events (with their role: metric, log, other) and field names, to write chart panels.
-    """
-    jr = quote(jr_job_id)
-    found = _get(f"/jobs/{jr}/overview/layout", "get_overview_layout")
-    data = _get(f"/jobs/{jr}/data", "get_overview_layout")
-    found["data"] = [
+def _data_files(data) -> list[dict]:
+    """The JSONL files of GET /jobs/<id>/data, their events (role, count) and field names"""
+    return [
         {
             "path": f["path"],
             "events": [
@@ -1016,7 +1110,60 @@ def get_overview_layout(jr_job_id: str) -> dict:
         }
         for f in data.get("files") or []
     ]
+
+
+@tool
+def get_overview_layout(jr_job_id: str) -> dict:
+    """The layout of the Overview tab of a job (its log view and charts) and where it comes from.
+
+    `source.kind`: experiment / script (saved with save_overview_layout), plugin, setting or default.
+    `keys`: the experiment and script a layout can be saved for. `data`: the JSONL files of the job,
+    their events (with their role: metric, log, other) and field names, to write chart panels.
+    """
+    jr = quote(jr_job_id)
+    found = _get(f"/jobs/{jr}/overview/layout", "get_overview_layout")
+    found["data"] = _data_files(_get(f"/jobs/{jr}/data", "get_overview_layout"))
     return found
+
+
+# most rows job_data sends back
+DATA_ROWS_MAX = 1000
+
+
+@tool
+def job_data(
+    jr_job_id: str,
+    event: str | None = None,
+    fields: str | None = None,
+    files: str | None = None,
+    require: str | None = None,
+    role: str | None = None,
+    limit: int = 200,
+) -> dict:
+    """Structured results of a job: the rows of the JSONL files it wrote in its artifact folders
+    (output/, results/, ...), synced from the cluster.
+
+    Without `event`, `fields` nor `role`: what there is, {files: [{path, events: [{event, role, count,
+    fields}]}]}, to pick from. Then the rows: `event` (comma separated events), `fields` (comma
+    separated dotted names, keeps only them), `files` (comma separated paths or globs relative to the
+    job folder), `require` (fields a row must have), `role` (metric, log, other), at most `limit` rows
+    (1000). Each row has `_file` and `_name` (its file). `truncated: true`: there are more rows.
+    """
+    from urllib.parse import urlencode
+
+    jr = quote(jr_job_id)
+    # syncs the job folder (rate limited) and describes its files
+    schema = _get(f"/jobs/{jr}/data", "job_data")
+    if not (event or fields or role):
+        return {"files": _data_files(schema), "truncated": bool(schema.get("truncated"))}
+
+    limit = max(1, min(limit, DATA_ROWS_MAX))
+    query = {"event": event, "fields": fields, "files": files, "require": require, "role": role, "limit": limit + 1}
+    query = urlencode({k: v for k, v in query.items() if v})
+    rows = _get(f"/jobs/{jr}/data/rows?{query}", "job_data")
+    if not isinstance(rows, list):
+        raise AgentToolError(f"unexpected answer for the rows of {jr_job_id}: {str(rows)[:200]}")
+    return {"rows": rows[:limit], "count": min(len(rows), limit), "truncated": len(rows) > limit}
 
 
 @tool

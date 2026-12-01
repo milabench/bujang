@@ -27,8 +27,10 @@ DEFAULT_MCP_INSTRUCTIONS = (
     "A person watches what you do on the bujang Agent Activity page: call `log_note` to state your plan "
     "before submitting, and your findings once jobs finish. Every action that changes something needs a "
     "`reason`. Prefer existing templates and profiles (`list_templates`, `list_profiles(cluster)`) over "
-    "handwritten scripts. Jobs take minutes to hours: use `wait_for_job` or check back with `job_status` instead "
-    "of polling in a tight loop. Read logs with `job_logs(grep=...)` to find errors without reading everything. "
+    "handwritten scripts. Jobs take minutes to hours: `wait_for_jobs` waits a few minutes for any of several "
+    "jobs; for longer, run the `bujang wait <ids>` command it gives as a background shell task and end your "
+    "turn, you are called back when a job finishes. Read logs with `job_logs(grep=...)` (the whole log) to find "
+    "errors without reading everything; results a job writes as JSONL files are in `job_data`. "
     "Set the experiment fields at submit time to group jobs together"
 )
 

@@ -195,7 +195,7 @@ def test_job_logs_grep(monkeypatch):
     assert out == {
         "size": len(log),
         "matches": 2,
-        "data": "-3: Traceback (most recent call last):\n-2: ValueError: nan",
+        "data": "3: Traceback (most recent call last):\n4: ValueError: nan",
     }
     assert mcp_server.job_logs("j", tail_lines=2) == {"size": len(log), "data": "ValueError: nan\nend"}
 

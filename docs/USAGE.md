@@ -197,6 +197,17 @@ to replace an existing one unless `overwrite=True`, and are off with `BUJANG_MCP
 set up the Overview tab of an experiment's jobs (`get_overview_layout`, `save_overview_layout`, see
 [Overview layout](JOB_FOLDER.md#overview-layout)):
 
+Waiting: `wait_for_jobs(ids, until="any")` returns when one of the jobs ends, but a tool call is
+capped at a few minutes (`BUJANG_MCP_WAIT_MAX`, 240 s, under the client's timeout). For longer jobs
+it gives a `bujang wait <ids> --url ...` command line: an agent runs it as a background shell
+task, ends its turn, and is called back when the command exits (a job finished; `--all` for all
+of them). `job_logs(grep=...)` searches the whole log (up to 64 MB).
+
+Results: `job_data(id)` lists the JSONL files a job wrote in its artifact folders (`output/`,
+`results/`, ...) with their events and fields, and `job_data(id, event=..., fields=...)` returns
+their rows (the same rows as the job page's charts, read by the plugins' JSONL processors). A job
+that writes its results as JSONL needs no log parsing.
+
 ```bash
 claude mcp add --transport http bujang http://127.0.0.1:8765/mcp --header "X-Agent-Name: my-agent"
 ```

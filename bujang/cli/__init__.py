@@ -20,9 +20,10 @@ def discover_commands() -> dict:
     from .service import COMMANDS as service
     from .slurm import COMMANDS as slurm
     from .ssh import COMMANDS as ssh
+    from .wait import COMMANDS as wait
 
     commands = {}
-    for group in (init, cluster, serve, service, dev, ssh, secret, cleanup, organize, slurm):
+    for group in (init, cluster, serve, service, dev, ssh, secret, cleanup, organize, slurm, wait):
         for cls in group if isinstance(group, list) else [group]:
             commands[cls.name] = cls()
     return commands

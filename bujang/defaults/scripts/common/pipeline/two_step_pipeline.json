@@ -1,7 +1,7 @@
 {
   "name": "two_step_pipeline",
   "type": "pipeline",
-  "description": "Two slurm jobs, the second waits for the first (afterok) and reads what it wrote in the work folder shared by the run ($JR_PIPELINE_ID). Runs with the built-in example-cpu profile on the default cluster: pick one of your profiles (\"<cluster>/<name>\") to run it elsewhere, and set WORK_ROOT in the env of both steps if ~/scratch does not exist there: the env of a step overrides the arguments of its script, as MESSAGE does for step 1.",
+  "description": "Two slurm jobs, the second waits for the first (afterok) and reads what it wrote in the work folder shared by the run ($BUJANG_PIPELINE_ID). Runs with the built-in example-cpu profile on the default cluster: pick one of your profiles (\"<cluster>/<name>\") to run it elsewhere, and set WORK_ROOT in the env of both steps if ~/scratch does not exist there: the env of a step overrides the arguments of its script, as MESSAGE does for step 1.",
   "definition": {
     "type": "sequential",
     "name": "main",

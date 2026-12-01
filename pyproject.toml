@@ -14,7 +14,6 @@ dependencies = [
     "sqlalchemy>=2.0",
     "pyyaml",
     "filelock",
-    "apscheduler>=3.10,<4",
     "croniter",
     # the default server (`bujang serve`): FastAPI router + UI + the MCP endpoint at /mcp
     "fastapi",

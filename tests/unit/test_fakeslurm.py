@@ -18,6 +18,7 @@ import pytest
 
 from bujang import fakeslurm_shim
 from bujang.server import fakeslurm as F
+from bujang.server.migration import move_fake_slurm_jobs
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 
@@ -319,9 +320,9 @@ def test_import_jobs_keeps_the_ids(fs, slurm, tmp_path):
     db.execute("INSERT INTO slurm_jobs VALUES (41, ?)", (json.dumps({"job_id": 41, "state": "COMPLETED"}),))
     db.commit()
     db.close()
-    assert fs.import_jobs(str(old)) == 1 and fs.load(41)["state"] == "COMPLETED"
+    assert move_fake_slurm_jobs(str(old), fs) == 1 and fs.load(41)["state"] == "COMPLETED"
     assert _submit(fs, "--hold", "--wrap", "true") == 42
-    assert fs.import_jobs(str(old)) == 0
+    assert move_fake_slurm_jobs(str(old), fs) == 0
 
 
 #

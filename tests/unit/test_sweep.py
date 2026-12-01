@@ -1,57 +1,54 @@
-"""`sweep` on a parallel group: kept through the run file, each job of the group gets its value"""
+"""The Sweep dialog of the submit page (ui/src/views/SweepDialog.tsx): what it saves schedules.
 
-from bujang.server.pipeline import JobNode, Parallel
-from bujang.server.service import _guess_sweep, _run_steps
+It saves the script (`<cluster>/<name>.sh`), the profile (`<name>` on the cluster) and a pipeline
+whose parallel jobs name them as `<name>.sh` and `<cluster>/<name>`. KEEP IN SYNC with the dialog.
+"""
+
+from test_examples import FakeScheduler, _bujang, _schedule
+
+SCRIPT = """#!/bin/bash
+#SBATCH --time=0:10:00
+#
+# a job to sweep
+
+# ---- Arguments
+# learning rate
+export LR=0.1
+# batch size
+export BS=32
+
+# {START}
+set -euo pipefail
+echo "lr=$LR bs=$BS"
+# {END}
+"""
 
 
-def job(select, **env):
-    return {"type": "job", "script": "run.sh", "profile": "p", "env": {"ARGS": select, **env}}
+def test_sweep_dialog_files_schedule(tmp_path):
+    bujang = _bujang(tmp_path, plugins=[], clusters={"alpha": {}})
+    name, cluster = "train_sweep", "alpha"
+    envs = [{"LR": lr, "BS": "32"} for lr in ("0.1", "0.01")]
 
-
-DEFINITION = {
-    "type": "sequential",
-    "name": "main",
-    "jobs": [
-        {"type": "job", "script": "prepare.sh", "profile": "p"},
-        {
+    assert bujang.save_template({"name": f"{cluster}/{name}.sh", "content": SCRIPT})["success"]
+    assert bujang.save_profile({"name": name, "cluster": cluster, "sbatch_args": ["--cpus-per-task=2"]})["success"]
+    pipeline = {
+        "name": name,
+        "type": "pipeline",
+        "definition": {
             "type": "parallel",
-            "name": "Runs",
-            "sweep": "ARGS",
-            "jobs": [
-                job("--select bert-fp16"),
-                {"type": "sequential", "name": "pair", "jobs": [job("--select llama"), job("")]},
-            ],
+            "name": "sweep",
+            "label": f"{name} LR={{LR}}",
+            "jobs": [{"type": "job", "script": f"{name}.sh", "profile": f"{cluster}/{name}", "env": env} for env in envs],
         },
-    ],
-}
+        "job_id": None,
+    }
+    assert bujang.pipeline_save(pipeline) == {"status": "ok"}
 
-
-def test_parallel_keeps_sweep():
-    node = JobNode.from_json(DEFINITION)
-    runs = node.jobs[1]
-    assert isinstance(runs, Parallel) and runs.sweep == "ARGS"
-    assert runs.__json__()["sweep"] == "ARGS"
-    assert "sweep" not in Parallel(name="x").__json__()
-
-
-def test_run_steps_sweep_values():
-    steps = _run_steps(DEFINITION)
-    # the job outside the group has none, nested jobs use the nearest sweep, an empty value is none
-    assert [s.get("sweep") for s in steps] == [None, "--select bert-fp16", "--select llama", None]
-    # the definition itself is left untouched
-    assert "sweep" not in DEFINITION["jobs"][1]["jobs"][0]
-
-
-def test_guess_sweep_without_key():
-    group = {"type": "parallel", "name": "g", "jobs": [job("--select a", SAME="1"), job("--select b", SAME="1")]}
-    assert _guess_sweep(group) == "ARGS"
-    assert [s.get("sweep") for s in _run_steps(group)] == ["--select a", "--select b"]
-    assert {s["sweep_key"] for s in _run_steps(group)} == {"ARGS"}
-    # a value repeats, a job lacks it, a single job, a nested group: no guess
-    assert _guess_sweep({"type": "parallel", "name": "g", "jobs": [job("x"), job("x")]}) is None
-    assert _guess_sweep({"type": "parallel", "name": "g", "jobs": [job("x"), job("")]}) is None
-    assert _guess_sweep({"type": "parallel", "name": "g", "jobs": [job("x")]}) is None
-    assert _guess_sweep(DEFINITION["jobs"][1]) is None
-    # an explicit sweep wins over the guess
-    explicit = {**group, "sweep": "SAME"}
-    assert [s.get("sweep") for s in _run_steps(explicit)] == ["1", "1"]
+    _, scheduler = _schedule(bujang, name)
+    assert isinstance(scheduler, FakeScheduler)
+    assert [s["cluster"] for s in scheduler.slurm] == [cluster, cluster]
+    assert all("--cpus-per-task=2" in s["sbatch_args"] for s in scheduler.slurm)
+    # no dependency between them, each with its own value
+    assert [s["dependency"] for s in scheduler.slurm] == [[], []]
+    for submitted, env in zip(scheduler.slurm, envs):
+        assert f"\nexport LR={env['LR']}\n" in submitted["script"]

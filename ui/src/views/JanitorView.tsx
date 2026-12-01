@@ -40,6 +40,7 @@ import type {
     ApiError,
     JanitorArchiveResult,
     JanitorOverview,
+    JanitorPeriodic,
     JanitorRun,
     JanitorSkipped,
     JanitorStaleResult,
@@ -207,45 +208,113 @@ const RunningCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
 // ─── Periodic jobs ──────────────────────────────────────────────────
 
 const PERIODIC_HELP: Record<string, string> = {
-    'full sync': 'pulls the job folders of the clusters that have unfinished jobs (rsync), then updates the index of the jobs page for what changed. Not a database sync.',
-    book_keeping: 'hourly: full rsync of each cluster, accounting of the finished jobs, then removal of their folders on the cluster',
+    'full sync': 'pulls the job folders of the cluster while it has unfinished jobs (rsync), then updates the index of the jobs page for what changed. A slow rsync asks for a book keeping.',
+    book_keeping: 'full rsync of the cluster, accounting of the finished jobs, then removal of their folders on the cluster. Also runs when a sync of the cluster is slow.',
+    reindex: 'every job folder against the index, then the organizer folders',
     scheduled_check: 'submits the scheduled jobs that are due',
     janitor_prune: 'removes the history older than the retention',
     index: 'every job folder against the index (after the book keeping)',
     organize: 'the organizer folders (clusters/, experiments/, groups/)',
 };
 
-const PeriodicCard: React.FC<{ data: JanitorOverview }> = ({ data }) => (
-    <LinkableCard id="periodic" icon={<LuCalendarClock />} title="Periodic jobs" subtitle="What runs on its own, when it runs next and how its last run went.">
-        {data.periodic.length === 0 ? <Muted>No periodic job (the server was started without its scheduler).</Muted> : (
-            <Table.Root size="sm" variant="outline">
-                <Table.Header>
-                    <Table.Row>
-                        {['Job', 'What it does', 'Every', 'Next run', 'Last run', 'Took', 'Data', 'Status'].map(h => <Table.ColumnHeader key={h}>{h}</Table.ColumnHeader>)}
-                    </Table.Row>
-                </Table.Header>
-                <Table.Body>
-                    {data.periodic.map(p => (
-                        <Table.Row key={p.name}>
-                            <Table.Cell>
-                                <Tooltip content={PERIODIC_HELP[p.name] || p.name} showArrow>
-                                    <Text fontFamily="mono" fontSize="xs">{p.name}</Text>
-                                </Tooltip>
-                            </Table.Cell>
-                            <Table.Cell fontSize="xs" color="var(--color-text-muted)" maxW="380px">{PERIODIC_HELP[p.name] || '—'}</Table.Cell>
-                            <Table.Cell>{p.interval ? formatDuration(p.interval) : p.id ? 'when due' : '—'}</Table.Cell>
-                            <Table.Cell fontSize="xs">{p.next_run ? <Tooltip content={when(p.next_run)} showArrow><span>{ago(p.next_run)}</span></Tooltip> : '—'}</Table.Cell>
-                            <Table.Cell fontSize="xs">{p.last ? <Tooltip content={when(p.last.ended)} showArrow><span>{ago(p.last.ended)}</span></Tooltip> : 'never'}</Table.Cell>
-                            <Table.Cell>{formatDuration(p.last?.duration)}</Table.Cell>
-                            <Table.Cell fontSize="xs"><Bytes bytesIn={p.last?.bytes_in} bytesOut={p.last?.bytes_out} /></Table.Cell>
-                            <Table.Cell><StatusBadge status={p.last?.status} error={p.last?.error} /></Table.Cell>
+/** The tasks of one name (full sync, book_keeping: one per cluster) as one row */
+interface PeriodicGroup {
+    name: string;
+    members: JanitorPeriodic[];
+}
+
+function groupPeriodic(rows: JanitorPeriodic[]): PeriodicGroup[] {
+    const groups = new Map<string, JanitorPeriodic[]>();
+    for (const p of rows) groups.set(p.name, [...(groups.get(p.name) ?? []), p]);
+    return [...groups.entries()].map(([name, members]) => ({ name, members }));
+}
+
+/** The soonest next run, the latest last run, the ones running now */
+function summarize(members: JanitorPeriodic[]) {
+    const nexts = members.map(m => m.next_run).filter((t): t is number => !!t);
+    const lasts = members.map(m => m.last).filter((l): l is JanitorRun => !!l);
+    return {
+        next: nexts.length ? Math.min(...nexts) : null,
+        requested: members.some(m => m.requested),
+        running: members.filter(m => m.running).map(m => m.cluster || m.name),
+        last: lasts.length ? lasts.reduce((a, b) => (b.ended > a.ended ? b : a)) : null,
+        interval: members[0]?.interval ?? null,
+    };
+}
+
+const PeriodicCells: React.FC<{ next: number | null; requested: boolean | number | null; running: boolean | string[]; last: JanitorRun | null; interval: number | null }> = ({ next, requested, running, last, interval }) => {
+    const runningText = Array.isArray(running) ? (running.length ? `running: ${running.join(', ')}` : '') : (running ? 'running now' : '');
+    return (
+        <>
+            <Table.Cell>{interval ? formatDuration(interval) : 'when due'}</Table.Cell>
+            <Table.Cell fontSize="xs">
+                {runningText || (next ? <Tooltip content={when(next)} showArrow><span>{requested ? 'asked, ' : ''}{ago(next)}</span></Tooltip> : '—')}
+            </Table.Cell>
+            <Table.Cell fontSize="xs">{last ? <Tooltip content={when(last.ended)} showArrow><span>{ago(last.ended)}</span></Tooltip> : 'never'}</Table.Cell>
+            <Table.Cell>{formatDuration(last?.duration)}</Table.Cell>
+            <Table.Cell fontSize="xs"><Bytes bytesIn={last?.bytes_in} bytesOut={last?.bytes_out} /></Table.Cell>
+            <Table.Cell><StatusBadge status={last?.status} error={last?.error} /></Table.Cell>
+        </>
+    );
+};
+
+/** One cluster of a per-cluster task: a chip colored by its last run, the details in its tooltip */
+const ClusterChip: React.FC<{ p: JanitorPeriodic }> = ({ p }) => {
+    const status = p.running ? 'running' : p.last?.status;
+    const tip = [
+        p.cluster,
+        p.running ? 'running now' : p.next_run ? `next ${p.requested ? '(asked) ' : ''}${ago(p.next_run)}` : 'nothing planned',
+        p.last ? `last ${ago(p.last.ended)}, took ${formatDuration(p.last.duration)}: ${p.last.status}` : 'never ran (no job on it)',
+        p.last?.error || '',
+    ].filter(Boolean).join('\n');
+    return (
+        <Tooltip content={<Text whiteSpace="pre-line">{tip}</Text>} showArrow>
+            <Badge size="xs" variant={p.last || p.running ? 'subtle' : 'outline'}
+                colorPalette={status === 'running' ? 'blue' : status ? STATUS_COLORS[status as JanitorStatus] || 'gray' : 'gray'}
+                fontFamily="mono">
+                {p.cluster}
+            </Badge>
+        </Tooltip>
+    );
+};
+
+const PeriodicCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
+    const groups = useMemo(() => groupPeriodic(data.periodic), [data.periodic]);
+    return (
+        <LinkableCard id="periodic" icon={<LuCalendarClock />} title="Periodic jobs" subtitle="What runs on its own, when it runs next and how its last run went. The sync and the book keeping run per cluster: hover a cluster for its own runs.">
+            {groups.length === 0 ? <Muted>No periodic job (the server has not started its background tasks).</Muted> : (
+                <Table.Root size="sm" variant="outline">
+                    <Table.Header>
+                        <Table.Row>
+                            {['Job', 'Clusters', 'What it does', 'Every', 'Next run', 'Last run', 'Took', 'Data', 'Status'].map(h => <Table.ColumnHeader key={h}>{h}</Table.ColumnHeader>)}
                         </Table.Row>
-                    ))}
-                </Table.Body>
-            </Table.Root>
-        )}
-    </LinkableCard>
-);
+                    </Table.Header>
+                    <Table.Body>
+                        {groups.map(g => {
+                            const perCluster = g.members.some(m => m.cluster);
+                            return (
+                                <Table.Row key={g.name}>
+                                    <Table.Cell>
+                                        <Tooltip content={PERIODIC_HELP[g.name] || g.name} showArrow>
+                                            <Text fontFamily="mono" fontSize="xs">{g.name}</Text>
+                                        </Tooltip>
+                                    </Table.Cell>
+                                    <Table.Cell maxW="260px">
+                                        {perCluster
+                                            ? <HStack gap={1} flexWrap="wrap">{g.members.map(p => <ClusterChip key={p.id} p={p} />)}</HStack>
+                                            : <Text fontSize="xs" color="var(--color-text-muted)">—</Text>}
+                                    </Table.Cell>
+                                    <Table.Cell fontSize="xs" color="var(--color-text-muted)" maxW="380px">{PERIODIC_HELP[g.name] || '—'}</Table.Cell>
+                                    <PeriodicCells {...summarize(g.members)} />
+                                </Table.Row>
+                            );
+                        })}
+                    </Table.Body>
+                </Table.Root>
+            )}
+        </LinkableCard>
+    );
+};
 
 // ─── Runs ───────────────────────────────────────────────────────────
 

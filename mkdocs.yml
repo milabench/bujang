@@ -37,6 +37,8 @@ nav:
   - Configuration: CONFIGURATION.md
   - Job scripts: SCRIPTS.md
   - Job folder: JOB_FOLDER.md
+  - Submitting a job: SUBMISSION.md
+  - Sync and book keeping: SYNC.md
   - Examples: EXAMPLES.md
   - Embedding: EMBEDDING.md
   - Design: DESIGN.md

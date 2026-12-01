@@ -38,18 +38,20 @@ from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
 from ..sshlogin import LoginManager
 from . import janitor as J
-from . import jsonldata
+from . import jsonldata, migration
+from . import periodic as P
 from . import slurm as S
 from .agent import AgentLog, read_tag
 from .cache import SimpleCache
-from .commands import CommandRunner
+from .commands import LOCAL, CommandRunner
 from .fakeslurm_api import FakeSlurmServer
 from .janitor import Janitor
 from .organize import JOBS, PIPELINE_KIND, Organize, load_organizers, migrate, write_run_meta
 from .paths import safe_path
-from .pipeline import JobNode, Pipeline, Scheduler, label_slug, resolve_label
+from .periodic import Periodic, PeriodicTask
+from .pipeline import JobNode, Pipeline, Scheduler, resolve_label, script_arguments
 from .routes import ROUTES, Reply, RequestInfo, Route
-from .scheduled import ScheduledJobs
+from .scheduled import CHECKER_JOB_ID, ScheduledJobs
 from .secrets import SECRET_NAME, SecretStore, create_default_store, mask_value, resolve_secrets
 from .settings import SettingsService
 from .slurm import ClusterContext
@@ -82,9 +84,9 @@ RSYNC_RECENT = 2
 # (the previous one started late) is not turned away
 _TIMER_SLACK = 2.0
 
-# <job folder>/input/: the files attached at submission ($JR_INPUT_DIR in the job)
+# <job folder>/input/: the files attached at submission ($BUJANG_INPUT_DIR in the job)
 INPUT_DIR = "input"
-# meta/label.txt: the label of a job (JR_JOB_LABEL of its script, or the label given at submission)
+# meta/label.txt: the label of a job (BUJANG_JOB_LABEL of its script, or the label given at submission)
 LABEL_FILE = "label.txt"
 
 # sacct state -> step state; held jobs are PENDING with reason JobHeldUser
@@ -217,12 +219,12 @@ class Bujang:
         # schema of the JSONL files of the artifact folders (GET /jobs/<jr>/data)
         self.data_schemas = jsonldata.SchemaCache()
         self.scheduled = ScheduledJobs(self)
-        self.scheduler = config.scheduler
+        # the background tasks (sync, book keeping, ...): rows of state.db, run by start()
+        self.periodic = Periodic(self)
 
         self._cluster: ContextVar[ClusterContext | None] = ContextVar(f"bujang_cluster_{id(self)}", default=None)
         self._session_factory = None
         self._engine = None
-        self._owns_scheduler = False
 
         # Synchronization of fetch_latest_job_acc
         self._fetch_lock = threading.Lock()
@@ -291,71 +293,98 @@ class Bujang:
         self._setup_local_clusters()
         if self.default_cluster_name not in self.clusters:
             self.default_cluster_name = self.config.default_cluster or next(iter(self.clusters), None)
+        if self.periodic.running:
+            # a cluster added or removed (settings page): its sync and book keeping follow
+            self._register_cluster_tasks(first=time.time())
 
     def start(self):
-        """Start the background jobs: book keeping and the scheduled-job checker"""
-        if self.scheduler is None:
-            from apscheduler.schedulers.background import BackgroundScheduler
-
-            self.scheduler = BackgroundScheduler()
-            self._owns_scheduler = True
-
-        if not getattr(self.scheduler, "running", True):
-            self.scheduler.start()
-            self._owns_scheduler = True
-
+        """Start the background tasks (bujang.server.periodic): the sync and the book keeping of each
+        cluster, the index, the history pruning, the scheduled-job checker"""
         if self.config.create_tables:
             self.create_tables()
 
+        now = time.time()
+        self._register_cluster_tasks(first=now)
         if self.config.book_keeping_interval:
-            kwargs = {}
-            if self.config.book_keeping_on_start:
-                kwargs["next_run_time"] = datetime.now()
-            self.scheduler.add_job(
-                self.book_keeping,
-                "interval",
-                seconds=self.config.book_keeping_interval,
-                id="bujang_book_keeping",
-                name=J.PERIODIC["bujang_book_keeping"],
-                replace_existing=True,
-                **kwargs,
+            self.periodic.register(
+                PeriodicTask("reindex", "reindex", self._periodic_index, self.config.book_keeping_interval, ttl=3600),
+                first=now if self.config.book_keeping_on_start else None,
             )
-
-        if self.config.sync_interval:
-            self.scheduler.add_job(
-                self.background_sync,
-                "interval",
-                seconds=self.config.sync_interval,
-                id="bujang_sync",
-                # the name of the logs of APScheduler: the one of the Janitor page
-                name=J.PERIODIC["bujang_sync"],
-                replace_existing=True,
-                max_instances=1,
-                coalesce=True,
-                next_run_time=datetime.now(),
-            )
-            self._syncing = True
-
-        self.janitor.start(self.scheduler)
-
+        self.periodic.register(PeriodicTask(J.PRUNE_JOB_ID, "janitor_prune", self._periodic_prune, 86400), first=now)
         if self.config.scheduled_jobs and self.has_database:
             log.info("Scheduled jobs checker starting.")
-            self.scheduled.check_scheduled_jobs()
+            self.periodic.register(PeriodicTask(CHECKER_JOB_ID, "scheduled_check", self._periodic_scheduled, None))
+            self.scheduled.reschedule_checker()
+            # jobs due while the server was down
+            self.periodic.request([CHECKER_JOB_ID])
+        # rows of tasks this version no longer has (renamed, turned off)
+        self.periodic.retain("", list(self.periodic.tasks))
+        self.periodic.start()
         return self
+
+    def _register_cluster_tasks(self, first: float | None = None):
+        """sync:<cluster> and book_keeping:<cluster> for every cluster (start, a reload)"""
+        names = list(self.clusters)
+        if self.config.sync_interval:
+            for name in names:
+                self.periodic.register(
+                    PeriodicTask(f"sync:{name}", "full sync", self._periodic_sync(name), self.config.sync_interval,
+                                 cluster=name, ttl=600),
+                    first=first,
+                )  # fmt: skip
+            self._syncing = True
+        self.periodic.retain("sync:", [f"sync:{n}" for n in names] if self.config.sync_interval else [])
+        if self.config.book_keeping_interval:
+            for name in names:
+                self.periodic.register(
+                    PeriodicTask(f"book_keeping:{name}", "book_keeping", self._periodic_book_keeping(name),
+                                 self.config.book_keeping_interval, cluster=name, ttl=3600),
+                    first=first if self.config.book_keeping_on_start else None,
+                )  # fmt: skip
+        self.periodic.retain(
+            "book_keeping:", [f"book_keeping:{n}" for n in names] if self.config.book_keeping_interval else []
+        )
+
+    def _periodic_sync(self, name):
+        def run(task, forced):
+            cluster = self.clusters.get(name)
+            if cluster is None:
+                task.discard = True
+                return None
+            return self.sync_cluster(cluster, task, force=forced)
+
+        return run
+
+    def _periodic_book_keeping(self, name):
+        def run(task, forced):
+            cluster = self.clusters.get(name)
+            if cluster is None:
+                task.discard = True
+                return None
+            return self.book_keeping_cluster(cluster, task)
+
+        return run
+
+    def _periodic_index(self, task, forced):
+        self.reindex()
+
+    def _periodic_prune(self, task, forced):
+        removed = self.state.prune_task_runs(time.time() - self.janitor.history_days * 86400)
+        task.detail["removed"] = removed
+        return removed
+
+    def _periodic_scheduled(self, task, forced):
+        self.scheduled._check_scheduled_jobs()
 
     def stop(self):
         # the jobs of the fake slurm go on: the next server watches them
         self.fake_slurm.stop()
+        # the runs going on finish in their thread, nothing new starts
+        self.periodic.stop()
         # the ssh logins waiting for an MFA answer give up (the open connections stay)
         self.ssh_logins.shutdown()
         # closed connections: SQLite folds state.db-wal back into state.db and removes it
         self.state.close_all()
-        if self._owns_scheduler and self.scheduler is not None:
-            try:
-                self.scheduler.shutdown(wait=False)
-            except Exception:
-                pass
-            self._owns_scheduler = False
 
     #
     # Database
@@ -456,7 +485,7 @@ class Bujang:
             self._fake_slurm_ready = True
             # the fake slurm kept its jobs in state.db before: moved, their ids go on
             try:
-                self.fake_slurm.slurm.import_jobs(self.state.path)
+                migration.move_fake_slurm_jobs(self.state.path, self.fake_slurm.slurm)
             except Exception:
                 log.exception("bujang: could not move the fake slurm jobs of state.db to fakeslurm.db")
         if hasattr(self.runner, "configure_local"):
@@ -635,61 +664,74 @@ class Bujang:
     #
     # Background sync: rsync the clusters with active jobs, index what changed
     #
-    def background_sync(self):
-        """The periodic sync: a cluster that had a full rsync lately (the book keeping, a Refresh)
-        waits for the next round, so the clusters see one rsync per interval at most"""
-        return self.sync_jobs(force=False)
+    def sync_cluster(self, cluster, task, force=False):
+        """One round of the sync of `cluster` (periodic task sync:<cluster>): rsync its remote folder
+        into jobs/ and index what changed. True synced, False failed, "recent" a full rsync ran less
+        than min_refresh_interval ago, "not connected"; a cluster without jobs that are not over is left
+        alone (nothing recorded)"""
+        if cluster.name not in {c.name for c in self.clusters_in_use(fallback=False)}:
+            task.discard = True
+            return None
+        # no connection, no sync (a Refresh asks again)
+        connection = self.cluster_connection(cluster, force=bool(force))
+        if not connection["ok"]:
+            task.fail(connection["reason"], status=J.SKIPPED)
+            return "not connected"
+        self.ensure_index()
+        # at most one full rsync per cluster per min_refresh_interval, forced or not
+        with self.use_cluster(cluster):
+            rc = self.rsync_jobrunner_folder(wait=60)
+        if rc == 0:
+            self.state.set(f"sync:{cluster.name}", time.time())
+        changed = self.index_jobs()
+        self.state.set("sync:last", time.time())
+        result = "recent" if rc == RSYNC_RECENT else rc == 0
+        task.detail.update(synced=result, changed=len(changed))
+        if result is False:
+            task.fail("rsync failed")
+        return result
 
     def sync_jobs(self, force=True):
-        """rsync every cluster with jobs that are not over and index what changed (every
-        `sync_interval` seconds in the background, POST /sync from the UI)"""
+        """Sync every cluster with jobs that are not over, one after the other, in this thread (the
+        CLI, the tests; the server runs sync_cluster per cluster, see start())"""
         with self.state.lease("sync", ttl=600) as got:
             if not got:
                 return {"skipped": "another sync is running"}
-            with self.janitor.track("full sync", kind="periodic", forced=bool(force)) as task:
-                self.ensure_index()
-                synced = {}
-                skipped = {}
-                # no jobs, no sync
-                for cluster in self.clusters_in_use(fallback=False):
-                    # no connection, no sync (a Refresh asks again)
-                    connection = self.cluster_connection(cluster, force=bool(force))
-                    if not connection["ok"]:
-                        synced[cluster.name] = "not connected"
-                        skipped[cluster.name] = connection["reason"]
-                        continue
-                    # at most one full rsync per cluster per min_refresh_interval, forced or not
-                    with self.use_cluster(cluster):
-                        rc = self.rsync_jobrunner_folder(wait=60)
-                    synced[cluster.name] = "recent" if rc == RSYNC_RECENT else rc == 0
-                    if rc == 0:
-                        self.state.set(f"sync:{cluster.name}", time.time())
-                changed = self.index_jobs()
-                self.state.set("sync:last", time.time())
-                task.detail.update(clusters=synced, changed=len(changed))
-                if skipped:
-                    task.detail["not_connected"] = skipped
-                if synced and not any(v is True for v in synced.values()) and any(v is False for v in synced.values()):
-                    task.fail("no cluster could be synced")
-                elif skipped and len(skipped) == len(synced):
-                    task.fail("; ".join(f"{k}: {v}" for k, v in skipped.items()), status=J.SKIPPED)
-                return {"synced": synced, "changed": len(changed)}
+            synced, changed = {}, 0
+            for cluster in self.clusters_in_use(fallback=False):
+                with self.janitor.track("full sync", kind="periodic", cluster=cluster.name, forced=bool(force)) as task:
+                    synced[cluster.name] = self.sync_cluster(cluster, task, force=force)
+                    changed += task.detail.get("changed", 0)
+            return {"synced": synced, "changed": changed}
 
     def sync_status(self):
         """When the index was last synced with the clusters (GET /sync)"""
         self.ensure_index()
         last = self.state.get("sync:last")
+        now = time.time()
+        rows = [r for r in self.state.periodic_rows() if r["id"].startswith("sync:")]
         return {
             "last": last,
             "scanned": self.state.get("index:scanned"),
             "clusters": {name: self.state.get(f"sync:{name}") for name in self.clusters},
             "interval": self.config.sync_interval if self._syncing else None,
             "jobs": self.state.count_jobs(),
+            # the soonest next round of the background sync, and the clusters being synced now
+            "next": min(
+                (r["requested"] or r["next_run"] for r in rows if r["requested"] or r["next_run"]), default=None
+            ),
+            "running": [r["cluster"] for r in rows if r["running_until"] and r["running_until"] > now],
         }
 
     def sync_now(self, request: RequestInfo | None = None):
-        """POST /sync: rsync the clusters with active jobs now (the Refresh button)"""
-        return {**self.sync_jobs(force=True), **self.sync_status()}
+        """POST /sync: rsync the clusters with active jobs now (the Refresh button). The server asks
+        its periodic tasks (sync:<cluster>) for a run and waits for them"""
+        if not (self._syncing and self.periodic.running):
+            return {**self.sync_jobs(force=True), **self.sync_status()}
+        ids = [f"sync:{c.name}" for c in self.clusters_in_use(fallback=False)]
+        rows = self.periodic.run_now(ids, force=True, wait=110)
+        synced = {r["cluster"]: r["result"] for r in rows.values() if r["result"] is not None}
+        return {"synced": synced, **self.sync_status()}
 
     @property
     def jobs_folder(self):
@@ -1139,14 +1181,26 @@ class Bujang:
                          (result.get("stderr") or "").strip()[-300:])  # fmt: skip
                 return 1
 
-            if elapsed > 2:
-                self.clean_remote()
+            self._book_keeping_after(elapsed)
 
             log.debug("%s %s s", " ".join(rsync_cmd), elapsed)
             return 0
         except Exception:
             traceback.print_exc()
             return 1
+
+    def _book_keeping_after(self, elapsed: float):
+        """A slow full rsync: the remote folder holds too much, ask for a book keeping of the cluster
+        (at most once per book_keeping_min_interval; not from the book keeping itself)"""
+        slow = float(self.config.book_keeping_slow_rsync or 0)
+        if not slow or elapsed <= slow or (P.current.get() or "").startswith("book_keeping:"):
+            return
+        name = self.current_cluster().name
+        asked = self.periodic.request(
+            [f"book_keeping:{name}"], min_gap=float(self.config.book_keeping_min_interval or 0)
+        )
+        if asked:
+            log.info("RSYNC [full] %s took %.1f s: book keeping asked", name, elapsed)
 
     def rsync_jobrunner_job(self, jr_job_id, timeout=5):
         if not self.validate_jr_job_id(jr_job_id):
@@ -1197,38 +1251,47 @@ class Bujang:
         return json.loads(result["stdout"])["jobs"]
 
     def book_keeping(self):
-        """Run the bookkeeping of every cluster that has jobs.
-
-        A cluster whose jobs are all over is visited until its remote folder is cleaned up
-        (last rsync of the finished jobs, then removal), then left alone until it has a new job.
-        """
-        active = {c.name for c in self.clusters_in_use(fallback=False)}
-
+        """Run the book keeping of every cluster that has jobs, then index jobs/ and organize it (the
+        CLI, the tests; the server runs book_keeping_cluster per cluster and reindex, see start())"""
         for cluster in self.clusters_in_use(active_only=False, fallback=False):
-            with self.use_cluster(cluster):
-                with self.system_file(None, f"bookkeeping_{cluster.name}.json", {"remaining": None}) as state:
-                    if state is False:
-                        continue
+            with self.janitor.track("book_keeping", kind="periodic", cluster=cluster.name) as task:
+                self.book_keeping_cluster(cluster, task)
+        self.reindex()
 
-                    if cluster.name not in active and state.get("remaining") == 0:
-                        log.info("BOOK KEEPING %s: nothing left, skipped", cluster.name)
-                        continue
+    def book_keeping_cluster(self, cluster, task):
+        """Keep the remote folder of `cluster` small (see _book_keeping). A cluster whose jobs are all
+        over is visited until its remote folder is cleaned up (last rsync of the finished jobs, then
+        removal), then left alone until it has a new job. The number of job folders left, None unknown"""
+        if cluster.name not in {c.name for c in self.clusters_in_use(active_only=False, fallback=False)}:
+            task.discard = True
+            return None
+        active = {c.name for c in self.clusters_in_use(fallback=False)}
+        with self.use_cluster(cluster):
+            with self.system_file(None, f"bookkeeping_{cluster.name}.json", {"remaining": None}) as state:
+                if state is False:
+                    task.discard = True
+                    return None
 
-                    # no connection, no book keeping
-                    connection = self.cluster_connection(cluster)
-                    if not connection["ok"]:
-                        log.info("BOOK KEEPING %s: skipped, %s", cluster.name, connection["reason"])
-                        with self.janitor.track("book_keeping", kind="periodic", cluster=cluster.name) as task:
-                            task.fail(connection["reason"], status=J.SKIPPED)
-                        continue
+                if cluster.name not in active and state.get("remaining") == 0:
+                    log.info("BOOK KEEPING %s: nothing left, skipped", cluster.name)
+                    task.discard = True
+                    return 0
 
-                    with self.janitor.track("book_keeping", kind="periodic", cluster=cluster.name) as task:
-                        state["remaining"] = self._book_keeping()
-                        task.detail["remaining"] = state["remaining"]
-                        if state["remaining"] is None:
-                            task.fail("could not list or clean the remote folder")
+                # no connection, no book keeping
+                connection = self.cluster_connection(cluster)
+                if not connection["ok"]:
+                    log.info("BOOK KEEPING %s: skipped, %s", cluster.name, connection["reason"])
+                    task.fail(connection["reason"], status=J.SKIPPED)
+                    return None
 
-        # every folder against the index (changes made by hand too), then the views
+                state["remaining"] = self._book_keeping()
+                task.detail["remaining"] = state["remaining"]
+                if state["remaining"] is None:
+                    task.fail("could not list or clean the remote folder")
+                return state["remaining"]
+
+    def reindex(self):
+        """Every folder against the index (changes made by hand too), then the organizer views"""
         with self.janitor.track("index", kind="periodic"):
             try:
                 self.janitor.archive_roots(scan=True)
@@ -1260,7 +1323,7 @@ class Bujang:
 
     @staticmethod
     def _save_label(meta_dir, label):
-        """meta/label.txt: the resolved JR_JOB_LABEL of the script"""
+        """meta/label.txt: the resolved BUJANG_JOB_LABEL of the script"""
         if not label:
             return
         try:
@@ -1478,11 +1541,11 @@ class Bujang:
             return {"error": f"Unknown cluster: {cluster_name}"}
 
         with self.use_cluster(cluster_ctx):
-            # JR_JOB_LABEL: the label of the job, and the prefix of its id and Slurm name
+            # BUJANG_JOB_LABEL: the label of the job (shown in the job list); the job name is the prefix of
+            # its id and its Slurm name
             script_content, label = resolve_label(data.get("script", ""), data.get("label"))
-            prefix = label_slug(label)
-            jr_job_id = S.generate_unique_job_name({"job_name": prefix} if prefix else data)
-            job_name = prefix or data.get("job_name", jr_job_id)
+            jr_job_id = S.generate_unique_job_name(data)
+            job_name = data.get("job_name") or jr_job_id
             remote_dir = f"{self.remote_folder()}/{jr_job_id}"
             remote_script = f"{remote_dir}/script.sbatch"
 
@@ -1555,6 +1618,7 @@ class Bujang:
                     proxy=bool(data.get("proxy", cluster_ctx.proxy)),
                     scripts_dir=self.scripts_dir,
                     jr_job_id=jr_job_id,
+                    run_id=data.get("pipeline_id"),
                 )
             except S.PlaceholderError as e:
                 return {"error": str(e)}
@@ -1564,27 +1628,18 @@ class Bujang:
             except ValueError as e:
                 return {"error": str(e)}
 
-            result = self.remote_command(self.ssh_host(), f"'mkdir -p {remote_dir}'")
-            if not result["success"]:
-                return {"error": f"Failed to create remote dir: {result['stderr']}"}
-
-            if attachments:
-                error = self._push_attachments(jr_job_id, remote_dir, attachments)
-                if error:
-                    return {"error": error}
-
             sbatch_cmd = f"sbatch {' '.join(sbatch_args)} -- {remote_script}"
 
             uploads = [
                 ("script.sbatch", resolved_script),
+                (ARGUMENTS_FILE, _arguments_json(script_content)),
                 ("cmd.sh", sbatch_cmd),
                 ("prologue.sh", S.make_prologue(jr_job_id, remote_dir, prologue, self.scripts_dir)),
                 ("epilogue.sh", S.make_epilogue(jr_job_id, remote_dir, epilogue, self.scripts_dir)),
             ]
-            for name, text in uploads:
-                result = self._upload_text(self.ssh_host(), text, f"{remote_dir}/{name}")
-                if not result["success"]:
-                    return {"error": f"Failed to upload {name}: {result['stderr']}"}
+            error = self._push_job_folder(jr_job_id, remote_dir, uploads, attachments)
+            if error:
+                return {"error": error}
 
             # The prologue runs on the login node, then submits the job
             log.info(sbatch_cmd)
@@ -1642,27 +1697,46 @@ class Bujang:
             out.append((name, content))
         return out
 
-    def _push_attachments(self, jr_job_id, remote_dir, attachments) -> str | None:
-        """Write the attached files in <job folder>/input/ and rsync them to the cluster before the
-        job is submitted; the error, None when it went well"""
+    def _push_job_folder(self, jr_job_id, remote_dir, files, attachments=()) -> str | None:
+        """Prepare the job folder locally (jobs/<jr_job_id>/: the scripts `files` [(path, text)] and the
+        attached files in input/) and send it to the cluster in one rsync ("rsync submit"), before the
+        job is submitted; the error, None when it went well (on an error, a folder it created is removed)"""
         job_dir = self.safe_job_path(jr_job_id)
-        input_dir = os.path.join(job_dir, INPUT_DIR)
+        existed = os.path.isdir(job_dir)
         try:
+            for name, text in files:
+                path = safe_path(job_dir, *name.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                # the script holds the resolved secrets: the user only
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as fp:
+                    fp.write(text)
+            input_dir = os.path.join(job_dir, INPUT_DIR)
             for name, content in attachments:
                 path = safe_path(input_dir, *name.split("/"))
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "wb") as fp:
                     fp.write(content)
         except (OSError, ValueError) as e:
-            shutil.rmtree(job_dir, ignore_errors=True)
-            return f"Failed to save the attached files: {e}"
+            if not existed:
+                shutil.rmtree(job_dir, ignore_errors=True)
+            return f"Failed to prepare the job folder: {e}"
+
+        host = self.ssh_host()
+        options = []
+        if host == LOCAL:
+            os.makedirs(os.path.dirname(os.path.expanduser(remote_dir.rstrip("/"))), exist_ok=True)
+        else:
+            # the remote folder may not exist yet (first job on the cluster)
+            options.append(f"--rsync-path=mkdir -p {remote_dir} && rsync")
         result = self.local_command(
-            "rsync", "-a", input_dir + "/", f"{self.ssh_host()}:{remote_dir}/{INPUT_DIR}/",
-            timeout=600, name="rsync attachments", wait=120,
+            "rsync", "-a", *options, job_dir + "/", f"{host}:{remote_dir}/",
+            timeout=600, name="rsync submit", wait=120, detail={"jr_job_id": jr_job_id},
         )  # fmt: skip
         if not result["success"]:
-            shutil.rmtree(job_dir, ignore_errors=True)
-            return f"Failed to upload the attached files: {result['stderr'].strip()}"
+            if not existed:
+                shutil.rmtree(job_dir, ignore_errors=True)
+            return f"Failed to send the job folder: {(result.get('stderr') or '').strip()}"
         return None
 
     def submit_ssh(self, data: dict) -> dict:
@@ -1695,8 +1769,7 @@ class Bujang:
 
         with self.use_cluster(cluster_ctx):
             script_content, label = resolve_label(data.get("script", ""), data.get("label"))
-            prefix = label_slug(label)
-            jr_job_id = data.get("jr_job_id") or S.generate_unique_job_name({"job_name": prefix} if prefix else data)
+            jr_job_id = data.get("jr_job_id") or S.generate_unique_job_name(data)
             remote_dir = f"{self.remote_folder()}/{jr_job_id}"
 
             try:
@@ -1714,7 +1787,8 @@ class Bujang:
             # Without placeholders the script is run as is.
             try:
                 resolved_script = S.expand_placeholders(
-                    resolved_script, jr_job_id, remote_dir, scripts_dir=self.scripts_dir, fallback=False
+                    resolved_script, jr_job_id, remote_dir, scripts_dir=self.scripts_dir, fallback=False,
+                    run_id=data.get("pipeline_id"),
                 )
             except S.PlaceholderError as e:
                 return {"error": str(e)}
@@ -1723,6 +1797,7 @@ class Bujang:
                 "ssh_runner.sh",
                 JOB_ID=jr_job_id,
                 JOB_DIR=remote_dir,
+                WORKSPACE_DIR=S.workspace_dir(remote_dir, data.get("pipeline_id") or jr_job_id),
                 HOST=host,
                 SLURM_DEPS=" ".join(str(d) for d in data.get("slurm_deps", [])),
                 SSH_DEPS=" ".join(data.get("ssh_deps", [])),
@@ -1731,15 +1806,17 @@ class Bujang:
                 LOG=data.get("pipeline_log", "") or "meta/pipeline.log",
             )
 
-            result = self.remote_command(self.ssh_host(), f"'mkdir -p {remote_dir}/meta'")
-            if not result["success"]:
-                return {"error": f"Failed to create remote dir: {result['stderr']}"}
-
             # The prologue runs cmd.sh, which here starts the runner in the background
             cmd = "setsid nohup bash ./runner.sh > meta/runner.log 2>&1 < /dev/null &\n"
-            dm_runner = self._render_script("dm_runner.sh", JOB_ID=jr_job_id, JOB_DIR=remote_dir)
+            dm_runner = self._render_script(
+                "dm_runner.sh",
+                JOB_ID=jr_job_id,
+                JOB_DIR=remote_dir,
+                WORKSPACE_DIR=S.workspace_dir(remote_dir, data.get("pipeline_id") or jr_job_id),
+            )
             uploads = [
                 ("script.sbatch", resolved_script),
+                (ARGUMENTS_FILE, _arguments_json(script_content)),
                 ("runner.sh", runner),
                 ("dm_runner.sh", dm_runner),
                 # created before either half starts, they only change content afterwards:
@@ -1750,10 +1827,9 @@ class Bujang:
                 ("prologue.sh", S.make_prologue(jr_job_id, remote_dir, prologue, self.scripts_dir)),
                 ("epilogue.sh", S.make_epilogue(jr_job_id, remote_dir, epilogue, self.scripts_dir)),
             ]
-            for name, text in uploads:
-                result = self._upload_text(self.ssh_host(), text, f"{remote_dir}/{name}")
-                if not result["success"]:
-                    return {"error": f"Failed to upload {name}: {result['stderr']}"}
+            error = self._push_job_folder(jr_job_id, remote_dir, uploads)
+            if error:
+                return {"error": error}
 
             # 1. the data mover half, it waits for go in meta/control
             # `cd || exit; cmd &` and not `cd && cmd &`: the latter backgrounds a subshell that keeps
@@ -1971,7 +2047,7 @@ class Bujang:
                 jobs.append(
                     {
                         "name": row["jr_job_id"],
-                        # JR_JOB_LABEL of the script, resolved at submission (meta/label.txt)
+                        # BUJANG_JOB_LABEL of the script, resolved at submission (meta/label.txt)
                         "label": row["label"],
                         "cluster": row["cluster"],
                         "creation_time": row["created"],
@@ -2276,6 +2352,9 @@ class Bujang:
                 with open(f"{new_local_dir}/{name}", "w") as fp:
                     fp.write(hook_text)
 
+        # same script, same arguments
+        if os.path.exists(os.path.join(old_local_dir, ARGUMENTS_FILE)):
+            shutil.copyfile(os.path.join(old_local_dir, ARGUMENTS_FILE), os.path.join(new_local_dir, ARGUMENTS_FILE))
         # the files attached to the first submission go with it
         if os.path.isdir(os.path.join(old_local_dir, INPUT_DIR)):
             shutil.copytree(os.path.join(old_local_dir, INPUT_DIR), os.path.join(new_local_dir, INPUT_DIR))
@@ -2615,6 +2694,52 @@ class Bujang:
             {"name": name, "ssh": ctx.ssh, "login": ctx.login, "proxy": ctx.proxy}
             for name, ctx in self.clusters.items()
         ]
+
+    def job_environment(self, cluster=None, name=None):
+        """GET /job/environment: the variables bujang sets in a job of `cluster`, with what they resolve
+        to for a job named `name` (its job name: the prefix of the job id), and the layout of the job
+        folder. The job id is an example (its suffix is drawn at submission); a value only known
+        when the job runs (the Slurm job id) is left as a variable"""
+        ctx = self.clusters.get(cluster or self.default_cluster_name)
+        if ctx is None:
+            return {"error": f"Unknown cluster: {cluster}"}, 404
+        jr = S.generate_unique_job_name({"job_name": name} if name else None)
+        jr = jr[:-8] + "xxxxxxxx"
+        folder = ctx.remote_folder.rstrip("/")
+        job_dir = f"{folder}/{jr}"
+        variables = [
+            {"name": "BUJANG_JOB_ID", "value": jr, "known": "submission",
+             "description": "the bujang job id: <job name>_<8 random characters>"},
+            {"name": "BUJANG_JOB_DIR", "value": job_dir, "known": "submission",
+             "description": "the job folder on the cluster (script.sbatch, meta/, logs), synced back here"},
+            {"name": "BUJANG_INPUT_DIR", "value": f"{job_dir}/input", "known": "submission",
+             "description": "read: the files attached at submission"},
+            {"name": "BUJANG_OUTPUT_DIR", "value": f"{job_dir}/output", "known": "submission",
+             "description": "write the results: synced back, served on the job page (reports, plots, JSONL)"},
+            {"name": "BUJANG_TMP_DIR", "value": "/tmp/$SLURM_JOB_ID", "known": "run",
+             "description": "scratch space on the node of the job: fast, not synced back, gone when the job ends"},
+            {"name": "BUJANG_WORKSPACE_DIR", "value": S.workspace_dir(job_dir, jr), "known": "submission",
+             "description": "the files the run keeps on the cluster (code, data, virtualenvs), not synced back."
+                            " A pipeline step gets <workspace>/<pipeline id>: its steps share it"},
+            {"name": "BUJANG_JOB_LABEL", "value": None, "known": "submission",
+             "description": "the label of the job, resolved from the script's arguments (jobs with a label only)"},
+            {"name": "BUJANG_PIPELINE_ID", "value": None, "known": "pipeline",
+             "description": "pipeline steps only: the run id, shared by its steps (with _NAME, _STEP, _LOG)"},
+        ]  # fmt: skip
+        tree = [
+            f"{folder}/",
+            f"└── {jr}/                 $BUJANG_JOB_DIR",
+            "    ├── script.sbatch        the script, as submitted",
+            "    ├── arguments.json       the arguments of the script (export NAME=value)",
+            "    ├── cmd.sh / prologue.sh / epilogue.sh",
+            "    ├── log.stdout / log.stderr",
+            "    ├── input/               $BUJANG_INPUT_DIR   (attached files)",
+            "    ├── output/              $BUJANG_OUTPUT_DIR  (results, synced back)",
+            "    └── meta/                state, job_info.json, end.txt",
+            f"{S.workspace_dir(job_dir, jr)}/   $BUJANG_WORKSPACE_DIR  (kept on the cluster, not synced)",
+            "/tmp/$SLURM_JOB_ID/          $BUJANG_TMP_DIR     (node of the job, not synced)",
+        ]
+        return {"cluster": ctx.name, "job_id": jr, "remote_folder": folder, "variables": variables, "tree": tree}
 
     def config_sources_info(self):
         """Which plugin / file each cluster and profile came from"""
@@ -3459,6 +3584,16 @@ def _to_number(value, kind, default=None):
 
 
 # an scp / rsync argument on another host: `host:path` (not a local path with a colon in it)
+# <job folder>/arguments.json: the arguments of the script (its `export NAME=value` lines), at submission
+ARGUMENTS_FILE = "arguments.json"
+
+
+def _arguments_json(script: str) -> str:
+    """arguments.json of a job: the arguments of its script as submitted, before the secrets are resolved
+    (a secret stays `{{ secrets.NAME }}`)"""
+    return json.dumps(script_arguments(script), indent=2, sort_keys=True) + "\n"
+
+
 _REMOTE_ARG = re.compile(r"^[A-Za-z0-9_.@-]+:(?!//)")
 
 

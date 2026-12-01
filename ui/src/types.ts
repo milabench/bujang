@@ -139,7 +139,7 @@ export interface SlurmJobSubmitRequest {
     dependency?: [string, string][]
 }
 
-/** A file attached to a submission: lands in <job folder>/input/<name> ($JR_INPUT_DIR). */
+/** A file attached to a submission: lands in <job folder>/input/<name> ($BUJANG_INPUT_DIR). */
 export interface JobAttachment {
     /** Relative path, sub folders allowed (data/train.csv). */
     name: string;
@@ -243,7 +243,7 @@ export interface SlurmJobAccounting {
 
 export interface PersitedJobInfo {
     name: string;
-    /** JR_JOB_LABEL of the script (or the label given at submission), resolved: meta/label.txt */
+    /** BUJANG_JOB_LABEL of the script (or the label given at submission), resolved: meta/label.txt */
     label?: string | null;
     cluster?: string;
     creation_time: string;
@@ -342,7 +342,7 @@ export interface PipelineJob {
     env?: Record<string, string>;
     // slurm steps: SOCKS proxy to the login node, unset: the cluster's `proxy` setting
     proxy?: boolean;
-    /** label template ("train lr={LR}"): names the job, wins over its group's and the script's JR_JOB_LABEL */
+    /** label template ("train lr={LR}"): names the job, wins over its group's and the script's BUJANG_JOB_LABEL */
     label?: string;
     job_id?: string;
     slurm_jobid?: string;
@@ -911,6 +911,24 @@ export interface JobData {
     truncated: boolean;
 }
 
+/** GET /job/environment: what a job of a cluster finds in its environment */
+export interface JobEnvironment {
+    cluster: string;
+    /** an example job id: the prefix is the job name, the suffix is drawn at submission */
+    job_id: string;
+    remote_folder: string;
+    variables: {
+        name: string;
+        /** resolved for this cluster and name; null when it does not apply (no label, not a pipeline step) */
+        value: string | null;
+        /** when the value is known: at submission, when the job runs, or for pipeline steps only */
+        known: 'submission' | 'run' | 'pipeline';
+        description: string;
+    }[];
+    /** the job folder, one line each (a text tree) */
+    tree: string[];
+}
+
 /** GET /sync: when the job index was last synced with the clusters (POST /sync adds `synced`) */
 export interface SyncStatus {
     /** unix time of the last background sync, null before the first one */
@@ -920,6 +938,10 @@ export interface SyncStatus {
     /** seconds between two background syncs, null when the server does not run them */
     interval: number | null;
     jobs: number;
+    /** unix time of the soonest next round of the background sync (a cluster), null when none is planned */
+    next?: number | null;
+    /** the clusters being synced now */
+    running?: string[];
     /** per cluster: true synced, false failed, 'recent': not asked, a full rsync ran less than min_refresh_interval ago */
     synced?: Record<string, boolean | 'recent'>;
     skipped?: string;
@@ -990,12 +1012,18 @@ export interface JanitorQueueTicket {
     expires: number;
 }
 
+/** A periodic task (state.db `periodic`): sync:<cluster>, book_keeping:<cluster>, reindex, ... */
 export interface JanitorPeriodic {
-    /** APScheduler job id, null when only its history is known */
-    id: string | null;
+    id: string;
     name: string;
+    cluster: string | null;
+    /** seconds between two runs, null: runs when asked (the scheduled-job checker) */
     interval: number | null;
+    /** unix time of the next run (a request makes it sooner), null when none is planned */
     next_run: number | null;
+    /** a run was asked for (Refresh, a slow rsync) and has not started yet */
+    requested: number | null;
+    running: boolean;
     last: JanitorRun | null;
 }
 

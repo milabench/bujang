@@ -16,10 +16,16 @@
 # changes (written in place): NFS caches "file does not exist" answers, so a file created by
 # one node can stay invisible on the other for a long time, but opening an existing file
 # always shows what the other node wrote.
-export JR_JOB_ID=@JOB_ID@
-export JR_JOB_DIR="$(eval echo @JOB_DIR@)"
-export JR_INPUT_DIR="$JR_JOB_DIR/input" JR_OUTPUT_DIR="$JR_JOB_DIR/output"
-cd "$JR_JOB_DIR"
+export BUJANG_JOB_ID=@JOB_ID@
+export BUJANG_JOB_DIR="$(eval echo @JOB_DIR@)"
+export BUJANG_INPUT_DIR="$BUJANG_JOB_DIR/input" BUJANG_OUTPUT_DIR="$BUJANG_JOB_DIR/output"
+export BUJANG_TMP_DIR="/tmp/$BUJANG_JOB_ID"
+export BUJANG_WORKSPACE_DIR="$(eval echo @WORKSPACE_DIR@)"
+mkdir -p "$BUJANG_WORKSPACE_DIR" 2>/dev/null || true
+# the names before the BUJANG_ prefix, for the scripts written with them
+export JR_JOB_ID="$BUJANG_JOB_ID" JR_JOB_DIR="$BUJANG_JOB_DIR" JR_INPUT_DIR="$BUJANG_INPUT_DIR" \
+    JR_OUTPUT_DIR="$BUJANG_OUTPUT_DIR"
+cd "$BUJANG_JOB_DIR"
 mkdir -p meta
 
 echo $$ > meta/dm.pid
@@ -40,7 +46,7 @@ while :; do
             echo aborted > meta/dm.status
             exit 0 ;;
     esac
-    sleep ${JR_POLL:-15}
+    sleep ${BUJANG_POLL:-15}
 done
 
 echo running > meta/dm.status

@@ -48,12 +48,15 @@ from sqlalchemy import (
     func,
     inspect,
     literal_column,
+    or_,
     select,
     update,
 )
 from sqlalchemy import table as table_clause
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection, Engine
+
+from . import migration
 
 FILENAME = "state.db"
 # bump when the jobs / links tables change: they are dropped and rebuilt from the folders
@@ -129,6 +132,32 @@ sync_queue_table = Table(
     Index("sync_queue_cluster", "cluster", "queued"),
 )
 
+# the periodic tasks (bujang.server.periodic): when each runs next, who runs it now, how its last run went.
+# One row per task ("sync:<cluster>", "book_keeping:<cluster>", ...); `requested` asks for a run now
+# (the Refresh button, a slow rsync), from any process using the file
+periodic_table = Table(
+    "periodic",
+    STATE_METADATA,
+    Column("id", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("cluster", Text),
+    # seconds between two runs; None: runs when `next_run` is set (the scheduled-job checker)
+    Column("interval", Float),
+    Column("next_run", Float),
+    Column("requested", Float),
+    Column("forced", Integer, nullable=False, server_default="0"),
+    # the run going on: its token, process, and when its claim expires (a process that died)
+    Column("running", Text),
+    Column("running_pid", Integer),
+    Column("running_until", Float),
+    Column("last_started", Float),
+    Column("last_ended", Float),
+    Column("last_status", Text),
+    Column("last_error", Text),
+    # what the last run returned (JSON)
+    Column("result", Text),
+)
+
 # derived from jobs/: dropped and rebuilt when INDEX_VERSION changes
 jobs_table = Table(
     "jobs",
@@ -164,20 +193,11 @@ links_table = Table(
     Index("links_job", "jr_job_id"),
 )
 
-_KEPT_TABLES = (kv_table, activity_table, tasks_table, task_runs_table, sync_queue_table)
+_KEPT_TABLES = (kv_table, activity_table, tasks_table, task_runs_table, sync_queue_table, periodic_table)
 _INDEX_TABLES = (jobs_table, links_table)
 
 _JSON_COLUMNS = ("info", "acc", "agent", "groups")
 _JOB_COLUMNS = tuple(c.name for c in jobs_table.columns)
-
-# task names that changed: (old, new, kind), renamed in the history when the file is opened
-_RENAMED_TASKS = (("sync", "full sync", "periodic"), ("job sync", "full sync", "periodic"))
-
-# (table, column, type) added after the table was first shipped
-_ADDED_COLUMNS = (
-    ("task_runs", "bytes_in", "INTEGER"),
-    ("task_runs", "bytes_out", "INTEGER"),
-)
 
 # execution option of the read-only connections: no BEGIN IMMEDIATE for them
 _READ = "bujang_read"
@@ -241,25 +261,13 @@ class StateDB:
         self.engine = sqlite_engine(self.path)
         # the write transaction the thread is in: a write inside it joins it
         self._tx = threading.local()
-        self.rebuilt = False
         with self.write() as conn:
             STATE_METADATA.create_all(conn, tables=list(_KEPT_TABLES))
-            row = conn.execute(select(kv_table.c.value).where(kv_table.c.key == "index_version")).first()
-            if row is None or _loads(row[0]) != INDEX_VERSION:
-                for t in _INDEX_TABLES:
-                    t.drop(conn, checkfirst=True)
-                conn.execute(delete(kv_table).where(kv_table.c.key.like("index:%")))
-                self.rebuilt = True
+            # an older format (or a new file) brought to the current one: bujang.server.migration
+            applied = migration.migrate(conn, "state")
+            # the index tables were dropped: filled again from jobs/
+            self.rebuilt = migration.INDEX_REBUILT in applied
             STATE_METADATA.create_all(conn, tables=list(_INDEX_TABLES))
-            # columns added to tables that are kept (not rebuilt): ALTER the files of older versions
-            inspector = inspect(conn)
-            for table, column, kind in _ADDED_COLUMNS:
-                if column not in {c["name"] for c in inspector.get_columns(table)}:
-                    conn.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN {column} {kind}')
-            for old, new, kind in _RENAMED_TASKS:
-                for t in (task_runs_table, tasks_table):
-                    conn.execute(update(t).where(t.c.name == old, t.c.kind == kind).values(name=new))
-            self._set(conn, "index_version", INDEX_VERSION)
 
     #
     # Connections
@@ -567,10 +575,12 @@ class StateDB:
                 },
             )
 
-    def task_end(self, run: dict):
-        """The task is over: out of `tasks`, into `task_runs`"""
+    def task_end(self, run: dict, keep: bool = True):
+        """The task is over: out of `tasks`, into `task_runs` (unless not `keep`)"""
         with self.write() as conn:
             conn.execute(delete(tasks_table).where(tasks_table.c.id == run["id"]))
+            if not keep:
+                return
             conn.execute(
                 task_runs_table.insert().prefix_with("OR REPLACE"),
                 {
@@ -679,6 +689,118 @@ class StateDB:
     def prune_task_runs(self, older_than: float) -> int:
         with self.write() as conn:
             return conn.execute(delete(task_runs_table).where(task_runs_table.c.started < float(older_than))).rowcount
+
+    #
+    # periodic: the rows of bujang.server.periodic
+    #
+    def periodic_register(self, id: str, name: str, cluster: str | None, interval: float | None, first: float | None):
+        """Add or update a task; an existing row keeps its next run unless `first` is sooner"""
+        t = periodic_table
+        with self.write() as conn:
+            row = conn.execute(select(t.c.next_run).where(t.c.id == id)).first()
+            if row is None:
+                conn.execute(t.insert(), {"id": id, "name": name, "cluster": cluster, "interval": interval,
+                                          "next_run": first})  # fmt: skip
+                return
+            values = {"name": name, "cluster": cluster, "interval": interval}
+            if first is not None and (row[0] is None or first < row[0]):
+                values["next_run"] = first
+            elif row[0] is None and interval:
+                values["next_run"] = time.time()
+            conn.execute(update(t).where(t.c.id == id).values(**values))
+
+    def periodic_retain(self, ids: Iterable[str], prefix: str):
+        """Remove the rows starting with `prefix` that are not in `ids` (a cluster removed)"""
+        t = periodic_table
+        ids = list(ids)
+        with self.write() as conn:
+            conn.execute(delete(t).where(t.c.id.startswith(prefix, autoescape=True), t.c.id.not_in(ids)))
+
+    def periodic_claim(self, ids: Iterable[str], now: float, ttl: dict[str, float], pid: int) -> list[dict]:
+        """The rows of `ids` that are due (next_run or requested passed) and not running: marked
+        running by this caller (a token each)"""
+        t = periodic_table
+        ids = list(ids)
+        due = or_(t.c.next_run <= now, t.c.requested <= now)
+        free = or_(t.c.running_until.is_(None), t.c.running_until < now)
+        claimed = []
+        with self.write() as conn:
+            rows = conn.execute(select(t).where(t.c.id.in_(ids), due, free)).all()
+            for row in rows:
+                row = dict(row._mapping)
+                token = uuid.uuid4().hex
+                conn.execute(
+                    update(t).where(t.c.id == row["id"]).values(
+                        running=token, running_pid=pid, running_until=now + ttl.get(row["id"], 600),
+                        last_started=now,
+                    )
+                )  # fmt: skip
+                row.update(running=token, last_started=now)
+                claimed.append(row)
+        return claimed
+
+    def periodic_finish(self, row: dict, status: str, error: str | None, next_run: float | None, result=None):
+        """The end of a run claimed by `periodic_claim`. A request made while it ran stays (another
+        run follows); a `next_run` changed while it ran (the task rescheduled itself) is kept"""
+        t = periodic_table
+        now = time.time()
+        with self.write() as conn:
+            cur = conn.execute(select(t).where(t.c.id == row["id"])).first()
+            if cur is None:
+                return
+            cur = dict(cur._mapping)
+            values = {"last_ended": now, "last_status": status, "last_error": error,
+                      "result": json.dumps(result, default=str)}  # fmt: skip
+            if cur["running"] == row["running"]:
+                values.update(running=None, running_pid=None, running_until=None)
+            if cur["requested"] is not None and cur["requested"] <= row["last_started"]:
+                values.update(requested=None, forced=0)
+            if cur["next_run"] == row["next_run"]:
+                values["next_run"] = next_run
+            conn.execute(update(t).where(t.c.id == row["id"]).values(**values))
+
+    def periodic_request(self, ids: Iterable[str], force: bool = False, min_gap: float = 0) -> list[str]:
+        """Ask for a run of `ids` now; with `min_gap`, not when one started less than that ago. The
+        ids asked for"""
+        t = periodic_table
+        now = time.time()
+        asked = []
+        with self.write() as conn:
+            for row in conn.execute(select(t.c.id, t.c.last_started, t.c.requested).where(t.c.id.in_(list(ids)))):
+                if min_gap and row.last_started and now - row.last_started < min_gap:
+                    continue
+                values = {"requested": row.requested or now}
+                if force:
+                    values["forced"] = 1
+                conn.execute(update(t).where(t.c.id == row.id).values(**values))
+                asked.append(row.id)
+        return asked
+
+    def periodic_set_next(self, id: str, next_run: float | None):
+        with self.write() as conn:
+            conn.execute(update(periodic_table).where(periodic_table.c.id == id).values(next_run=next_run))
+
+    def periodic_rows(self, ids: Iterable[str] | None = None) -> list[dict]:
+        t = periodic_table
+        query = select(t).order_by(t.c.id)
+        if ids is not None:
+            query = query.where(t.c.id.in_(list(ids)))
+        rows = self._all(query)
+        for row in rows:
+            row["result"] = _loads(row["result"]) if row.get("result") else None
+        return rows
+
+    def periodic_next_due(self, ids: Iterable[str]) -> float | None:
+        """The soonest next_run / requested of `ids` that are not running"""
+        t = periodic_table
+        now = time.time()
+        free = or_(t.c.running_until.is_(None), t.c.running_until < now)
+        with self.read() as conn:
+            row = conn.execute(
+                select(func.min(t.c.next_run), func.min(t.c.requested)).where(t.c.id.in_(list(ids)), free)
+            ).first()
+        values = [v for v in (row or ()) if v is not None]
+        return min(values) if values else None
 
     #
     # sync_queue: one rsync per cluster at a time, in the order they asked

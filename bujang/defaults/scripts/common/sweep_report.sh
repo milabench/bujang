@@ -22,7 +22,7 @@ set -euo pipefail
 
 # ---- Script
 [[ $WORK_ROOT = /* ]] || WORK_ROOT=$HOME/$WORK_ROOT
-WORK="$WORK_ROOT/${JR_PIPELINE_ID:?run this script as a pipeline step}"
+WORK="$WORK_ROOT/${BUJANG_PIPELINE_ID:?run this script as a pipeline step}"
 
 mkdir -p output
 cp "$WORK"/results/*.txt output/

@@ -94,13 +94,21 @@ const getStatusIcon = (status: string) => {
 const AUTO_REFRESH_KEY = 'bujang-jobs-auto-refresh';
 const AUTO_REFRESH_MS = 30_000;
 
+/** On unless turned off on this browser: the page follows the background sync of the server */
 function readAutoRefresh(): boolean {
     try {
-        return localStorage.getItem(AUTO_REFRESH_KEY) === '1';
+        return localStorage.getItem(AUTO_REFRESH_KEY) !== '0';
     } catch {
-        return false;
+        return true;
     }
 }
+
+/** "in 12s", "now" */
+const until = (ts: number, now: number): string => {
+    const s = Math.round(ts - now / 1000);
+    if (s <= 0) return 'now';
+    return s < 60 ? `in ${s}s` : `in ${Math.round(s / 60)} min`;
+};
 
 /** "12s ago", "3 min ago" */
 const ago = (ts: number | null | undefined, now: number): string => {
@@ -182,9 +190,17 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         }
         setAutoRefresh(on);
     };
-    const refetchInterval = autoRefresh ? AUTO_REFRESH_MS : false;
-
     // Queries
+    const { data: sync } = useQuery<SyncStatus>({
+        queryKey: ['bujang-sync'],
+        queryFn: getSyncStatus,
+        refetchOnWindowFocus: false,
+        refetchInterval: 10_000,
+        retry: false,
+    });
+    // the pages read the index the background sync keeps: refresh as often as it runs
+    const refetchInterval = autoRefresh ? (sync?.interval ? sync.interval * 1000 : AUTO_REFRESH_MS) : false;
+
     const { data: activeJobsData, isLoading: activeJobsLoading, error: activeJobsError } = useQuery({
         queryKey: ['slurm-jobs'],
         queryFn: getSlurmJobs,
@@ -201,13 +217,6 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         refetchInterval,
     });
 
-    const { data: sync } = useQuery<SyncStatus>({
-        queryKey: ['bujang-sync'],
-        queryFn: getSyncStatus,
-        refetchOnWindowFocus: false,
-        refetchInterval: 10_000,
-        retry: false,
-    });
     // re-render the "synced 12s ago" every few seconds
     const [now, setNow] = React.useState(() => Date.now());
     React.useEffect(() => {
@@ -394,7 +403,9 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                         onClick={() => toggleAutoRefresh(!autoRefresh)}
                                         aria-pressed={autoRefresh}
                                         aria-label="Auto refresh every 30 seconds"
-                                        title={autoRefresh ? 'Auto refresh is on (every 30s): click to stop' : 'Refresh the jobs every 30 seconds'}
+                                        title={autoRefresh
+                                            ? `Auto refresh is on (every ${sync?.interval ?? 30}s): click to stop`
+                                            : `Refresh the jobs every ${sync?.interval ?? 30} seconds`}
                                         size="sm"
                                         px={2}
                                         fontWeight="medium"
@@ -414,7 +425,9 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                                         whiteSpace="nowrap"
                                         title={sync.interval ? `The server syncs the clusters with active jobs every ${sync.interval}s` : undefined}
                                     >
-                                        synced {ago(sync.last ?? sync.scanned, now)}
+                                        {sync.running && sync.running.length > 0
+                                            ? `syncing ${sync.running.join(', ')}…`
+                                            : <>synced {ago(sync.last ?? sync.scanned, now)}{sync.next ? ` · next ${until(sync.next, now)}` : ''}</>}
                                     </Text>
                                 )}
                             </Box>

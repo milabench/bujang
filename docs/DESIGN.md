@@ -164,8 +164,9 @@ only when they are user data a host would want to own.
 * Database: `BujangConfig` takes a SQLAlchemy engine or sessionmaker. Hosts add
   `bujang.models.Base.metadata` to their alembic `target_metadata`; the standalone
   server can `create_all`.
-* Background jobs (book-keeping, scheduled-job ticker) use an APScheduler scheduler
-  passed in config, or a scheduler bujang creates and starts via `Bujang.start()`.
+* Background work (sync, book keeping, scheduled-job checker, history pruning) is a periodic task:
+  a row of `state.db` `periodic`, claimed and run by the thread `Bujang.start()` starts
+  (`bujang.server.periodic`, see [Sync and book keeping](SYNC.md)). No scheduler to pass in.
 * Auth is the host's job: FastAPI `dependencies=`, Flask: register on a protected blueprint.
 * Code, docstrings, comments and docs describe bujang on its own terms: they do not
   refer to any project the code came from.

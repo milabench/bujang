@@ -13,31 +13,37 @@
 #
 # The step state is written to meta/state:
 #   PENDING RUNNING COMPLETED FAILED DEPENDENCY_FAILED
-export JR_JOB_ID=@JOB_ID@
-export JR_JOB_DIR="$(eval echo @JOB_DIR@)"
-export JR_INPUT_DIR="$JR_JOB_DIR/input" JR_OUTPUT_DIR="$JR_JOB_DIR/output"
-cd "$JR_JOB_DIR"
+export BUJANG_JOB_ID=@JOB_ID@
+export BUJANG_JOB_DIR="$(eval echo @JOB_DIR@)"
+export BUJANG_INPUT_DIR="$BUJANG_JOB_DIR/input" BUJANG_OUTPUT_DIR="$BUJANG_JOB_DIR/output"
+export BUJANG_TMP_DIR="/tmp/$BUJANG_JOB_ID"
+export BUJANG_WORKSPACE_DIR="$(eval echo @WORKSPACE_DIR@)"
+mkdir -p "$BUJANG_WORKSPACE_DIR" 2>/dev/null || true
+# the names before the BUJANG_ prefix, for the scripts written with them
+export JR_JOB_ID="$BUJANG_JOB_ID" JR_JOB_DIR="$BUJANG_JOB_DIR" JR_INPUT_DIR="$BUJANG_INPUT_DIR" \
+    JR_OUTPUT_DIR="$BUJANG_OUTPUT_DIR"
+cd "$BUJANG_JOB_DIR"
 mkdir -p meta
 
-JR_HOST=@HOST@
-JR_SLURM_DEPS="@SLURM_DEPS@"     # slurm job ids that must complete successfully
-JR_SSH_DEPS="@SSH_DEPS@"         # job folders of ssh steps that must complete successfully
+BUJANG_HOST=@HOST@
+BUJANG_SLURM_DEPS="@SLURM_DEPS@"     # slurm job ids that must complete successfully
+BUJANG_SSH_DEPS="@SSH_DEPS@"         # job folders of ssh steps that must complete successfully
 # Held slurm jobs to release (or cancel) when done, as <slurm id>:<other step folder>,...
 # A job held by several ssh steps is released by the last one to complete: every runner
 # writes its own state before looking at the others, so one of them always sees all completed.
-JR_RELEASE="@RELEASE@"
+BUJANG_RELEASE="@RELEASE@"
 
 # Pipeline log: one file per pipeline run, shared by all its steps
-JR_STEP=@STEP@
-JR_LOG="$(eval echo @LOG@)"
-mkdir -p "$(dirname "$JR_LOG")"
+BUJANG_STEP=@STEP@
+BUJANG_LOG="$(eval echo @LOG@)"
+mkdir -p "$(dirname "$BUJANG_LOG")"
 
 echo $$ > meta/runner.pid
 
 # to meta/runner.log (stdout) and to the pipeline log
 __jr_log() {
     echo "[runner] $(date -Is) $*"
-    echo "$(date -Is) [$JR_STEP] $*" >> "$JR_LOG"
+    echo "$(date -Is) [$BUJANG_STEP] $*" >> "$BUJANG_LOG"
 }
 
 __jr_state() {
@@ -49,7 +55,7 @@ __jr_finish() {
     __jr_state "$1" "$2"
     # the data mover half exits without running the script
     [ "$1" = "DEPENDENCY_FAILED" ] && echo abort > meta/control
-    for __jr_entry in $JR_RELEASE; do
+    for __jr_entry in $BUJANG_RELEASE; do
         __jr_job=${__jr_entry%%:*}
         __jr_others=${__jr_entry#*:}
 
@@ -75,9 +81,9 @@ __jr_finish() {
     rm -f meta/runner.pid
 }
 
-__jr_state PENDING "${JR_SLURM_DEPS:+waits on slurm $JR_SLURM_DEPS }${JR_SSH_DEPS:+waits on $JR_SSH_DEPS}"
+__jr_state PENDING "${BUJANG_SLURM_DEPS:+waits on slurm $BUJANG_SLURM_DEPS }${BUJANG_SSH_DEPS:+waits on $BUJANG_SSH_DEPS}"
 
-for __jr_dep in $JR_SLURM_DEPS; do
+for __jr_dep in $BUJANG_SLURM_DEPS; do
     while :; do
         __jr_st=$(sacct -n -X -P -j "$__jr_dep" -o State 2>/dev/null | head -n1 | awk '{print $1}')
         case "$__jr_st" in
@@ -88,7 +94,7 @@ for __jr_dep in $JR_SLURM_DEPS; do
     done
 done
 
-for __jr_dep in $JR_SSH_DEPS; do
+for __jr_dep in $BUJANG_SSH_DEPS; do
     while :; do
         __jr_st=$(cat "$(eval echo $__jr_dep)/meta/state" 2>/dev/null)
         case "$__jr_st" in
@@ -99,8 +105,8 @@ for __jr_dep in $JR_SSH_DEPS; do
     done
 done
 
-__jr_state RUNNING "on $JR_HOST"
-echo "host=$JR_HOST" > meta/ssh.txt
+__jr_state RUNNING "on $BUJANG_HOST"
+echo "host=$BUJANG_HOST" > meta/ssh.txt
 echo "start_time=$(date -Is)" >> meta/ssh.txt
 
 # meta/control and meta/dm.status exist (created by bujang): only their content changes,
@@ -112,7 +118,7 @@ echo go > meta/control
 __jr_go_time=$(date +%s)
 __jr_rc=
 while [ -z "$__jr_rc" ]; do
-    sleep ${JR_POLL:-30}
+    sleep ${BUJANG_POLL:-30}
     case "$(cat meta/dm.status 2>/dev/null)" in
         "exit "*) __jr_rc=$(cat meta/dm.status); __jr_rc=${__jr_rc#exit }; break ;;
     esac
@@ -121,8 +127,8 @@ while [ -z "$__jr_rc" ]; do
     else
         __jr_last=$__jr_go_time
     fi
-    if [ $(( $(date +%s) - __jr_last )) -gt ${JR_DM_TIMEOUT:-600} ]; then
-        echo "data mover runner on $JR_HOST stopped (no heartbeat for 10 min), see meta/dm_runner.log" >> log.stderr
+    if [ $(( $(date +%s) - __jr_last )) -gt ${BUJANG_DM_TIMEOUT:-600} ]; then
+        echo "data mover runner on $BUJANG_HOST stopped (no heartbeat for 10 min), see meta/dm_runner.log" >> log.stderr
         __jr_rc=255
     fi
 done
@@ -131,14 +137,14 @@ echo "exit_code=$__jr_rc" >> meta/ssh.txt
 echo "end_time=$(date -Is)" >> meta/ssh.txt
 
 # Same epilogue as the slurm jobs, best effort
-JR_EXIT_CODE=$__jr_rc JR_SLURM_JOB_ID= bash ./epilogue.sh >> log.stdout 2>> log.stderr || true
+BUJANG_EXIT_CODE=$__jr_rc BUJANG_SLURM_JOB_ID= bash ./epilogue.sh >> log.stdout 2>> log.stderr || true
 
 if [ $__jr_rc -eq 0 ]; then
     __jr_finish COMPLETED "exit code 0"
 else
     # what went wrong, in the pipeline log (ssh errors such as Permission denied included)
-    echo "$(date -Is) [$JR_STEP] exit code $__jr_rc, end of log.stderr:" >> "$JR_LOG"
-    tail -n 20 log.stderr 2>/dev/null | sed 's/^/    | /' >> "$JR_LOG"
+    echo "$(date -Is) [$BUJANG_STEP] exit code $__jr_rc, end of log.stderr:" >> "$BUJANG_LOG"
+    tail -n 20 log.stderr 2>/dev/null | sed 's/^/    | /' >> "$BUJANG_LOG"
     __jr_finish FAILED "exit code $__jr_rc"
 fi
 exit $__jr_rc

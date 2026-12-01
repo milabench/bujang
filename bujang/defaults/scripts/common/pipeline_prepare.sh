@@ -7,7 +7,7 @@
 # Step 1 of two_step_pipeline.json: prepare something the next step needs.
 #
 # Shows:
-#   - the steps of one pipeline run share $JR_PIPELINE_ID: use it to name a work folder
+#   - the steps of one pipeline run share $BUJANG_PIPELINE_ID: use it to name a work folder
 #     that every step finds (here $WORK_ROOT/<run id>/). Each step still has its own job
 #     folder for its logs.
 #   - "env" of the job in the pipeline JSON overrides an argument for this step: MESSAGE is
@@ -28,7 +28,7 @@ set -euo pipefail
 
 # ---- Script
 [[ $WORK_ROOT = /* ]] || WORK_ROOT=$HOME/$WORK_ROOT
-WORK="$WORK_ROOT/${JR_PIPELINE_ID:?run this script as a pipeline step}"
+WORK="$WORK_ROOT/${BUJANG_PIPELINE_ID:?run this script as a pipeline step}"
 
 mkdir -p "$WORK"
 echo "$MESSAGE ($(hostname), $(date -Is))" > "$WORK/prepared.txt"

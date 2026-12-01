@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 
@@ -68,6 +69,18 @@ class FakeRunner:
         if args[0] == "scp":
             with open(args[1]) as fp:
                 self.uploads.append((args[2], fp.read()))
+        if args[0] == "rsync" and ":" in args[-1] and str(args[-2]).endswith("/") and os.path.isdir(args[-2]):
+            # a folder pushed to a cluster (the job folder at submission): one upload per file
+            src, dest = args[-2], args[-1].rstrip("/")
+            for root, _, names in os.walk(src):
+                for name in sorted(names):
+                    path = os.path.join(root, name)
+                    try:
+                        with open(path) as fp:
+                            text = fp.read()
+                    except UnicodeDecodeError:
+                        continue
+                    self.uploads.append((f"{dest}/{os.path.relpath(path, src)}", text))
         return {"success": True, "stdout": "", "stderr": "", "returncode": 0, "timed_out": False}
 
     def shell(self, command, cwd=None):
@@ -128,10 +141,7 @@ def make_config(tmp_path, **kwargs) -> BujangConfig:
 
 
 def make_bujang(tmp_path, **kwargs) -> Bujang:
-    from unittest.mock import MagicMock
-
     bujang = Bujang(make_config(tmp_path, **kwargs))
-    bujang.scheduler = MagicMock()
     bujang.create_tables()
     # no wait between two sacct
     bujang._min_interval = 0

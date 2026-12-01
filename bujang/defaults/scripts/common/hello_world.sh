@@ -9,7 +9,7 @@
 #
 # Shows:
 #   - the job folder: bujang submits from <remote_folder>/<job id>/, which is the working
-#     directory of the job ($JR_JOB_DIR). log.stdout / log.stderr are written there, and
+#     directory of the job ($BUJANG_JOB_DIR). log.stdout / log.stderr are written there, and
 #     whatever the job writes to ./output/ comes back to your machine with the job folder.
 #   - #SBATCH defaults: the profile picked in the UI is passed to sbatch on the command line,
 #     and command line arguments win over the #SBATCH lines.
@@ -18,7 +18,7 @@
 #     Set them in the arguments section, above `# {START}` and before any `set -x`, so their
 #     value is not traced.
 #   - `# {START}` / `# {END}`: bujang puts its bookkeeping there when the job is submitted.
-#     START exports $JR_JOB_ID / $JR_JOB_DIR, snapshots the job (meta/job_info.json) and sets
+#     START exports $BUJANG_JOB_ID / $BUJANG_JOB_DIR, snapshots the job (meta/job_info.json) and sets
 #     the exit hook; END snapshots it again and writes meta/end.txt. END is only reached when
 #     the script gets there: the exit hook (epilogue) runs in every case.
 #
@@ -33,7 +33,7 @@ set -euo pipefail
 
 # ---- Script
 echo "hello from $(hostname) at $(date -Is)"
-echo "slurm job ${SLURM_JOB_ID:-none} on ${SLURM_JOB_NODELIST:-?}, bujang job ${JR_JOB_ID:-?}"
+echo "slurm job ${SLURM_JOB_ID:-none} on ${SLURM_JOB_NODELIST:-?}, bujang job ${BUJANG_JOB_ID:-?}"
 echo "working directory: $PWD"
 
 mkdir -p output

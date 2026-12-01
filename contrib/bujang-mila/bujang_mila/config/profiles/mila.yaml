@@ -33,6 +33,7 @@ partitions:
     - --time=2-00:00:00
     unkillable-cpu:
     - --partition=unkillable-cpu
+    - --gres=none   # clears a GPU request of the script (#SBATCH --gres)
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=2
@@ -56,6 +57,7 @@ partitions:
     - --time=5-00:00:00
     main-cpu:
     - --partition=main-cpu
+    - --gres=none   # clears a GPU request of the script (#SBATCH --gres)
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=8
@@ -72,6 +74,7 @@ partitions:
     - --time=7-00:00:00
     long-cpu:
     - --partition=long-cpu
+    - --gres=none   # clears a GPU request of the script (#SBATCH --gres)
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=8
@@ -145,6 +148,7 @@ cpu:
     1x1xCPU:
     - --job-name=1x1xCPU
     - --partition=unkillable-cpu
+    - --gres=none   # clears a GPU request of the script (#SBATCH --gres)
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=2

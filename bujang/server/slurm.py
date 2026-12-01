@@ -354,7 +354,7 @@ def render_script(name, scripts_dir=None, **values):
 # A script may contain a line `# {START}` and/or `# {END}` (each at most once, surrounding
 # whitespace allowed). At submission bujang replaces them with its blocks, wrapped in markers:
 #
-#   # >>> bujang START (inserted at submit) >>>     JR_JOB_ID / JR_JOB_DIR, meta/, scontrol
+#   # >>> bujang START (inserted at submit) >>>     BUJANG_JOB_ID / BUJANG_JOB_DIR, meta/, scontrol
 #   ...                                             snapshot, proxy hook, EXIT trap (epilogue)
 #   # <<< bujang START <<<
 #   # >>> bujang END (inserted at submit) >>>       snapshot again, meta/end.txt
@@ -362,7 +362,7 @@ def render_script(name, scripts_dir=None, **values):
 #   # <<< bujang END <<<
 #
 # Without `# {START}` the START content goes after the shebang / #SBATCH header, in a HOOKS
-# block. Pipeline steps also get a PIPELINE block (their JR_PIPELINE_* environment).
+# block. Pipeline steps also get a PIPELINE block (their BUJANG_PIPELINE_* environment).
 # `template_form` turns a submitted script back into what the user wrote (START / END blocks
 # become the placeholders again, HOOKS / PIPELINE blocks are removed), so templates never
 # collect inserted code and a submitted script can be submitted again.
@@ -520,16 +520,40 @@ def job_hooks(remote_dir, login_host=None, proxy=False, scripts_dir=None):
     return hook
 
 
-def expand_placeholders(script, jr_job_id, remote_dir, hooks="", options=(), scripts_dir=None, fallback=True):
+# $BUJANG_WORKSPACE_DIR: <remote_folder>/../workspace/<run id>, next to the job folders (outside the
+# synced remote folder): the files a run keeps on the cluster (code, data, environments), never synced
+# back. The run id is the pipeline id for a pipeline step (its steps share it), the job id otherwise.
+WORKSPACE = "workspace"
+_PIPELINE_ID_RE = re.compile(r"^export BUJANG_PIPELINE_ID=(\S+)$", re.MULTILINE)
+
+
+def workspace_dir(remote_dir, run_id):
+    """The workspace of a run, from the folder of one of its jobs (<remote_folder>/<job id>)"""
+    remote_folder = os.path.dirname(remote_dir.rstrip("/"))
+    return f"{os.path.dirname(remote_folder.rstrip('/'))}/{WORKSPACE}/{run_id}"
+
+
+def pipeline_id(script) -> str | None:
+    """The pipeline id of a submitted pipeline step (its PIPELINE block), None for a job of its own"""
+    m = _PIPELINE_ID_RE.search(script or "")
+    return m.group(1) if m else None
+
+
+def expand_placeholders(
+    script, jr_job_id, remote_dir, hooks="", options=(), scripts_dir=None, fallback=True, run_id=None
+):
     """Replace `# {START}` / `# {END}` with bujang's blocks (see above), idempotent.
 
     `hooks`: inserted at the end of the START content (proxy, EXIT trap). Without `# {START}`, the
     START content goes after the header in a HOOKS block when `fallback` or when there is an `# {END}`.
+    `run_id`: names the workspace (the pipeline id of a step); None: the pipeline id of the script's
+    PIPELINE block, else the job id.
     """
     script = restore_placeholders(script or "", keep=("PIPELINE",))
     found = find_placeholders(script)
 
-    values = dict(JOB_ID=jr_job_id, JOB_DIR=remote_dir)
+    run_id = run_id or pipeline_id(script) or jr_job_id
+    values = dict(JOB_ID=jr_job_id, JOB_DIR=remote_dir, WORKSPACE_DIR=workspace_dir(remote_dir, run_id))
     start = render_script("hook_start.sh", scripts_dir, **values) + hooks
     end = render_script("hook_end.sh", scripts_dir, **values)
 
@@ -549,7 +573,9 @@ def expand_placeholders(script, jr_job_id, remote_dir, hooks="", options=(), scr
     return script
 
 
-def inject_epilogue_hook(script, remote_dir, login_host=None, proxy=False, scripts_dir=None, jr_job_id=None):
+def inject_epilogue_hook(
+    script, remote_dir, login_host=None, proxy=False, scripts_dir=None, jr_job_id=None, run_id=None
+):
     """The final script of a slurm job: placeholders expanded, hooks at `# {START}` or after the header"""
     hooks = job_hooks(remote_dir, login_host, proxy, scripts_dir)
     return expand_placeholders(
@@ -559,6 +585,7 @@ def inject_epilogue_hook(script, remote_dir, login_host=None, proxy=False, scrip
         hooks=hooks,
         options=("proxy",) if proxy else (),
         scripts_dir=scripts_dir,
+        run_id=run_id,
     )
 
 
@@ -583,8 +610,8 @@ def pipeline_epilogue(step, log):
 # --- jobrunner pipeline log ---
 __jr_log="$(eval echo {log})"
 mkdir -p "$(dirname "$__jr_log")"
-echo "$(date -Is) [{step}] slurm $JR_SLURM_JOB_ID ended with exit code $JR_EXIT_CODE" >> "$__jr_log"
-if [ "$JR_EXIT_CODE" != "0" ]; then
+echo "$(date -Is) [{step}] slurm $BUJANG_SLURM_JOB_ID ended with exit code $BUJANG_EXIT_CODE" >> "$__jr_log"
+if [ "$BUJANG_EXIT_CODE" != "0" ]; then
     tail -n 20 log.stderr 2>/dev/null | sed 's/^/    | /' >> "$__jr_log"
 fi
 """

@@ -32,6 +32,7 @@ import type {
     UpdateCheck,
     OrganizerGroups,
     SyncStatus,
+    JobEnvironment,
     JobArtifacts,
     JobData,
     JobMarks,
@@ -333,6 +334,14 @@ export interface SlurmCluster {
     proxy?: boolean;
 }
 
+/** The variables bujang sets in a job of `cluster`, resolved for a job named `name` (label or job name). */
+export const getJobEnvironment = async (cluster: string, name?: string): Promise<JobEnvironment> => {
+    try {
+        const response = await api.get('/job/environment', { params: { cluster, name: name || undefined } });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
 export const getSlurmClusters = async (): Promise<SlurmCluster[]> => {
     try {
         const response = await api.get('/clusters');
@@ -361,7 +370,7 @@ export const saveSlurmProfile = async (request: {
 export const submitSlurmJob = async (request: {
     script: string;
     job_name?: string;
-    /** label template ("train lr={LR}"), else the script's JR_JOB_LABEL */
+    /** label template ("train lr={LR}"), else the script's BUJANG_JOB_LABEL */
     label?: string;
     cluster?: string;
     sbatch_args?: string[];
@@ -379,7 +388,7 @@ export const submitSlurmJob = async (request: {
     export?: string;
     nodelist?: string;
     dependency?: [string, string][];
-    /** Files for the job: <job folder>/input/<name> on the cluster before it starts ($JR_INPUT_DIR). */
+    /** Files for the job: <job folder>/input/<name> on the cluster before it starts ($BUJANG_INPUT_DIR). */
     files?: JobAttachment[];
 }): Promise<SlurmJobSubmitResponse> => {
     try {

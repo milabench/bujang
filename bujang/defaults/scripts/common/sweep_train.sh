@@ -29,7 +29,7 @@ set -euo pipefail
 
 # ---- Script
 [[ $WORK_ROOT = /* ]] || WORK_ROOT=$HOME/$WORK_ROOT
-WORK="$WORK_ROOT/${JR_PIPELINE_ID:?run this script as a pipeline step}"
+WORK="$WORK_ROOT/${BUJANG_PIPELINE_ID:?run this script as a pipeline step}"
 
 if ! awk -v lr="$LR" 'BEGIN { exit !(lr > 0) }'; then
     echo "error: the learning rate must be positive, got LR=$LR" >&2

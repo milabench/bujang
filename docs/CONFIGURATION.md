@@ -141,8 +141,10 @@ environment variable. The common ones:
 | `workdir` | `~/scratch/bujang` | job folders on the clusters that do not set `remote_folder` |
 | `default_cluster` | the first one | cluster used when a request does not name one |
 | `plugins` | all installed | plugins to load, `BUJANG_PLUGINS=mila`; empty: none |
-| `sync_interval` | `30` | seconds between two syncs of the clusters with running jobs |
-| `book_keeping_interval` | `3600` | seconds between two full syncs and clean-ups of the remote job folders |
+| `sync_interval` | `30` | seconds between two syncs of a cluster with unfinished jobs (see [Sync and book keeping](SYNC.md)) |
+| `book_keeping_interval` | `3600` | seconds between two clean-ups of the remote job folders of a cluster |
+| `book_keeping_slow_rsync` | `2.5` | a full rsync of a cluster slower than this (seconds) asks for its book keeping; `0`: never |
+| `book_keeping_min_interval` | `300` | ... at most once per this many seconds per cluster |
 | `min_refresh_interval` | `30` | the clusters are asked the same thing at most once per this many seconds, whoever asks: a full rsync (full sync, Refresh, book keeping), `squeue`, `sinfo`, the rsync of one job; `0`: no limit |
 | `connection_recheck` | `600` | no connection, no sync: the full sync and the book keeping skip a cluster that cannot be reached without a prompt (no open ControlMaster and `ssh -o BatchMode=yes` fails); it is tried again after this many seconds, at once after a Connect login or a Refresh |
 | `task_history_days` | `30` | days of history of the background tasks kept in `state.db` (Janitor page) |

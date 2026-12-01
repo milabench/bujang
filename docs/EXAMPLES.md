@@ -7,7 +7,7 @@ header comment saying what it shows and what to change. Open one, edit it, and s
 goes to your own scripts folder (`<local cache>/scripts/`), which wins over the shipped one.
 
 Every example has a `# {START}` line before `set -euo pipefail` and a `# {END}` line at the end:
-bujang puts its bookkeeping there at submission (`$JR_JOB_ID` / `$JR_JOB_DIR`, `meta/job_info.json`,
+bujang puts its bookkeeping there at submission (`$BUJANG_JOB_ID` / `$BUJANG_JOB_DIR`, `meta/job_info.json`,
 the proxy and exit hooks; `meta/end.txt` at the end). See [Script placeholders](SCRIPTS.md#script-placeholders)
 for what is inserted.
 
@@ -27,7 +27,7 @@ step. A script with none still has the section, saying so. See
 | `job_array.sh` | `--array`, one setting per task, `--open-mode=append` for the shared log |
 | `pipeline/two_step_pipeline.json` | two Slurm jobs, the second waits for the first (`afterok`) |
 | `pipeline/sweep_pipeline.json` | fan-out / fan-in: prepare, three parallel training branches (`LR` and `BATCH_SIZE` set by `env`, one followed by its evaluation), a report that waits on every branch; `LR=0` on a branch shows what a failure does |
-| `pipeline_prepare.sh`, `pipeline_use.sh` | its steps: a work folder shared through `$JR_PIPELINE_ID`, `env` of a step |
+| `pipeline_prepare.sh`, `pipeline_use.sh` | its steps: a work folder shared through `$BUJANG_PIPELINE_ID`, `env` of a step |
 | `sweep_prepare.sh`, `sweep_train.sh`, `sweep_eval.sh`, `sweep_report.sh` | the steps of `sweep_pipeline.json`: one script used by several steps, results collected into `output/` |
 
 The built-in profile `example-cpu` (`bujang/defaults/profiles.yaml`: 1 core, 1G, 10 min) runs
@@ -46,12 +46,14 @@ run it with their arguments (`EPOCHS`, `BATCH_SIZE`, `LEARNING_RATE`, `DRY_RUN`)
 reads MNIST in `../data`: the job runs it in `output/` with `./data` a link to `DATA_DIR`, so the
 model (`mnist_cnn.pt`), `train.log`, `metrics.txt` and `commit.txt` land in `output/` and come
 back to your machine with the job folder. The code (`CODE_DIR`) and the data (`DATA_DIR`) are on
-scratch, shared by the next jobs.
+scratch, shared by the next jobs. The Mila examples have no folder arguments: they keep the code,
+the data and the virtualenv in `$BUJANG_WORKSPACE_DIR` (`~/scratch/workspace/<run>`, shared by the
+steps of a pipeline, never synced back), and only the training settings are arguments.
 
 ```
 scripts/
-  mila/          mila_gpu_example.sh  mila_download_example.sh        (internet: clones, downloads itself)
-                 pipeline/mila_split_example.json                     (downloads on CPU, then trains on GPU)
+  mila/          mila_gpu_example.sh                                  (internet: sets up the workspace itself)
+                 pipeline/mila_split_example.json                     (PREPARE=1 on CPU, then trains on GPU)
   fir/           fir_gpu_example.sh                                   (internet)
   nibi/          nibi_gpu_example.sh                                  (internet)
   rorqual/       rorqual_gpu_example.sh  rorqual_download_example.sh  (no internet)
@@ -65,7 +67,7 @@ scripts/
 
 | Cluster | Compute nodes | Environment | Job example | Download step first |
 |---|---|---|---|---|
-| mila | internet | uv, from PyPI (virtualenv on scratch) | `mila_gpu_example.sh` | no: the job clones the code, `mnist/main.py` downloads MNIST; optional in `mila_split_example`, a CPU job |
+| mila | internet | uv, from PyPI (virtualenv in `$BUJANG_WORKSPACE_DIR`) | `mila_gpu_example.sh` | no: the job sets up the code, MNIST and the virtualenv in its workspace; optional in `mila_split_example`, a CPU job |
 | fir, nibi | internet | Alliance wheelhouse (`pip --no-index`) | `<cluster>_gpu_example.sh` | no (same) |
 | rorqual, tamia | no internet | Alliance wheelhouse (CVMFS, offline) | `<cluster>_gpu_example.sh` | yes, on the login node (`<cluster>/login/login`) |
 | trillium-gpu | no internet | Alliance wheelhouse | `trillium-gpu_gpu_example.sh` | yes, on the data mover (`trillium-gpu/datamover/datamover`, host `tri-dm1`) |
@@ -77,9 +79,14 @@ scripts/
 One job, with the cluster's own conventions in its `#SBATCH` lines and header: partitions and GPU
 requests, the environment, scratch and `$SLURM_TMPDIR`. `--account` is per user: uncomment it.
 
-* With internet (mila, fir, nibi): the job fetches `REPO_URL` at `REPO_REF` into `CODE_DIR` (on
+* With internet (fir, nibi): the job fetches `REPO_URL` at `REPO_REF` into `CODE_DIR` (on
   scratch; empty: `code/` in the job folder), sets up the environment (`PACKAGES="torch torchvision"`)
   and `mnist/main.py` downloads MNIST into `DATA_DIR` the first time.
+* Mila: the same, in `$BUJANG_WORKSPACE_DIR` (`pytorch-examples-<ref>/`, `data/`, `venv-mnist/`),
+  under a lock so steps starting together set up once; the packages come from the uv cache on
+  `$SCRATCH`. `REPO_REF`, `PACKAGES` and the MNIST mirror
+  are constants of the setup block; the arguments are the training settings and `PREPARE`
+  (1: the setup only, no training).
 * Without internet (rorqual, tamia, trillium-gpu, trillium, lynx): the job runs offline from what the
   download step put on scratch. It stops early, with "run the `<cluster>_gpu_example` pipeline, or
   its download step, first", when `CODE_DIR` has no checkout at `REPO_REF` or `DATA_DIR` has no
@@ -129,13 +136,14 @@ time included: `unkillable` (1 GPU, 6 CPUs, 32G, 2 days), `unkillable-cpu` (2 CP
 The compute nodes have internet, so `mila_gpu_example.sh` alone does everything; `mila_split_example`
 moves what needs no GPU to a CPU job:
 
-1. `mila_download_example.sh` (`mila/partitions/unkillable-cpu`): the code, MNIST and the
-   virtualenv `VENV` (torch, torchvision from PyPI) on scratch.
-2. `mila_gpu_example.sh` (`mila/partitions/unkillable`), `afterok` step 1: finds the checkout at
-   `REPO_REF`, the data and the packages there, and only trains.
+1. `mila_gpu_example.sh` with `PREPARE=1` (`mila/partitions/unkillable-cpu`): the code, MNIST and
+   the virtualenv (torch, torchvision from PyPI) in the workspace of the run, no training. The
+   `-cpu` profiles pass `--gres=none`, which drops the GPU of the script's `#SBATCH` lines.
+2. `mila_gpu_example.sh` (`mila/partitions/unkillable`), `afterok` step 1: finds the checkout, the
+   data and the packages in the same workspace (`~/scratch/workspace/<pipeline id>`), and only trains.
 
-`mila_gpu_example.sh` keeps its virtualenv in `VENV` on scratch too (empty: one per job in
-`$SLURM_TMPDIR`), so a second run of the job alone installs nothing either.
+Run alone, `mila_gpu_example.sh` sets up its own workspace; the packages come from the uv cache on
+`$SCRATCH`, so a second run downloads nothing.
 
 ## Pipeline JSON
 
@@ -159,9 +167,9 @@ moves what needs no GPU to a CPU job:
 }
 ```
 
-The steps of a run share `$JR_PIPELINE_ID` (and `$JR_PIPELINE_NAME`, `$JR_PIPELINE_STEP`).
+The steps of a run share `$BUJANG_PIPELINE_ID` (and `$BUJANG_PIPELINE_NAME`, `$BUJANG_PIPELINE_STEP`).
 
 `label` names a job (see [Naming a job](SCRIPTS.md#naming-a-job)): `{KEY}` is the value of the
 argument or `env` KEY of each job, so a label on a `parallel` sweep group gives every branch its own
 (`train lr={LR}` -> `train lr=0.1`, `train lr=0.01`). The job's own label wins over its group's, which
-wins over the script's `JR_JOB_LABEL`.
+wins over the script's `BUJANG_JOB_LABEL`.

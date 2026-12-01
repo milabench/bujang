@@ -35,9 +35,10 @@ import threading
 import time
 from contextlib import contextmanager
 
-from sqlalchemy import Column, Index, Integer, MetaData, Table, Text, create_engine, inspect, select
+from sqlalchemy import Column, Index, Integer, MetaData, Table, Text, select
 from sqlalchemy.engine import Engine
 
+from . import migration
 from .state import read_options, sqlite_engine
 
 log = logging.getLogger("bujang")
@@ -591,10 +592,8 @@ class FakeSlurm:
                 # the jobs keep the environment of their caller
                 os.chmod(self.database, 0o600)
             FAKESLURM_METADATA.create_all(conn)
-            # files of older versions: no `active` column
-            if "active" not in {c["name"] for c in inspect(conn).get_columns("slurm_jobs")}:
-                conn.exec_driver_sql("ALTER TABLE slurm_jobs ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
-                conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS slurm_jobs_active ON slurm_jobs (active)")
+            # an older format brought to the current one: bujang.server.migration
+            migration.migrate(conn, "fakeslurm")
 
     def close(self):
         """The idle connections (the scheduler thread stops)"""
@@ -668,33 +667,6 @@ class FakeSlurm:
         c = slurm_jobs_table.c
         rows = self._datas(select(c.data).where(c.active == 1).order_by(c.job_id))
         return [job for job in (json.loads(r) for r in rows) if job.get("state")]
-
-    def import_jobs(self, source: str) -> int:
-        """Move the jobs of the slurm_jobs table of another database `source` here, with their ids:
-        new jobs go on from the last one. The table of `source` is dropped."""
-        if not os.path.exists(source) or os.path.abspath(source) == self.database:
-            return 0
-        src = create_engine(f"sqlite:///{source}", connect_args={"timeout": 30})
-        try:
-            with src.begin() as old:
-                if not inspect(old).has_table("slurm_jobs"):
-                    return 0
-                legacy = Table("slurm_jobs", MetaData(), autoload_with=old)
-                rows = old.execute(select(legacy.c.job_id, legacy.c.data)).all()
-                if rows:
-                    with self._locked() as conn:
-                        conn.execute(
-                            slurm_jobs_table.insert().prefix_with("OR IGNORE"),
-                            [
-                                {"job_id": job_id, "data": data, "active": int(bool(job.get("state")) and _active(job))}
-                                for job_id, data in rows
-                                for job in [json.loads(data)]
-                            ],
-                        )
-                legacy.drop(old)
-            return len(rows)
-        finally:
-            src.dispose()
 
     #
     # Commands

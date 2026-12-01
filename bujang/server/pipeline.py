@@ -79,7 +79,7 @@ class Scheduler:
 
 
 def _with_pipeline_env(script, pipeline, job, log):
-    """Let the steps of a run find each other: they share JR_PIPELINE_ID (e.g. a work folder on scratch).
+    """Let the steps of a run find each other: they share BUJANG_PIPELINE_ID (e.g. a work folder on scratch).
     The step also logs its start in the pipeline log.
 
     Inserted after the shebang / #SBATCH header so sbatch directives are still honored, in a
@@ -87,12 +87,12 @@ def _with_pipeline_env(script, pipeline, job, log):
     """
     env = (
         "# --- jobrunner pipeline ---\n"
-        f"export JR_PIPELINE_ID={pipeline.job_id}\n"
-        f"export JR_PIPELINE_NAME={pipeline.name}\n"
-        f"export JR_PIPELINE_STEP={job.step}\n"
-        f'export JR_PIPELINE_LOG="$(eval echo {log})"\n'
-        'echo "$(date -Is) [$JR_PIPELINE_STEP] started on $(hostname -s)${SLURM_JOB_ID:+ (slurm $SLURM_JOB_ID)}"'
-        ' >> "$JR_PIPELINE_LOG" 2>/dev/null || true\n'
+        f"export BUJANG_PIPELINE_ID={pipeline.job_id}\n"
+        f"export BUJANG_PIPELINE_NAME={pipeline.name}\n"
+        f"export BUJANG_PIPELINE_STEP={job.step}\n"
+        f'export BUJANG_PIPELINE_LOG="$(eval echo {log})"\n'
+        'echo "$(date -Is) [$BUJANG_PIPELINE_STEP] started on $(hostname -s)${SLURM_JOB_ID:+ (slurm $SLURM_JOB_ID)}"'
+        ' >> "$BUJANG_PIPELINE_LOG" 2>/dev/null || true\n'
     )
     for key in job.env or {}:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
@@ -128,13 +128,14 @@ def set_arguments(script, values):
     return script, others
 
 
-LABEL_VAR = "JR_JOB_LABEL"
+LABEL_VAR = "BUJANG_JOB_LABEL"
+# the name before the BUJANG_ prefix: still read in the scripts written with it
+LEGACY_LABEL_VAR = "JR_JOB_LABEL"
 _ARGUMENTS_RE = re.compile(
     r"^[ \t]*export[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*([^$\n\r]*?)[ \t]*\r?$", re.MULTILINE
 )
 _LABEL_FIELD_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 LABEL_MAX = 200
-SLUG_MAX = 60
 
 
 def script_arguments(script) -> dict[str, str]:
@@ -152,12 +153,12 @@ def script_arguments(script) -> dict[str, str]:
 
 def resolve_label(script, template=None) -> tuple[str, str | None]:
     """The label of a job: `template` (given at submission, or by the pipeline node), else the script's
-    `export JR_JOB_LABEL="train lr={LR}"` argument; `{NAME}` is replaced by the value of the argument NAME
-    (an unknown name is kept as is). Returns the script with JR_JOB_LABEL set to the resolved label (the
-    line replaced, or added after the header), so $JR_JOB_LABEL is the label in the job, and the label
+    `export BUJANG_JOB_LABEL="train lr={LR}"` argument; `{NAME}` is replaced by the value of the argument NAME
+    (an unknown name is kept as is). Returns the script with BUJANG_JOB_LABEL set to the resolved label (the
+    line replaced, or added after the header), so $BUJANG_JOB_LABEL is the label in the job, and the label
     (None without one)."""
     args = script_arguments(script)
-    template = template or args.get(LABEL_VAR)
+    template = template or args.get(LABEL_VAR) or args.get(LEGACY_LABEL_VAR)
     if not template:
         return script, None
     label = _LABEL_FIELD_RE.sub(lambda m: args.get(m.group(1), m.group(0)), str(template))
@@ -179,11 +180,6 @@ def inherit_labels(node, label=None):
         return
     for child in getattr(node, "jobs", ()):
         inherit_labels(child, own or label)
-
-
-def label_slug(label) -> str:
-    """The label as a job id prefix: letters, digits, `.`, `_` and `-` only"""
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", label or "").strip("-.")[:SLUG_MAX].rstrip("-.")
 
 
 class JobNode:
@@ -269,6 +265,7 @@ class Pipeline:
                         "release": [f"{job_id}:{','.join(others)}" for job_id, others in step.release],
                         "pipeline_step": step.step,
                         "pipeline_log": step.log,
+                        "pipeline_id": self.job_id,
                         "experiment": self.experiment,
                     }
                 )
@@ -345,7 +342,7 @@ class Job(JobNode):
         # None: the cluster's `proxy` setting
         self.proxy = extra.get("proxy")
         # label template of the job ("train lr={LR}"), else the one of its nearest group (inherit_labels),
-        # else the script's JR_JOB_LABEL
+        # else the script's BUJANG_JOB_LABEL
         self.label = extra.get("label")
         self.parent_label = None
 
@@ -371,9 +368,9 @@ class Job(JobNode):
         log = scheduler.pipeline_log(self.cluster, pipeline.job_id)
         script = _with_pipeline_env(scheduler.script(self.script), pipeline, self, log)
         # the label, resolved with the arguments of this step (its env applied): the submission
-        # finds it in the script, it also names the job folder
+        # finds it in the script. The job name (id prefix, Slurm name) is the run and the script
         script, label = resolve_label(script, self.label or self.parent_label)
-        job_name = label_slug(label) or f"{pipeline.name}.{os.path.splitext(self.script)[0]}"
+        job_name = f"{pipeline.name}.{os.path.splitext(self.script)[0]}"
 
         if self.executor == "ssh":
             hosts = profile.get("hosts") or []
@@ -407,6 +404,7 @@ class Job(JobNode):
             "dependency": [(AFTER_OK, job_id) for job_id in slurm_deps],
             "hold": bool(ssh_deps),
             "pipeline_step": self.step,
+            "pipeline_id": pipeline.job_id,
             "experiment": pipeline.experiment,
             "pipeline_log": log,
         }

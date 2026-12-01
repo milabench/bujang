@@ -1,0 +1,80 @@
+"""bujang.server.migration: files of an older format are brought to the current one when opened"""
+
+import pkgutil
+import sqlite3
+
+import bujang.server.migration as M
+from bujang.server import fakeslurm as F
+from bujang.server.state import StateDB
+
+
+def _columns(path, table):
+    db = sqlite3.connect(path)
+    try:
+        return {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+    finally:
+        db.close()
+
+
+def _sql(path, *statements):
+    db = sqlite3.connect(path)
+    for statement in statements:
+        db.execute(statement)
+    db.commit()
+    db.close()
+
+
+def test_every_migration_is_listed():
+    names = {m.name for m in pkgutil.iter_modules(M.__path__) if not m.name.startswith("_")}
+    listed = {m.__name__.rsplit(".", 1)[-1] for m in M.MIGRATIONS}
+    # m005 moves rows between two files: run by move_fake_slurm_jobs, not by migrate
+    assert names - listed == {"m005_fakeslurm_jobs_out_of_state"}
+    for m in M.MIGRATIONS:
+        assert m.DATABASE in ("state", "fakeslurm") and callable(m.needed) and callable(m.apply)
+
+
+def test_a_new_state_file_needs_nothing_but_its_index(tmp_path):
+    path = str(tmp_path / "state.db")
+    db = StateDB(path)
+    assert db.rebuilt
+    db.close_all()
+    with StateDB(path).engine.begin() as conn:
+        assert [m for m in M.MIGRATIONS if m.DATABASE == "state" and m.needed(conn)] == []
+
+
+def test_old_state_file(tmp_path):
+    path = str(tmp_path / "state.db")
+    StateDB(path).close_all()
+    # the format of an older bujang: no bytes columns, no periodic result, the old task names
+    _sql(
+        path,
+        "ALTER TABLE task_runs DROP COLUMN bytes_in",
+        "ALTER TABLE task_runs DROP COLUMN bytes_out",
+        "ALTER TABLE periodic DROP COLUMN result",
+        "INSERT INTO task_runs (id, name, kind, started, ended, duration, status)"
+        " VALUES ('r1', 'sync', 'periodic', 1, 2, 1, 'ok'), ('r2', 'job sync', 'periodic', 3, 4, 1, 'ok')",
+    )
+    assert "bytes_in" not in _columns(path, "task_runs") and "result" not in _columns(path, "periodic")
+
+    db = StateDB(path)
+    assert {"bytes_in", "bytes_out"} <= _columns(path, "task_runs")
+    assert "result" in _columns(path, "periodic")
+    assert {r["name"] for r in db.task_runs(limit=10)} == {"full sync"}
+    # the index version did not change: the index is kept
+    assert not db.rebuilt
+    # and it works in the current format
+    db.periodic_register("t", "test", None, 60, 1.0)
+    (row,) = db.periodic_claim(["t"], 2.0, {}, 1)
+    db.periodic_finish(row, "ok", None, None, {"n": 1})
+    assert db.periodic_rows(["t"])[0]["result"] == {"n": 1}
+
+
+def test_old_fakeslurm_file(tmp_path):
+    path = str(tmp_path / "fakeslurm.db")
+    _sql(path, "CREATE TABLE slurm_jobs (job_id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
+    fake = F.FakeSlurm(path)
+    try:
+        fake.engine  # noqa: B018 (opens the file)
+        assert "active" in _columns(path, "slurm_jobs")
+    finally:
+        fake.close()

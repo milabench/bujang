@@ -51,17 +51,27 @@ On submit the UI writes the value back, in double quotes if it has spaces or she
 pipeline step's `env` replaces the value of an argument the same way (single quotes), and a name that is
 not an argument of the script is exported before it.
 
+Every submitted job gets `arguments.json` in its job folder: the arguments of the script as submitted,
+read the same way (`{"LEARNING_RATE": "0.001", "SETTINGS": "0.1 0.01 0.001", ...}`, values as strings).
+It is written before the job is sent to the cluster, so it is on this machine at once and the job can read
+it too (`$BUJANG_JOB_DIR/arguments.json`). It is taken before the secrets are resolved: a secret argument
+shows as `{{ secrets.NAME }}`, never its value. To compare the runs of a sweep:
+
+```bash
+jq -r '.LEARNING_RATE' ~/.local/share/bujang/jobs/*/arguments.json
+```
+
 ## Naming a job
 
 A job id (`train_ab12cd34`) says little, least of all in a sweep where every step runs the same
-script. Give the job a label: an argument `JR_JOB_LABEL` whose `{NAME}` fields are the values of the
+script. Give the job a label: an argument `BUJANG_JOB_LABEL` whose `{NAME}` fields are the values of the
 other arguments.
 
 ```bash
 # ---- Arguments
 export LR=0.01
 export BATCH_SIZE=64
-export JR_JOB_LABEL="train lr={LR} bs={BATCH_SIZE}"
+export BUJANG_JOB_LABEL="train lr={LR} bs={BATCH_SIZE}"
 
 # {START}
 ```
@@ -70,15 +80,15 @@ bujang resolves it when the job is submitted, after the form values or the step'
 into the script, so each step of a sweep gets its own label (`train lr=0.1 bs=32`):
 
 * the job list shows the label in place of the Slurm name, and it is kept in `meta/label.txt`;
-* the job id and the Slurm `--job-name` start with it, made safe for a folder name
-  (`train-lr-0.01-bs-64_ab12cd34`, letters, digits, `.`, `_` and `-`, at most 60 characters);
-* the line is rewritten with the resolved value, so `$JR_JOB_LABEL` is the label in the job too.
+* the job id and the Slurm `--job-name` do not change: they come from the job name (the **Job Name**
+  field, `job_name`; for a pipeline step, `<run>.<script>`), so a label can be anything;
+* the line is rewritten with the resolved value, so `$BUJANG_JOB_LABEL` is the label in the job too.
 
 A `{NAME}` that is not a constant argument (unknown, or derived with a `$`) is left as is. Use `{NAME}`,
 not `$NAME`: a value with a `$` is not an argument and would not be read. The label is one line of at
 most 200 characters. A rerun keeps the label of the job it reruns.
 
-The label can also come from outside the script, and then wins over its `JR_JOB_LABEL` line (the line
+The label can also come from outside the script, and then wins over its `BUJANG_JOB_LABEL` line (the line
 is added after the `#SBATCH` header when the script has none):
 
 * `label` in `POST /api/slurm/submit`, or the `label` argument of the MCP tool `submit_job`;
@@ -93,24 +103,29 @@ an ssh step), next to Slurm's own `SLURM_*`:
 
 | Variable | Value | Use it to |
 |---|---|---|
-| `JR_JOB_ID` | the bujang job id (`train_ab12cd34`) | name things after the job |
-| `JR_JOB_DIR` | the job folder on the cluster (`~/scratch/bujang/train_ab12cd34`, expanded) | find `script.sbatch`, `meta/`, the logs |
-| `JR_INPUT_DIR` | `$JR_JOB_DIR/input` | **read** the files attached at submission |
-| `JR_OUTPUT_DIR` | `$JR_JOB_DIR/output` (created) | **write** the results: they come back to this machine with the job folder, and the job page serves them (reports, plots, JSONL data) |
-| `JR_PIPELINE_ID`, `JR_PIPELINE_NAME`, `JR_PIPELINE_STEP`, `JR_PIPELINE_LOG` | pipeline steps only | share a work folder between the steps of a run, write to the run's log |
-| `JR_JOB_LABEL` | the label of the job, resolved (jobs with a label only, see [Naming a job](#naming-a-job)) | tell the runs of a sweep apart in your own logs and outputs |
+| `BUJANG_JOB_ID` | the bujang job id (`train_ab12cd34`) | name things after the job |
+| `BUJANG_JOB_DIR` | the job folder on the cluster (`~/scratch/bujang/train_ab12cd34`, expanded) | find `script.sbatch`, `meta/`, the logs |
+| `BUJANG_INPUT_DIR` | `$BUJANG_JOB_DIR/input` | **read** the files attached at submission |
+| `BUJANG_OUTPUT_DIR` | `$BUJANG_JOB_DIR/output` (created) | **write** the results: they come back to this machine with the job folder, and the job page serves them (reports, plots, JSONL data) |
+| `BUJANG_TMP_DIR` | `/tmp/$SLURM_JOB_ID` on the node of the job (`/tmp/$BUJANG_JOB_ID` for an ssh step; created) | write scratch files that are fast to reach and not worth keeping: nothing in it comes back |
+| `BUJANG_WORKSPACE_DIR` | `<remote folder>/../workspace/<run id>` (`~/scratch/workspace/train_ab12cd34`, created): the run id is the pipeline id for a pipeline step, the job id otherwise | put what the run needs but nobody needs back: code checkouts, datasets, virtualenvs. The steps of a pipeline share it; it is outside the remote folder, so it never comes back to this machine (write the results to `BUJANG_OUTPUT_DIR`) and bujang never cleans it (scratch purges do) |
+| `BUJANG_PIPELINE_ID`, `BUJANG_PIPELINE_NAME`, `BUJANG_PIPELINE_STEP`, `BUJANG_PIPELINE_LOG` | pipeline steps only | share a work folder between the steps of a run, write to the run's log |
+| `BUJANG_JOB_LABEL` | the label of the job, resolved (jobs with a label only, see [Naming a job](#naming-a-job)) | tell the runs of a sweep apart in your own logs and outputs |
+
+The names before the `BUJANG_` prefix (`JR_JOB_ID`, `JR_JOB_DIR`, `JR_INPUT_DIR`, `JR_OUTPUT_DIR`, and
+`export JR_JOB_LABEL=...` in a script) still work, for the scripts written with them.
 
 Files attached at submission (the **Attached files** card of the submit page, or `files` in
 `POST /api/slurm/submit`: `[{"name": "data/train.csv", "content": "<base64>"}]`, sub folders allowed,
 `attachment_max_mb` in all, 100 MB by default) are written to `input/` of the local job folder and
-rsynced to the cluster before the job is submitted, so they are there when it starts. A rerun takes
+sent to the cluster with the rest of the job folder (one rsync) before the job is submitted, so they are there when it starts. A rerun takes
 them along.
 
 ```bash
 # {START}
 set -ex
-python train.py --data "$JR_INPUT_DIR/data/train.csv" --config "$JR_INPUT_DIR/config.yaml" \
-                --out "$JR_OUTPUT_DIR"
+python train.py --data "$BUJANG_INPUT_DIR/data/train.csv" --config "$BUJANG_INPUT_DIR/config.yaml" \
+                --out "$BUJANG_OUTPUT_DIR"
 ```
 
 Big inputs (datasets) do not belong in an attachment: they go up with every submission and stay in
@@ -118,15 +133,15 @@ the job folder. Put them on the cluster once and pass their path as a script arg
 
 ## Script placeholders
 
-At submission bujang adds its hooks to the job script: `$JR_JOB_ID` / `$JR_JOB_DIR`, a snapshot of
+At submission bujang adds its hooks to the job script: `$BUJANG_JOB_ID` / `$BUJANG_JOB_DIR`, a snapshot of
 the job, the SOCKS proxy (`proxy: true`) and the EXIT trap that runs `epilogue.sh` on the login
 node. A script chooses where with two optional lines, each at most once (a line that is exactly
 `# {START}` or `# {END}`, surrounding spaces allowed; a repeated one, or `# {END}` before
 `# {START}`, is a 400 error):
 
-* `# {START}`: exports `JR_JOB_ID`, `JR_JOB_DIR` (written in at submission), `JR_INPUT_DIR` and
-  `JR_OUTPUT_DIR` (see [Environment of a job](#environment-of-a-job)), `mkdir -p "$JR_JOB_DIR/meta"
-  "$JR_OUTPUT_DIR"`, snapshots `scontrol show job --json` into `meta/job_info.json` (the job
+* `# {START}`: exports `BUJANG_JOB_ID`, `BUJANG_JOB_DIR` (written in at submission), `BUJANG_INPUT_DIR` and
+  `BUJANG_OUTPUT_DIR`, `BUJANG_TMP_DIR`, `BUJANG_WORKSPACE_DIR` (see [Environment of a job](#environment-of-a-job)), `mkdir -p
+  "$BUJANG_JOB_DIR/meta" "$BUJANG_OUTPUT_DIR" "$BUJANG_TMP_DIR" "$BUJANG_WORKSPACE_DIR"`, snapshots `scontrol show job --json` into `meta/job_info.json` (the job
   entry, `.jobs[0]`, with `jq`; without `jq` the raw output goes to `meta/job_info.raw.json`), then
   the proxy hook and the EXIT trap. It never fails the job, never turns on `set -x` and prints no
   secret. Put the arguments and `{{ secrets.NAME }}` lines above it and `set -x` below it: what
@@ -145,7 +160,7 @@ cluster would replace it at the next rsync.
 
 Everything bujang inserts sits between markers, `# >>> bujang START (inserted at submit) >>>` ...
 `# <<< bujang START <<<` (also `END`, `HOOKS` for the after-header fallback and `PIPELINE` for the
-`JR_PIPELINE_*` of pipeline steps). Saving a submitted script as a template, editing a job to
+`BUJANG_PIPELINE_*` of pipeline steps). Saving a submitted script as a template, editing a job to
 resubmit it (`GET /api/slurm/jobs/<id>/script`: `script` without the blocks, `raw_script` as
 submitted), the scheduled-job template diff and a rerun turn the blocks back into the placeholders
 (and drop `HOOKS` / `PIPELINE`), so templates never collect inserted code and a rerun replaces
@@ -174,11 +189,11 @@ export FOO=<the secret>
 
 # >>> bujang START (inserted at submit) >>>
 # --- job folder and bookkeeping (it does not turn on tracing, nothing secret is printed) ---
-export JR_JOB_ID=train_ab12cd34
-export JR_JOB_DIR="$(eval echo ~/scratch/bujang/train_ab12cd34)"
+export BUJANG_JOB_ID=train_ab12cd34
+export BUJANG_JOB_DIR="$(eval echo ~/scratch/bujang/train_ab12cd34)"
 # input/: the files attached at submission; output/: the results (synced back, served as artifacts)
-export JR_INPUT_DIR="$JR_JOB_DIR/input" JR_OUTPUT_DIR="$JR_JOB_DIR/output"
-mkdir -p "$JR_JOB_DIR/meta" "$JR_OUTPUT_DIR" 2>/dev/null || true
+export BUJANG_INPUT_DIR="$BUJANG_JOB_DIR/input" BUJANG_OUTPUT_DIR="$BUJANG_JOB_DIR/output"
+mkdir -p "$BUJANG_JOB_DIR/meta" "$BUJANG_OUTPUT_DIR" 2>/dev/null || true
 __jr_job_info() {   # scontrol | jq '.jobs[0]' > meta/job_info.json, best effort
     ...
 }
@@ -196,7 +211,7 @@ python train.py
 # --- end of the script: only reached when it gets here (not under `set -e` after a failure,
 # the EXIT trap / epilogue is what always runs) ---
 __jr_job_info 2>/dev/null || true
-date -Is > "$JR_JOB_DIR/meta/end.txt" 2>/dev/null || true
+date -Is > "$BUJANG_JOB_DIR/meta/end.txt" 2>/dev/null || true
 # <<< bujang END <<<
 ```
 

@@ -2,12 +2,12 @@
 #
 # Runs on the LOGIN NODE (which has internet) right before the job is submitted.
 # It is included in prologue.sh after these variables are exported:
-#   JR_JOB_ID   internal job id
-#   JR_JOB_DIR  job folder on the cluster (cwd)
+#   BUJANG_JOB_ID   internal job id
+#   BUJANG_JOB_DIR  job folder on the cluster (cwd)
 #
 # The script runs with `set -e`: a failure here aborts the submission.
 
-echo "[prologue] job $JR_JOB_ID on $(hostname) at $(date -Is)"
+echo "[prologue] job $BUJANG_JOB_ID on $(hostname) at $(date -Is)"
 
 # Record where/when the job was submitted from
 mkdir -p meta

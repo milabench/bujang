@@ -37,14 +37,10 @@ def compute_next_run(cron_expr: str, base_time: datetime | None = None) -> datet
 
 
 class ScheduledJobs:
-    """Scheduled jobs of a Bujang instance (database + scheduler + submit)"""
+    """Scheduled jobs of a Bujang instance (database + checker + submit)"""
 
     def __init__(self, bujang: Bujang):
         self.bujang = bujang
-
-    @property
-    def scheduler(self):
-        return self.bujang.scheduler
 
     def session(self):
         return self.bujang.session()
@@ -93,12 +89,10 @@ class ScheduledJobs:
     # Checker
     #
     def reschedule_checker(self):
-        """Schedule the checker to wake up when the next job is due."""
-        if self.scheduler is None:
+        """Wake the checker (periodic task CHECKER_JOB_ID) when the next job is due"""
+        periodic = getattr(self.bujang, "periodic", None)
+        if periodic is None or CHECKER_JOB_ID not in periodic.tasks:
             return
-
-        from apscheduler.triggers.date import DateTrigger
-
         try:
             with self.session() as sess:
                 earliest = sess.execute(
@@ -110,25 +104,15 @@ class ScheduledJobs:
 
             if earliest is None:
                 log.info("No enabled jobs with a next_run_time; checker idle")
-                try:
-                    self.scheduler.remove_job(CHECKER_JOB_ID)
-                except Exception:
-                    pass
+                periodic.set_next(CHECKER_JOB_ID, None)
                 return
 
+            # naive UTC in the database
+            if earliest.tzinfo is not None:
+                earliest = earliest.astimezone(UTC).replace(tzinfo=None)
             wake_at = max(earliest, _utcnow() + timedelta(seconds=1))
             log.info("Next job due at %s; checker scheduled for %s", earliest.isoformat(), wake_at.isoformat())
-
-            try:
-                self.scheduler.reschedule_job(CHECKER_JOB_ID, trigger=DateTrigger(run_date=wake_at))
-            except Exception:
-                self.scheduler.add_job(
-                    self.check_scheduled_jobs,
-                    trigger=DateTrigger(run_date=wake_at),
-                    id=CHECKER_JOB_ID,
-                    name="scheduled_check",
-                    replace_existing=True,
-                )
+            periodic.set_next(CHECKER_JOB_ID, wake_at.replace(tzinfo=UTC).timestamp())
         except Exception as exc:
             log.error("Reschedule error: %s", exc, exc_info=True)
 

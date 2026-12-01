@@ -28,8 +28,17 @@ what is easy to get wrong.
   scheduled jobs, host-owned, `Base.metadata`) and `server/state.py` (SQLAlchemy Core on its own
   `STATE_METADATA`, `<local_cache>/state.db`, local cache state). New local/background state goes in
   `state.py`: a `Table` in `_KEPT_TABLES` (created when missing), or in `_INDEX_TABLES` for what is derived
-  from `jobs/` (bump `INDEX_VERSION`: dropped and rebuilt). A column added to a kept table also goes in
-  `_ADDED_COLUMNS` (ALTER on open), a renamed task in `_RENAMED_TASKS`.
+  from `jobs/` (bump `INDEX_VERSION`: dropped and rebuilt).
+* **Database format changes go through the migration package** (`bujang/server/migration/`, one file per
+  migration: `mNNN_<what>.py` with `DATABASE` ("state" / "fakeslurm"), `needed(conn)` and `apply(conn)`,
+  listed in `MIGRATIONS` of its `__init__.py`). It detects an old format of a database (a missing column, a
+  renamed task, an old index version, ...) and migrates it automatically when the file is opened at start
+  up, before anything reads it. The detection and the migration code live in that package only:
+  `state.py`, `fakeslurm.py` and the rest of bujang declare the current schema and never test for or patch
+  an older one. A change to a kept table (column added, renamed, retyped) or to stored values comes with
+  its migration file there and a test in `tests/unit/test_migration.py` that opens a file in the old
+  format. A server running while the schema changes (`bujang dev --reload`) must not need a restart or a
+  manual fix.
 * SQLite files shared by threads and processes (state.db, fakeslurm.db) use `state.sqlite_engine()`:
   writes in `with db.write()` (BEGIN IMMEDIATE; re-entrant: a write inside it on the same thread joins it),
   reads in `with db.read()` (a read inside a write does not see that write until it commits). The fake
@@ -47,15 +56,21 @@ what is easy to get wrong.
   `clusters_in_use(fallback=False)` and skip a cluster when `cluster_connection(cluster)` is not ok (open
   ControlMaster, else a BatchMode probe cached `connection_recheck` s). A new periodic job that talks to the
   clusters checks the same; a Connect login calls `forget_connection(host)`.
-* Background work: wrap it in `self.janitor.track(name, kind="periodic")` so it shows on the Janitor page;
-  periodic APScheduler job ids map to task names in `janitor.PERIODIC`.
+* Background work is a periodic task (`server/periodic.py`, rows of state.db `periodic`, docs/SYNC.md):
+  register a `PeriodicTask` in `Bujang.start()` (per cluster: `_register_cluster_tasks`); the runner claims
+  it across processes and times it as `kind="periodic"`. Set `task.discard` when a run had nothing to do.
+  Ask for a run with `periodic.request(ids)`. No APScheduler.
 * Job folders can be **archived**: moved out of `jobs/` into `<organizer>/<value>/<id>/` with
   `meta/archived.json`. Never build a job path as `f"{self.local_folder()}/{jr}"`: use `self.job_dir(jr)`
   or `self.safe_job_path(jr, ...)` (both resolve archived folders). Code walking organizer folders must
   not descend into archived folders (`organize._walk`).
-* Job environment: `JR_JOB_ID`, `JR_JOB_DIR`, `JR_INPUT_DIR` (attachments, `input/`), `JR_OUTPUT_DIR`
-  (`output/`), `JR_PIPELINE_*`; they are set in `bujang/scripts/hook_start.sh`, `ssh_runner.sh` and
-  `dm_runner.sh`, and documented in `docs/SCRIPTS.md` ("Environment of a job"). Keep the three and the doc in sync.
+* Job environment: `BUJANG_JOB_ID`, `BUJANG_JOB_DIR`, `BUJANG_INPUT_DIR` (attachments, `input/`), `BUJANG_OUTPUT_DIR`
+  (`output/`), `BUJANG_TMP_DIR` (`/tmp/$SLURM_JOB_ID`), `BUJANG_WORKSPACE_DIR` (`<remote_folder>/../workspace/<run id>`,
+  pipeline id or job id, `slurm.workspace_dir`: outside the synced remote folder; the pipeline sends
+  `pipeline_id` with each step), `BUJANG_PIPELINE_*`; they are set in
+  `bujang/scripts/hook_start.sh`, `ssh_runner.sh` and `dm_runner.sh`, documented in `docs/SCRIPTS.md`
+  ("Environment of a job") and described to the submit page by `Bujang.job_environment` (GET /job/environment).
+  Keep the four in sync. The old `JR_*` names stay exported as aliases for existing scripts.
 
 ## UI conventions
 

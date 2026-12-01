@@ -142,7 +142,7 @@ def test_one_full_rsync_per_cluster_per_interval(bujang, runner):
     assert bujang.sync_jobs(force=True)["synced"] == {"alpha": True}
     # back to back, forced or not: the cluster is not asked again
     assert bujang.sync_jobs(force=True)["synced"] == {"alpha": "recent"}
-    assert bujang.background_sync()["synced"] == {"alpha": "recent"}
+    assert bujang.sync_jobs(force=False)["synced"] == {"alpha": "recent"}
     with bujang.use_cluster("alpha"):
         assert bujang._book_keeping() is not None
     assert len(full()) == 1
@@ -367,14 +367,28 @@ def test_submit_with_files(bujang, runner):
     folder = bujang.job_dir(out["jr_job_id"])
     with open(os.path.join(folder, "input", "data", "train.csv"), "rb") as fp:
         assert fp.read() == b"a,b\n1,2\n"
-    pushes = [c for c in runner.calls if c[0] == "local" and c[1] == "rsync" and str(c[-1]).endswith("/input/")]
-    assert pushes and pushes[0][-1].startswith("alpha-login:")
+    # one rsync sends the whole job folder (scripts and input/), timed as "rsync submit"
+    jr = out["jr_job_id"]
+    pushes = [c for c in runner.calls if c[0] == "local" and c[1] == "rsync" and str(c[-1]).endswith(f"/{jr}/")]
+    assert len(pushes) == 1 and pushes[0][-1].startswith("alpha-login:")
+    sent = {p.rsplit(jr + "/", 1)[1] for p, _ in runner.uploads}
+    assert {
+        "script.sbatch",
+        "arguments.json",
+        "cmd.sh",
+        "prologue.sh",
+        "input/data/train.csv",
+        "input/config.yaml",
+    } <= sent
+    assert not [c for c in runner.calls if c[0] == "local" and c[1] == "scp"]
+    (run,) = bujang.janitor.history(name="rsync submit")
+    assert run["status"] == "ok" and run["cluster"] == "alpha"
     # pushed before the job is submitted (the prologue submits it)
     order = [i for i, c in enumerate(runner.calls) if c in pushes or (c[0] == "remote" and "prologue.sh" in c[2])]
     assert runner.calls[order[0]] in pushes
     # the job's script knows where they are
     (script,) = [text for path, text in runner.uploads if path.endswith("script.sbatch")]
-    assert 'JR_INPUT_DIR="$JR_JOB_DIR/input"' in script
+    assert 'BUJANG_INPUT_DIR="$BUJANG_JOB_DIR/input"' in script
 
 
 @pytest.mark.parametrize(
@@ -522,3 +536,21 @@ def test_a_submission_is_one_task_with_its_calls_in_it(bujang):
 
     out = bujang.submit_slurm({"cluster": "nope", "script": "#!/bin/bash\n"})
     assert bujang.state.task_runs(name="submit", status="failed")
+
+
+def test_submit_writes_the_arguments(bujang, runner):
+    script = (
+        "#!/bin/bash\n"
+        "export LR=0.001\n"
+        'export SETTINGS="a b"\n'
+        'export TOKEN="{{ secrets.TOKEN }}"\n'
+        "export DERIVED=$SCRATCH/x\n"
+        "# {START}\n"
+        "echo hi\n"
+    )
+    bujang.secret_store.resolve = lambda name: "s3cr3t"  # never written to arguments.json
+    out = bujang.submit_slurm({"cluster": "alpha", "script": script})
+    assert out["success"], out
+    with open(os.path.join(bujang.job_dir(out["jr_job_id"]), "arguments.json")) as fp:
+        args = json.load(fp)
+    assert args == {"LR": "0.001", "SETTINGS": "a b", "TOKEN": "{{ secrets.TOKEN }}"}

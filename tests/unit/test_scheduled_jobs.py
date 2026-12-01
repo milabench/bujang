@@ -1,6 +1,7 @@
 """Scheduled jobs: models, cron computation, template drift and the checker cycle."""
 
 import hashlib
+import time
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
@@ -208,13 +209,24 @@ class TestChecker:
         assert data["job_name"] == "my_prefix" and data["sbatch_args"] == ["--gres=gpu:1"]
 
     def test_checker_reschedules(self, bujang):
+        from bujang.server.periodic import PeriodicTask
+        from bujang.server.scheduled import CHECKER_JOB_ID
+
+        bujang.periodic.register(PeriodicTask(CHECKER_JOB_ID, "scheduled_check", lambda t, f: None, None))
         _add(bujang, next_run_time=_utcnow() + timedelta(hours=1))
         bujang.scheduled.check_scheduled_jobs()
-        assert bujang.scheduler.reschedule_job.called
+        (row,) = bujang.state.periodic_rows([CHECKER_JOB_ID])
+        assert 3500 < row["next_run"] - time.time() < 3700
 
     def test_start_runs_checker(self, tmp_path):
         b = make_bujang(tmp_path, scheduled_jobs=True)
         b.submit_slurm = MagicMock(return_value={"success": True, "job_id": "1", "jr_job_id": "jr_1"})
         _add(b, next_run_time=_utcnow() - timedelta(minutes=1))
         b.start()
+        try:
+            end = time.time() + 10
+            while not b.submit_slurm.called and time.time() < end:
+                time.sleep(0.05)
+        finally:
+            b.stop()
         b.submit_slurm.assert_called_once()

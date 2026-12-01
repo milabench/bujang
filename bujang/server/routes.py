@@ -87,6 +87,8 @@ ROUTES: list[Route] = [
     Route("GET", "/templates/{template_name:path}", "template_content"),
     Route("POST", "/save-template", "save_template", body=True),
     Route("GET", "/clusters", "clusters_list"),
+    # what a job of a cluster finds in its environment (the submit page)
+    Route("GET", "/job/environment", "job_environment", query=("cluster", "name")),
     Route("GET", "/config/sources", "config_sources_info"),
     Route("GET", "/profiles", "profiles"),
     Route("POST", "/save-profile", "save_profile", body=True),

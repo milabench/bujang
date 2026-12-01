@@ -435,9 +435,9 @@ def submit_job(
     `reason`: why this job, shown in the UI next to it.
     `experiment`: a name grouping related jobs and pipeline runs (the same for every job of one
     investigation); they are listed together in the local cache, experiments/<experiment>/.
-    `label`: what the job is, shown in place of its id and used as the prefix of the id
+    `label`: what the job is, shown in the job list in place of its id (the id comes from the job name)
     ("train lr={LR} bs={BATCH_SIZE}": `{NAME}` is the value of the script argument / env NAME). Without
-    it, the script's `export JR_JOB_LABEL=...` line, if any.
+    it, the script's `export BUJANG_JOB_LABEL=...` line, if any.
     """
     _require_write(reason)
     _require_cluster(cluster)

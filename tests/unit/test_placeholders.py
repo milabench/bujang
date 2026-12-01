@@ -56,8 +56,8 @@ def test_both_placeholders():
     # what comes before # {START} (arguments, secrets) stays before it, set -x after it
     assert out.index("export FOO=") < start < out.index("# <<< bujang START <<<") < out.index("set -ex") < end
     block = out[start : out.index("# <<< bujang START <<<")]
-    assert f"export JR_JOB_ID={JOB}" in block and f'export JR_JOB_DIR="$(eval echo {DIR})"' in block
-    assert 'mkdir -p "$JR_JOB_DIR/meta"' in block and "scontrol show job --json" in block
+    assert f"export BUJANG_JOB_ID={JOB}" in block and f'export BUJANG_JOB_DIR="$(eval echo {DIR})"' in block
+    assert 'mkdir -p "$BUJANG_JOB_DIR/meta"' in block and "scontrol show job --json" in block
     assert block.index("scontrol") < block.index("trap __jr_epilogue EXIT")
     assert "jobrunner proxy" not in block
     assert "meta/end.txt" in out[end:] and "__jr_job_info" in out[end:]
@@ -76,7 +76,7 @@ def test_only_end_start_content_after_header():
     out = expand(ONLY_END)
     assert out.index("#SBATCH -N 1") < out.index("# >>> bujang HOOKS") < out.index("echo run")
     assert out.index("echo run") < out.index("# >>> bujang END")
-    assert "export JR_JOB_ID" in out.split("# <<< bujang HOOKS <<<")[0]
+    assert "export BUJANG_JOB_ID" in out.split("# <<< bujang HOOKS <<<")[0]
     assert S.template_form(out) == ONLY_END
 
 
@@ -155,7 +155,7 @@ def test_submit_expands(bujang, runner):
     )
     jr = result["jr_job_id"]
     script = _uploaded(runner)["script.sbatch"]
-    assert f"export JR_JOB_ID={jr}" in script and f"/scratch/bujang/{jr}" in script
+    assert f"export BUJANG_JOB_ID={jr}" in script and f"/scratch/bujang/{jr}" in script
     assert "(inserted at submit, proxy)" in script  # beta has proxy: true
     assert "export FOO=abcdefgh" in script
 
@@ -170,7 +170,7 @@ def test_submit_rejects_duplicates(bujang, runner):
 def test_ssh_step_expands_without_slurm_hooks(bujang, runner):
     bujang.submit_ssh({"cluster": "alpha", "host": "dm1", "script": ONLY_START, "jr_job_id": "dm_1"})
     script = _uploaded(runner)["script.sbatch"]
-    assert "export JR_JOB_ID=dm_1" in script and "trap __jr_epilogue" not in script
+    assert "export BUJANG_JOB_ID=dm_1" in script and "trap __jr_epilogue" not in script
     runner.uploads.clear()
     bujang.submit_ssh({"cluster": "alpha", "host": "dm1", "script": NEITHER, "jr_job_id": "dm_2"})
     assert _uploaded(runner)["script.sbatch"] == NEITHER
@@ -196,7 +196,7 @@ def test_rerun_does_not_double_insert(bujang, runner, cluster):
     new = (Path(bujang.jobs_folder) / result["jr_job_id"] / "script.sbatch").read_text()
     old = (local / "script.sbatch").read_text()
     assert new.count("trap __jr_epilogue EXIT") == 1 and new.count("# >>> bujang END") == 1
-    assert f"export JR_JOB_ID={result['jr_job_id']}" in new and jr not in new
+    assert f"export BUJANG_JOB_ID={result['jr_job_id']}" in new and jr not in new
     assert ("jobrunner proxy" in new) == (cluster == "beta") == ("jobrunner proxy" in old)
     assert S.template_form(new) == S.template_form(old)
 
@@ -237,7 +237,7 @@ def test_pipeline_block_round_trip():
     assert _with_pipeline_env(once, pipeline, job, "~/log") == once
     assert once.index("#SBATCH") < once.index("# >>> bujang PIPELINE") < once.index("export FOO")
     out = expand(once)
-    assert out.index("export JR_PIPELINE_ID=run_1") < out.index("export JR_JOB_ID")
+    assert out.index("export BUJANG_PIPELINE_ID=run_1") < out.index("export BUJANG_JOB_ID")
     assert expand(out) == out
     assert S.template_form(out) == BOTH
     # without # {START}: the hooks after the header, before the pipeline block (as before)
@@ -344,4 +344,4 @@ def test_blocks_run(tmp_path, fails, with_jq):
         assert not (meta / "job_info.json").exists()
     assert (meta / "end.txt").exists() == (not fails)
     # the EXIT trap runs the epilogue in both cases
-    assert f"JR_EXIT_CODE={1 if fails else 0}" in (tmp_path / "ssh.log").read_text()
+    assert f"BUJANG_EXIT_CODE={1 if fails else 0}" in (tmp_path / "ssh.log").read_text()

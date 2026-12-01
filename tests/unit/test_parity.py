@@ -220,8 +220,8 @@ def test_submit_rerun_cancel(both):
 
     both.call("GET", f"/api/slurm/jobs/{jr}/cluster")
     both.call("GET", f"/api/slurm/jobs/{jr}/script")
-    # the local copy of a new job has no script yet (synced later): the rerun fails the same way
-    assert both.call("GET", f"/api/slurm/rerun/{jr}")[0] == 500
+    # the job folder is prepared locally before it is sent: a new job can be rerun at once
+    assert both.call("GET", f"/api/slurm/rerun/{jr}")[0] == 200
     status, rerun = both.call("GET", "/api/slurm/rerun/train_aaaa1111", headers={**AGENT, "X-Agent-Reason": "again"})
     assert status == 200 and rerun["success"]
 

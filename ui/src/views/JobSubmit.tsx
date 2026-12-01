@@ -16,13 +16,15 @@ import {
     Spinner,
     Icon,
 } from '@chakra-ui/react';
-import { LuCheck, LuX, LuLock, LuCalendar, LuPaperclip } from 'react-icons/lu';
+import { LuCheck, LuX, LuLock, LuCalendar, LuPaperclip, LuChevronDown, LuChevronUp, LuBookOpen, LuWorkflow } from 'react-icons/lu';
 import { toaster } from '../toast';
 import { MonacoEditor } from '../components/MonacoEditor';
 import type { MonacoCodeEditor } from '../components/MonacoEditor';
 import AutocompleteInput from '../components/AutocompleteInput';
+import SweepDialog from './SweepDialog';
+import ScheduleDialog from './ScheduleDialog';
 import { useSshConnectGate } from '../components/SshConnectDialog';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
     submitSlurmJob,
@@ -32,8 +34,9 @@ import {
     testSlurmSecret,
     createScheduledJob,
     fileToAttachment,
+    getJobEnvironment,
 } from '../api';
-import type { SlurmProfile, SlurmJob, ApiError, ScheduledJob } from '../types';
+import type { SlurmProfile, SlurmJob, ApiError, ScheduledJob, JobEnvironment } from '../types';
 
 const formatSize = (n: number) =>
     n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`;
@@ -41,11 +44,81 @@ const formatSize = (n: number) =>
 /** Name of an attached file in input/: its path inside a picked folder, else its name */
 const attachmentName = (file: File) => (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
 
+const ENV_VIEW_KEY = 'bujang-submit-env-view';
+
+/**
+ * What the job finds in its environment: the BUJANG_* variables resolved for the cluster and the job's
+ * label (or job name), as a table, or the job folder as a tree.
+ */
+const EnvironmentCard: React.FC<{ cluster: string; name: string }> = ({ cluster, name }) => {
+    const [view, setView] = useState<'table' | 'tree'>(() => {
+        try { return localStorage.getItem(ENV_VIEW_KEY) === 'tree' ? 'tree' : 'table'; } catch { return 'table'; }
+    });
+    const choose = (v: 'table' | 'tree') => {
+        try { localStorage.setItem(ENV_VIEW_KEY, v); } catch { /* this page only */ }
+        setView(v);
+    };
+    const { data, error } = useQuery<JobEnvironment, ApiError>({
+        queryKey: ['bujang-job-environment', cluster, name],
+        queryFn: () => getJobEnvironment(cluster, name),
+        enabled: !!cluster,
+        staleTime: 60_000,
+        placeholderData: (previous) => previous,
+        retry: false,
+    });
+    const known = { submission: 'at submission', run: 'when the job runs', pipeline: 'pipeline steps' } as const;
+    return (
+        <Card.Root bg="var(--color-bg-card)" borderWidth="1px" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm" p={4}>
+            <VStack align="stretch" gap={3}>
+                <HStack justify="space-between" align="center">
+                    <HStack gap={2}>
+                        <Icon color="var(--color-text-muted)"><LuBookOpen /></Icon>
+                        <Heading size="sm" fontWeight="semibold" color="var(--color-text)">Job environment</Heading>
+                    </HStack>
+                    <HStack gap={0} borderWidth="1px" borderColor="var(--color-border)" borderRadius="md" overflow="hidden">
+                        {(['table', 'tree'] as const).map(v => (
+                            <Button key={v} size="xs" variant={view === v ? 'solid' : 'ghost'} borderRadius={0}
+                                bg={view === v ? 'var(--color-primary)' : undefined}
+                                color={view === v ? 'var(--color-primary-text)' : 'var(--color-text-muted)'}
+                                onClick={() => choose(v)} aria-pressed={view === v}>
+                                {v === 'table' ? 'Variables' : 'Folder'}
+                            </Button>
+                        ))}
+                    </HStack>
+                </HStack>
+                <Text fontSize="xs" color="var(--color-text-muted)">
+                    Set by bujang in the <code># {'{START}'}</code> block. Values for a job of <b>{cluster}</b>
+                    {data ? <> named <code>{data.job_id}</code> (its last 8 characters are drawn at submission)</> : null}.
+                </Text>
+                {error ? <Text fontSize="sm" color="var(--color-status-failed)">{error.message}</Text> : !data ? <Spinner size="sm" /> : view === 'table' ? (
+                    <Box as="table" width="100%" fontSize="xs" css={{ '& td': { padding: '4px 8px 4px 0', verticalAlign: 'top' } }}>
+                        <tbody>
+                            {data.variables.map(v => (
+                                <tr key={v.name} title={v.description}>
+                                    <td><Text as="span" fontFamily="mono" fontWeight="semibold" color="var(--color-text)">${v.name}</Text></td>
+                                    <td>
+                                        <Text fontFamily="mono" color="var(--color-text)" wordBreak="break-all">{v.value ?? '—'}</Text>
+                                        <Text color="var(--color-text-muted)">{v.description} · {known[v.known]}</Text>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </Box>
+                ) : (
+                    <Box as="pre" fontFamily="mono" fontSize="xs" p={3} borderRadius="md" bg="var(--color-bg-stripe)" color="var(--color-text)" overflowX="auto" m={0}>
+                        {data.tree.join('\n')}
+                    </Box>
+                )}
+            </VStack>
+        </Card.Root>
+    );
+};
+
 /**
  * Files sent with the job: copied to <job folder>/input/ on the cluster before the job starts,
- * the script finds them in $JR_INPUT_DIR.
+ * the script finds them in $BUJANG_INPUT_DIR. A section of the Script Arguments card.
  */
-const AttachmentsCard: React.FC<{ files: File[]; onChange: (files: File[]) => void }> = ({ files, onChange }) => {
+const AttachmentsSection: React.FC<{ files: File[]; onChange: (files: File[]) => void }> = ({ files, onChange }) => {
     const fileInput = useRef<HTMLInputElement>(null);
     const folderInput = useRef<HTMLInputElement>(null);
     const add = (list: FileList | null) => {
@@ -56,59 +129,49 @@ const AttachmentsCard: React.FC<{ files: File[]; onChange: (files: File[]) => vo
     };
     const total = files.reduce((n, f) => n + f.size, 0);
     return (
-        <Card.Root bg="var(--color-bg-card)" borderWidth="1px" borderColor="var(--color-border)" borderRadius="lg" boxShadow="sm" p={4}>
-            <VStack align="stretch" gap={3}>
-                <HStack justify="space-between" wrap="wrap" gap={2}>
-                    <Heading size="sm" fontWeight="semibold" color="var(--color-text)">
-                        <HStack gap={2}><LuPaperclip /> Attached files</HStack>
-                    </Heading>
-                    <HStack gap={2}>
-                        <Button size="xs" variant="outline" onClick={() => fileInput.current?.click()}>Add files</Button>
-                        <Button size="xs" variant="outline" onClick={() => folderInput.current?.click()}>Add a folder</Button>
-                    </HStack>
+        <VStack align="stretch" gap={3} borderTop="1px solid" borderColor="var(--color-border)" pt={4}>
+            <HStack justify="space-between" wrap="wrap" gap={2}>
+                <Heading size="sm" fontWeight="semibold" color="var(--color-text)">
+                    <HStack gap={2}><LuPaperclip /> Attached files</HStack>
+                </Heading>
+                <HStack gap={2}>
+                    <Button size="xs" variant="outline" onClick={() => fileInput.current?.click()}>Add files</Button>
+                    <Button size="xs" variant="outline" onClick={() => folderInput.current?.click()}>Add a folder</Button>
                 </HStack>
-                <input ref={fileInput} type="file" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ''; }} />
-                <input
-                    ref={folderInput}
-                    type="file"
-                    multiple
-                    hidden
-                    {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-                    onChange={(e) => { add(e.target.files); e.target.value = ''; }}
-                />
-                <Text fontSize="xs" color="var(--color-text-muted)">
-                    Copied to <code>input/</code> of the job folder on the cluster before the job starts: the script reads
-                    them from <code>$JR_INPUT_DIR</code> and writes its results to <code>$JR_OUTPUT_DIR</code>.
-                </Text>
-                {files.length > 0 && (
-                    <VStack align="stretch" gap={1}>
-                        {files.map(f => (
-                            <HStack key={attachmentName(f)} justify="space-between" fontSize="sm">
-                                <Text fontFamily="mono" fontSize="xs" color="var(--color-text)" truncate>input/{attachmentName(f)}</Text>
-                                <HStack gap={2} flexShrink={0}>
-                                    <Text fontSize="xs" color="var(--color-text-muted)">{formatSize(f.size)}</Text>
-                                    <Button size="2xs" variant="ghost" aria-label={`Remove ${attachmentName(f)}`}
-                                            onClick={() => onChange(files.filter(x => x !== f))}>
-                                        <LuX />
-                                    </Button>
-                                </HStack>
+            </HStack>
+            <input ref={fileInput} type="file" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ''; }} />
+            <input
+                ref={folderInput}
+                type="file"
+                multiple
+                hidden
+                {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                onChange={(e) => { add(e.target.files); e.target.value = ''; }}
+            />
+            <Text fontSize="xs" color="var(--color-text-muted)">
+                Copied to <code>input/</code> of the job folder on the cluster before the job starts: the script reads
+                them from <code>$BUJANG_INPUT_DIR</code> and writes its results to <code>$BUJANG_OUTPUT_DIR</code>.
+            </Text>
+            {files.length > 0 && (
+                <VStack align="stretch" gap={1}>
+                    {files.map(f => (
+                        <HStack key={attachmentName(f)} justify="space-between" fontSize="sm">
+                            <Text fontFamily="mono" fontSize="xs" color="var(--color-text)" truncate>input/{attachmentName(f)}</Text>
+                            <HStack gap={2} flexShrink={0}>
+                                <Text fontSize="xs" color="var(--color-text-muted)">{formatSize(f.size)}</Text>
+                                <Button size="2xs" variant="ghost" aria-label={`Remove ${attachmentName(f)}`}
+                                        onClick={() => onChange(files.filter(x => x !== f))}>
+                                    <LuX />
+                                </Button>
                             </HStack>
-                        ))}
-                        <Text fontSize="xs" color="var(--color-text-muted)">{files.length} files, {formatSize(total)} in all</Text>
-                    </VStack>
-                )}
-            </VStack>
-        </Card.Root>
+                        </HStack>
+                    ))}
+                    <Text fontSize="xs" color="var(--color-text-muted)">{files.length} files, {formatSize(total)} in all</Text>
+                </VStack>
+            )}
+        </VStack>
     );
 };
-
-const CRON_PRESETS: { label: string; cron: string }[] = [
-    { label: 'Daily at midnight',       cron: '0 0 * * *' },
-    { label: 'Weekly on Sunday at 2am', cron: '0 2 * * 0' },
-    { label: 'Monthly on the 1st',      cron: '0 0 1 * *' },
-    { label: 'Weekdays at midnight',    cron: '0 0 * * 1-5' },
-    { label: 'Custom',                  cron: '' },
-];
 
 // Utility function to parse export variables from script content
 // if only_constant=true then ignores exported variables that are derived
@@ -199,6 +262,8 @@ function loadSavedSelection(): SavedSelection {
     }
 }
 
+const SLURM_OPEN_KEY = 'bujang-submit-slurm-open';
+
 function saveSelection(selection: SavedSelection): void {
     try {
         localStorage.setItem(SUBMIT_SELECTION_KEY, JSON.stringify(selection));
@@ -253,18 +318,26 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
     const [cpusPerTask, setCpusPerTask] = useState<string>('');
     const [ntasksPerNode, setNtasksPerNode] = useState<string>('');
     const [exclusive, setExclusive] = useState<boolean>(false);
+    // the job name as last left (the job environment card names its example job after it)
+    const [jobNameValue, setJobNameValue] = useState<string>(initialData?.job_name || 'bujang_job');
+    // the Slurm card: open (arguments and dependency shown) or only the cluster and the profile
+    const [slurmOpen, setSlurmOpen] = useState<boolean>(() => {
+        try { return localStorage.getItem(SLURM_OPEN_KEY) !== '0'; } catch { return true; }
+    });
+    const toggleSlurmOpen = (on: boolean) => {
+        try { localStorage.setItem(SLURM_OPEN_KEY, on ? '1' : '0'); } catch { /* this page only */ }
+        setSlurmOpen(on);
+    };
     // sbatch arguments without a form field (--gpus, --tmp, ...), space separated
     const [extraArgs, setExtraArgs] = useState<string>('');
 
     // Files sent with the job (input/ of the job folder)
     const [attachments, setAttachments] = useState<File[]>([]);
+    // Sweep dialog: the arguments of the form when it was opened (null: closed)
+    const [sweepArgs, setSweepArgs] = useState<Record<string, string> | null>(null);
 
-    // Schedule state
-    const [scheduleName, setScheduleName] = useState<string>('');
-    const [cronPreset, setCronPreset] = useState<string>(CRON_PRESETS[0].cron);
-    const [cronCustom, setCronCustom] = useState<string>(CRON_PRESETS[0].cron);
-    const isCustomCron = cronPreset === '';
-    const effectiveCron = isCustomCron ? cronCustom : cronPreset;
+    // Schedule dialog (name and cron expression)
+    const [scheduleOpen, setScheduleOpen] = useState(false);
 
     // Mutations
     const sshGate = useSshConnectGate();
@@ -365,6 +438,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                 duration: 5000,
             });
             queryClient.invalidateQueries({ queryKey: ['scheduled-jobs'] });
+            setScheduleOpen(false);
         },
         onError: (error: ApiError) => {
             toaster.create({
@@ -596,16 +670,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
         await sshGate.ensure(selectedCluster, () => submitJobMutation.mutate(request));
     };
 
-    const handleSaveScheduled = () => {
-        const name = scheduleName.trim();
-        if (!name) {
-            toaster.create({ title: 'Schedule name required', type: 'warning', duration: 3000 });
-            return;
-        }
-        if (!effectiveCron.trim()) {
-            toaster.create({ title: 'Cron expression required', type: 'warning', duration: 3000 });
-            return;
-        }
+    const handleSaveScheduled = (name: string, cron: string) => {
         const script = editorRef.current?.getValue() || '';
         if (!script.trim()) {
             toaster.create({ title: 'Script content required', type: 'warning', duration: 3000 });
@@ -614,7 +679,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
         const templateName = selectedTemplate.trim();
         saveScheduledMutation.mutate({
             name,
-            cron_expression: effectiveCron,
+            cron_expression: cron,
             cluster: selectedCluster,
             script,
             sbatch_args: _collectSbatchArgs(),
@@ -846,45 +911,24 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                     </Heading>
 
                     <HStack gap={2} flex={1} justify="flex-end" minW={0} flexWrap="wrap">
-                        <Input
-                            value={scheduleName}
-                            onChange={(e) => setScheduleName(e.target.value)}
-                            placeholder="Schedule name"
-                            size="sm"
-                            w="150px"
-                            flexShrink={1}
-                        />
-                        <NativeSelect.Root size="sm" w="170px" flexShrink={1}>
-                            <NativeSelect.Field
-                                value={cronPreset}
-                                onChange={(e) => {
-                                    setCronPreset(e.target.value);
-                                    if (e.target.value !== '') setCronCustom(e.target.value);
-                                }}
-                            >
-                                {CRON_PRESETS.map(p => (
-                                    <option key={p.cron || '__custom'} value={p.cron}>{p.label}</option>
-                                ))}
-                            </NativeSelect.Field>
-                        </NativeSelect.Root>
-                        <Input
-                            value={isCustomCron ? cronCustom : cronPreset}
-                            onChange={(e) => { setCronCustom(e.target.value); setCronPreset(''); }}
-                            fontFamily="mono"
-                            placeholder="* * * * *"
-                            size="sm"
-                            w="120px"
-                            flexShrink={1}
-                        />
                         <Button
                             variant="outline"
-                            onClick={handleSaveScheduled}
-                            loading={saveScheduledMutation.isPending}
+                            onClick={() => setScheduleOpen(true)}
                             fontWeight="medium"
                             size="sm"
                             flexShrink={0}
                         >
                             <LuCalendar /> Schedule
+                        </Button>
+                        <Button
+                            variant="outline"
+                            onClick={() => setSweepArgs(_collectScriptArgs())}
+                            fontWeight="medium"
+                            size="sm"
+                            flexShrink={0}
+                            title="Make a pipeline out of this job: one job per combination of argument values"
+                        >
+                            <LuWorkflow /> Sweep
                         </Button>
                         <Button
                             onClick={handleSubmitJob}
@@ -904,7 +948,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                 <Grid templateColumns="repeat(2, 1fr)" gap={6} width="100%" flex="1" overflow="hidden">
                     {/* Left Column - Slurm Options */}
                     <VStack align="stretch" gap={4} overflowY="auto" pr={2}>
-                        {/* Profile Section */}
+                        {/* Slurm: profile (always shown), then arguments and dependency (collapsible) */}
                         <Card.Root
                             bg="var(--color-bg-card)"
                             borderWidth="1px"
@@ -914,9 +958,22 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                             p={4}
                         >
                             <VStack align="stretch" gap={3}>
-                                <Heading size="sm" fontWeight="semibold" color="var(--color-text)">
-                                    Slurm Profile
-                                </Heading>
+                                <HStack justify="space-between" align="center">
+                                    <Heading size="sm" fontWeight="semibold" color="var(--color-text)">
+                                        Slurm
+                                    </Heading>
+                                    <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        onClick={() => toggleSlurmOpen(!slurmOpen)}
+                                        aria-expanded={slurmOpen}
+                                        color="var(--color-text-muted)"
+                                        title={slurmOpen ? 'Show only the cluster and the profile' : 'Show the Slurm arguments and the dependency'}
+                                    >
+                                        {slurmOpen ? <LuChevronUp /> : <LuChevronDown />}
+                                        {slurmOpen ? 'Less' : 'Arguments'}
+                                    </Button>
+                                </HStack>
                                 <HStack gap={4} align="center">
                                     <HStack gap={2} align="center" flex={3} minW={0}>
                                         <Text fontSize="sm" fontWeight="medium" color="var(--color-text)" whiteSpace="nowrap">Cluster:</Text>
@@ -972,236 +1029,213 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                                         </Button>
                                     </HStack>
                                 </HStack>
+                                {/* hidden, not unmounted: the fields keep what was typed */}
+                                <VStack align="stretch" gap={4} display={slurmOpen ? 'flex' : 'none'} pt={3} borderTopWidth="1px" borderColor="var(--color-border)">
+                                    <Text fontSize="xs" fontWeight="semibold" textTransform="uppercase" letterSpacing="wider" color="var(--color-text-muted)">Arguments</Text>
+
+                                    <Field.Root>
+                                        <HStack gap={3} align="center">
+                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Job Name</Field.Label>
+                                            <Input
+                                                ref={jobNameRef}
+                                                defaultValue={initialData?.job_name || "bujang_job"}
+                                                onBlur={(e) => setJobNameValue(e.target.value)}
+                                                placeholder="bujang_job"
+                                                flex={1}
+                                            />
+                                        </HStack>
+                                    </Field.Root>
+
+                                    <Grid templateColumns="repeat(2, 1fr)" gap={4}>
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Partition</Field.Label>
+                                                <Input
+                                                    ref={partitionRef}
+                                                    defaultValue=""
+                                                    placeholder="Leave empty for default"
+                                                    flex={1}
+                                                />
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Nodes</Field.Label>
+                                                <NumberInput.Root
+                                                    value={nodes}
+                                                    onValueChange={(details) => setNodes(details.value)}
+                                                    min={1}
+                                                    max={100}
+                                                    flex={1}
+                                                >
+                                                    <NumberInput.Input />
+                                                </NumberInput.Root>
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Tasks</Field.Label>
+                                                <NumberInput.Root
+                                                    value={ntasks}
+                                                    onValueChange={(details) => setNtasks(details.value)}
+                                                    min={1}
+                                                    max={100}
+                                                    flex={1}
+                                                >
+                                                    <NumberInput.Input />
+                                                </NumberInput.Root>
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">CPUs per Task</Field.Label>
+                                                <NumberInput.Root
+                                                    value={cpusPerTask}
+                                                    onValueChange={(details) => setCpusPerTask(details.value)}
+                                                    min={1}
+                                                    max={1024}
+                                                    flex={1}
+                                                >
+                                                    <NumberInput.Input />
+                                                </NumberInput.Root>
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">GPUs per Task</Field.Label>
+                                                <Input
+                                                    ref={gpusPerTaskRef}
+                                                    placeholder="e.g. 1, 2"
+                                                    flex={1}
+                                                />
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Tasks per Node</Field.Label>
+                                                <NumberInput.Root
+                                                    value={ntasksPerNode}
+                                                    onValueChange={(details) => setNtasksPerNode(details.value)}
+                                                    min={1}
+                                                    max={100}
+                                                    flex={1}
+                                                >
+                                                    <NumberInput.Input />
+                                                </NumberInput.Root>
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Memory</Field.Label>
+                                                <Input
+                                                    ref={memRef}
+                                                    placeholder="e.g. 8G, 16GB"
+                                                    flex={1}
+                                                />
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Time Limit</Field.Label>
+                                                <Input
+                                                    ref={timeLimitRef}
+                                                    placeholder="e.g. 02:00:00, 1-12:00:00"
+                                                    flex={1}
+                                                />
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Export</Field.Label>
+                                                <Input
+                                                    ref={exportVarsRef}
+                                                    placeholder="e.g. ALL, NONE, VAR1,VAR2"
+                                                    flex={1}
+                                                />
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root>
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Node List</Field.Label>
+                                                <Input
+                                                    ref={nodelistRef}
+                                                    defaultValue=""
+                                                    placeholder="e.g., cn-d[003-004]"
+                                                    flex={1}
+                                                />
+                                            </HStack>
+                                        </Field.Root>
+
+                                        <Field.Root gridColumn="1 / -1">
+                                            <HStack gap={3} align="center">
+                                                <Field.Label minW="120px" mb={0} color="var(--color-text)">Other Args</Field.Label>
+                                                <Input
+                                                    value={extraArgs}
+                                                    onChange={(e) => setExtraArgs(e.target.value)}
+                                                    placeholder="e.g., --gpus=h100:4 --tmp=1000G"
+                                                    flex={1}
+                                                />
+                                            </HStack>
+                                        </Field.Root>
+                                    </Grid>
+                                    <Text fontSize="xs" fontWeight="semibold" textTransform="uppercase" letterSpacing="wider" color="var(--color-text-muted)">Options and dependency</Text>
+                                    <Field.Root>
+                                        <HStack gap={3} align="center">
+                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Exclusive</Field.Label>
+                                            <Checkbox.Root checked={exclusive} onCheckedChange={(e) => setExclusive(!!e.checked)}>
+                                                <Checkbox.HiddenInput />
+                                                <Checkbox.Control />
+                                                <Checkbox.Label color="var(--color-text)">Request exclusive access to nodes</Checkbox.Label>
+                                            </Checkbox.Root>
+                                        </HStack>
+                                    </Field.Root>
+
+                                    <Field.Root>
+                                        <HStack gap={3} align="center">
+                                            <Field.Label minW="120px" fontWeight="semibold" mb={0} color="var(--color-text)">Dependency</Field.Label>
+                                            <NativeSelect.Root flex={1}>
+                                                <NativeSelect.Field ref={dependencyEventRef}
+                                                    defaultValue=""
+                                                    placeholder="Select event"
+                                                >
+                                                    <option value="after">After</option>
+                                                    <option value="afterok">After Ok</option>
+                                                    <option value="afterany">After Any</option>
+                                                    <option value="afterburstbuffer">After Burst Buffer</option>
+                                                    <option value="aftercorr">After Corr</option>
+                                                    <option value="afternotok">After Not Ok</option>
+                                                    <option value="singleton">Singleton</option>
+                                                </NativeSelect.Field>
+                                            </NativeSelect.Root>
+                                            <NativeSelect.Root flex={1}>
+                                                <NativeSelect.Field
+                                                    ref={dependencyJobRef}
+                                                    defaultValue=""
+                                                    placeholder="Select job"
+                                                >
+                                                    {dependencyJobs.map((job) => (
+                                                        <option key={job.job_id} value={job.job_id || ''}>
+                                                            {job.job_id} - {job.name || job.job_name || 'Unnamed'} ({job.job_state?.[0] || 'Unknown'})
+                                                        </option>
+                                                    ))}
+                                                </NativeSelect.Field>
+                                            </NativeSelect.Root>
+                                        </HStack>
+                                    </Field.Root>
+                                </VStack>
                             </VStack>
                         </Card.Root>
 
-                        {/* Slurm Arguments Section */}
-                        <Card.Root
-                            bg="var(--color-bg-card)"
-                            borderWidth="1px"
-                            borderColor="var(--color-border)"
-                            borderRadius="lg"
-                            boxShadow="sm"
-                            p={4}
-                        >
-                            <VStack align="stretch" gap={4}>
-                                <Heading size="sm" fontWeight="semibold" color="var(--color-text)">
-                                    Slurm Arguments
-                                </Heading>
-
-                                <Field.Root>
-                                    <HStack gap={3} align="center">
-                                        <Field.Label minW="120px" mb={0} color="var(--color-text)">Job Name</Field.Label>
-                                        <Input
-                                            ref={jobNameRef}
-                                            defaultValue={initialData?.job_name || "bujang_job"}
-                                            placeholder="bujang_job"
-                                            flex={1}
-                                        />
-                                    </HStack>
-                                </Field.Root>
-
-                                <Grid templateColumns="repeat(2, 1fr)" gap={4}>
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Partition</Field.Label>
-                                            <Input
-                                                ref={partitionRef}
-                                                defaultValue=""
-                                                placeholder="Leave empty for default"
-                                                flex={1}
-                                            />
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Nodes</Field.Label>
-                                            <NumberInput.Root
-                                                value={nodes}
-                                                onValueChange={(details) => setNodes(details.value)}
-                                                min={1}
-                                                max={100}
-                                                flex={1}
-                                            >
-                                                <NumberInput.Input />
-                                            </NumberInput.Root>
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Tasks</Field.Label>
-                                            <NumberInput.Root
-                                                value={ntasks}
-                                                onValueChange={(details) => setNtasks(details.value)}
-                                                min={1}
-                                                max={100}
-                                                flex={1}
-                                            >
-                                                <NumberInput.Input />
-                                            </NumberInput.Root>
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">CPUs per Task</Field.Label>
-                                            <NumberInput.Root
-                                                value={cpusPerTask}
-                                                onValueChange={(details) => setCpusPerTask(details.value)}
-                                                min={1}
-                                                max={1024}
-                                                flex={1}
-                                            >
-                                                <NumberInput.Input />
-                                            </NumberInput.Root>
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">GPUs per Task</Field.Label>
-                                            <Input
-                                                ref={gpusPerTaskRef}
-                                                placeholder="e.g. 1, 2"
-                                                flex={1}
-                                            />
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Tasks per Node</Field.Label>
-                                            <NumberInput.Root
-                                                value={ntasksPerNode}
-                                                onValueChange={(details) => setNtasksPerNode(details.value)}
-                                                min={1}
-                                                max={100}
-                                                flex={1}
-                                            >
-                                                <NumberInput.Input />
-                                            </NumberInput.Root>
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Memory</Field.Label>
-                                            <Input
-                                                ref={memRef}
-                                                placeholder="e.g. 8G, 16GB"
-                                                flex={1}
-                                            />
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Time Limit</Field.Label>
-                                            <Input
-                                                ref={timeLimitRef}
-                                                placeholder="e.g. 02:00:00, 1-12:00:00"
-                                                flex={1}
-                                            />
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Export</Field.Label>
-                                            <Input
-                                                ref={exportVarsRef}
-                                                placeholder="e.g. ALL, NONE, VAR1,VAR2"
-                                                flex={1}
-                                            />
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root>
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Node List</Field.Label>
-                                            <Input
-                                                ref={nodelistRef}
-                                                defaultValue=""
-                                                placeholder="e.g., cn-d[003-004]"
-                                                flex={1}
-                                            />
-                                        </HStack>
-                                    </Field.Root>
-
-                                    <Field.Root gridColumn="1 / -1">
-                                        <HStack gap={3} align="center">
-                                            <Field.Label minW="120px" mb={0} color="var(--color-text)">Other Args</Field.Label>
-                                            <Input
-                                                value={extraArgs}
-                                                onChange={(e) => setExtraArgs(e.target.value)}
-                                                placeholder="e.g., --gpus=h100:4 --tmp=1000G"
-                                                flex={1}
-                                            />
-                                        </HStack>
-                                    </Field.Root>
-                                </Grid>
-                            </VStack>
-                        </Card.Root>
-
-                        {/* Exclusive and Dependency Section */}
-                        <Card.Root
-                            bg="var(--color-bg-card)"
-                            borderWidth="1px"
-                            borderColor="var(--color-border)"
-                            borderRadius="lg"
-                            boxShadow="sm"
-                            p={4}
-                        >
-                            <VStack align="stretch" gap={4}>
-                                <Field.Root>
-                                    <HStack gap={3} align="center">
-                                        <Field.Label minW="120px" mb={0} color="var(--color-text)">Exclusive</Field.Label>
-                                        <Checkbox.Root checked={exclusive} onCheckedChange={(e) => setExclusive(!!e.checked)}>
-                                            <Checkbox.HiddenInput />
-                                            <Checkbox.Control />
-                                            <Checkbox.Label color="var(--color-text)">Request exclusive access to nodes</Checkbox.Label>
-                                        </Checkbox.Root>
-                                    </HStack>
-                                </Field.Root>
-
-                                <Field.Root>
-                                    <HStack gap={3} align="center">
-                                        <Field.Label minW="120px" fontWeight="semibold" mb={0} color="var(--color-text)">Dependency</Field.Label>
-                                        <NativeSelect.Root flex={1}>
-                                            <NativeSelect.Field ref={dependencyEventRef}
-                                                defaultValue=""
-                                                placeholder="Select event"
-                                            >
-                                                <option value="after">After</option>
-                                                <option value="afterok">After Ok</option>
-                                                <option value="afterany">After Any</option>
-                                                <option value="afterburstbuffer">After Burst Buffer</option>
-                                                <option value="aftercorr">After Corr</option>
-                                                <option value="afternotok">After Not Ok</option>
-                                                <option value="singleton">Singleton</option>
-                                            </NativeSelect.Field>
-                                        </NativeSelect.Root>
-                                        <NativeSelect.Root flex={1}>
-                                            <NativeSelect.Field
-                                                ref={dependencyJobRef}
-                                                defaultValue=""
-                                                placeholder="Select job"
-                                            >
-                                                {dependencyJobs.map((job) => (
-                                                    <option key={job.job_id} value={job.job_id || ''}>
-                                                        {job.job_id} - {job.name || job.job_name || 'Unnamed'} ({job.job_state?.[0] || 'Unknown'})
-                                                    </option>
-                                                ))}
-                                            </NativeSelect.Field>
-                                        </NativeSelect.Root>
-                                    </HStack>
-                                </Field.Root>
-                            </VStack>
-                        </Card.Root>
-
-                        {/* Script Arguments Section */}
+                        {/* Script Arguments and Attached files: one card, two sections */}
                         <Card.Root
                             bg="var(--color-bg-card)"
                             borderWidth="1px"
@@ -1277,11 +1311,12 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                                     </Box>
                                 )}
 
+                                {/* Files sent with the job */}
+                                <AttachmentsSection files={attachments} onChange={setAttachments} />
                             </VStack>
                         </Card.Root>
 
-                        {/* Files sent with the job */}
-                        <AttachmentsCard files={attachments} onChange={setAttachments} />
+                        <EnvironmentCard cluster={selectedCluster} name={jobNameValue} />
                     </VStack>
 
                     {/* Right Column - Script Editor */}
@@ -1392,6 +1427,27 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                 </Grid>
 
             </VStack>
+            {scheduleOpen && (
+                <ScheduleDialog
+                    onClose={() => setScheduleOpen(false)}
+                    onSave={handleSaveScheduled}
+                    isSaving={saveScheduledMutation.isPending}
+                    baseName={selectedTemplate.trim() || jobNameRef.current?.value || ''}
+                />
+            )}
+            {sweepArgs && (
+                <SweepDialog
+                    isOpen
+                    onClose={() => setSweepArgs(null)}
+                    cluster={selectedCluster}
+                    getScript={() => editorRef.current?.getValue() || ''}
+                    getSbatchArgs={_collectSbatchArgs}
+                    args={sweepArgs}
+                    baseName={selectedTemplate.trim() || jobNameRef.current?.value || ''}
+                    attachmentCount={attachments.length}
+                    ensureConnected={sshGate.ensure}
+                />
+            )}
             {sshGate.dialog}
         </Box>
     );

@@ -86,8 +86,6 @@ class BujangConfig:
     # create bujang's tables on start (standalone server); hosts use alembic
     create_tables: bool = False
 
-    # APScheduler scheduler for the background jobs. None: Bujang.start() creates and starts one
-    scheduler: Any = None
     # cache with get(key) / set(key, value, timeout=) (flask_caching compatible). None: in memory
     cache: Any = None
     # Runs the ssh / rsync / scp commands (bujang.server.commands.CommandRunner). None: subprocess
@@ -97,10 +95,16 @@ class BujangConfig:
 
     # Seconds between two book keeping passes (rsync + cleanup of the remote job folders), 0: never
     book_keeping_interval: float = 3600
-    # Run one book keeping pass when started (in the scheduler thread)
+    # Run one book keeping pass when started (in the background)
     book_keeping_on_start: bool = True
-    # Seconds between two background syncs (rsync of the clusters with active jobs, index of what changed:
-    # the jobs page reads the index), 0: none, the requests look at the folders themselves
+    # A full rsync of a cluster slower than this (seconds) asks for a book keeping of it: the remote folder
+    # holds finished jobs to copy one last time and remove. 0: never
+    book_keeping_slow_rsync: float = 2.5
+    # ... at most once per this many seconds per cluster (the rsync can be slow for other reasons)
+    book_keeping_min_interval: float = 300
+    # Seconds between two background syncs of a cluster (rsync of its remote folder when it has jobs that are
+    # not over, index of what changed: the jobs page reads the index), 0: none, the requests look at the
+    # folders themselves
     sync_interval: float = 30
     # The clusters are asked the same thing at most once per this many seconds, whoever asks (the
     # background full sync, the Refresh button, the book keeping, every open page): a full rsync of a

@@ -41,16 +41,8 @@ log = logging.getLogger("bujang")
 ARCHIVED_FILE = "archived.json"
 # kv key: the organizer folders holding archived jobs ("<organizer>/<value>")
 ARCHIVE_ROOTS_KEY = "archive:roots"
-# APScheduler job id of the daily pruning of the history
-PRUNE_JOB_ID = "bujang_janitor_prune"
-
-# APScheduler job ids -> the task name their runs are recorded under
-PERIODIC = {
-    "bujang_sync": "full sync",
-    "bujang_book_keeping": "book_keeping",
-    "check_scheduled_jobs": "scheduled_check",
-    PRUNE_JOB_ID: "janitor_prune",
-}
+# periodic task (bujang.server.periodic) of the daily pruning of the history
+PRUNE_JOB_ID = "janitor_prune"
 
 # status of a task run
 OK, FAILED, TIMEOUT, SKIPPED = "ok", "failed", "timeout", "skipped"
@@ -75,6 +67,8 @@ class Task:
         self.bytes_in: int | None = None
         self.bytes_out: int | None = None
         self.parent: Task | None = None
+        # nothing was done (a periodic sync of a cluster with no job): not kept in the history
+        self.discard = False
 
     def add_bytes(self, bytes_in: int | None = None, bytes_out: int | None = None):
         if bytes_in is not None:
@@ -163,7 +157,8 @@ class Janitor:
                     "detail": task.detail,
                     "bytes_in": task.bytes_in,
                     "bytes_out": task.bytes_out,
-                }
+                },
+                keep=not task.discard,
             )
         except Exception:
             log.debug("janitor: cannot record the end of %s", task.name, exc_info=True)
@@ -228,52 +223,24 @@ class Janitor:
             task.detail["removed"] = removed
         return removed
 
-    def start(self, scheduler):
-        """The daily pruning of the history, and one now"""
-        try:
-            self.prune()
-        except Exception:
-            log.exception("janitor: pruning the history failed")
-        scheduler.add_job(
-            self.prune,
-            "interval",
-            hours=24,
-            id=PRUNE_JOB_ID,
-            name=PERIODIC[PRUNE_JOB_ID],
-            replace_existing=True,
-            coalesce=True,
-        )
-
     def _periodic(self) -> list[dict]:
-        """The periodic jobs of the scheduler bujang uses, with their last run"""
-        scheduler = self.bujang.scheduler
-        jobs = []
-        try:
-            jobs = list(scheduler.get_jobs()) if scheduler is not None else []
-        except Exception:
-            pass
+        """The periodic tasks (state.db ``periodic``), with their last recorded run"""
         out = []
-        for job in jobs:
-            name = PERIODIC.get(job.id)
-            if name is None:
-                continue
-            trigger = job.trigger
-            interval = getattr(trigger, "interval", None)
+        now = time.time()
+        for row in self.state.periodic_rows():
             out.append(
                 {
-                    "id": job.id,
-                    "name": name,
-                    "interval": interval.total_seconds() if interval is not None else None,
-                    "next_run": job.next_run_time.timestamp() if job.next_run_time else None,
-                    "last": self.state.last_task_run(name),
+                    "id": row["id"],
+                    "name": row["name"],
+                    "cluster": row["cluster"],
+                    "interval": row["interval"],
+                    "next_run": row["requested"] or row["next_run"],
+                    "requested": row["requested"],
+                    "running": bool(row["running_until"] and row["running_until"] > now),
+                    "last": self.state.last_task_run(row["name"], cluster=row["cluster"]),
                 }
             )
-        known = {p["name"] for p in out}
-        # recorded, but not in this scheduler (a CLI command, a host scheduler with other ids)
-        for name in PERIODIC.values():
-            if name not in known and (last := self.state.last_task_run(name)):
-                out.append({"id": None, "name": name, "interval": None, "next_run": None, "last": last})
-        return sorted(out, key=lambda p: p["name"])
+        return out
 
     def overview(self) -> dict:
         """GET /janitor: the tasks running now, the queue, the periodic jobs, the stats of the last

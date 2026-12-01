@@ -323,7 +323,7 @@ def test_core_pipeline_graph(tmp_path):
     first = scheduler.slurm[0]["script"]
     assert first.count("export MESSAGE=") == 1 and "\nexport MESSAGE='hello from step 1'\n" in first
     assert first.index("# <<< bujang PIPELINE <<<") < first.index("# ---- Arguments")
-    assert "export JR_PIPELINE_ID=run_1" in scheduler.slurm[1]["script"]
+    assert "export BUJANG_PIPELINE_ID=run_1" in scheduler.slurm[1]["script"]
     assert scheduler.ssh == []
 
 
@@ -353,11 +353,16 @@ MILA_PIPELINES = sorted(p.stem for p in (_mila_scripts() or Path("/nonexistent")
 OFFLINE_CLUSTERS = {"rorqual": "gpu", "tamia": "gpu", "trillium-gpu": "gpu", "trillium": "cpu", "lynx": "gpu"}
 # with a proxy pipeline too (the download step as a Slurm job through the SOCKS proxy)
 PROXY_CLUSTERS = ["rorqual", "tamia", "trillium-gpu", "lynx"]
-# clusters with internet and a split pipeline anyway: the downloads in a CPU job, then the GPU job
+# clusters with internet and a split pipeline anyway: the job example twice, PREPARE=1 in a CPU job
+# (the setup in $BUJANG_WORKSPACE_DIR), then the training on a GPU
 SPLIT_CLUSTERS = {"mila": "gpu"}
 DOWNLOAD_CLUSTERS = {**OFFLINE_CLUSTERS, **SPLIT_CLUSTERS}
 # names the download step and the job read from "env": the same value in both
 SHARED_ENV = {"REPO_REF", "CODE_DIR", "DATA_DIR", "VENV"}
+
+
+def _asks_gpu(sbatch_args) -> bool:
+    return any(("--gpus" in a or "--gres" in a) and a != "--gres=none" for a in sbatch_args)
 
 
 def _quoted(value):
@@ -378,18 +383,22 @@ def test_mila_pipeline_graph(tmp_path, name):
     assert len(steps) == 2
     assert {job.cluster for job in steps} == {cluster}
     assert steps[1].after == [steps[0].step]
-    assert [job.script for job in steps] == [f"{cluster}_download_example.sh", f"{cluster}_{kind}_example.sh"]
+    first = f"{cluster}_{kind}_example.sh" if cluster in SPLIT_CLUSTERS else f"{cluster}_download_example.sh"
+    assert [job.script for job in steps] == [first, f"{cluster}_{kind}_example.sh"]
 
-    (job,) = [s for s in scheduler.slurm if 'python "$CODE_DIR/mnist/main.py"' in s["script"]]
+    job = scheduler.slurm[-1]
+    assert '/mnist/main.py"' in job["script"]
     if kind == "gpu":
-        assert any("--gpus" in a or "--gres" in a for a in job["sbatch_args"])
+        assert _asks_gpu(job["sbatch_args"])
 
     if cluster in SPLIT_CLUSTERS:
         assert name == f"{cluster}_split_example"
         # two slurm jobs, the download on a CPU partition, the job after it
         assert scheduler.ssh == []
         assert [s["dependency"] for s in scheduler.slurm] == [[], [("afterok", "1001")]]
-        assert not any("--gpus" in a or "--gres" in a for a in scheduler.slurm[0]["sbatch_args"])
+        assert not _asks_gpu(scheduler.slurm[0]["sbatch_args"])
+        # the same script, the setup only
+        assert steps[0].env == {"PREPARE": "1"} and steps[1].env.get("PREPARE", "0") == "0"
         assert any(a.startswith("--partition=") and a.endswith("-cpu") for a in scheduler.slurm[0]["sbatch_args"])
         download_script = scheduler.slurm[0]["script"]
     elif name == f"{cluster}_{kind}_example":
@@ -435,7 +444,7 @@ def test_download_and_job_defaults_agree():
     same folders and commit"""
     if (root := _mila_scripts()) is None:
         pytest.skip("bujang-mila is not installed")
-    for cluster, kind in DOWNLOAD_CLUSTERS.items():
+    for cluster, kind in OFFLINE_CLUSTERS.items():
         download = dict(ui_arguments((root / cluster / f"{cluster}_download_example.sh").read_text()))
         job = dict(ui_arguments((root / cluster / f"{cluster}_{kind}_example.sh").read_text()))
         shared = set(download) & set(job) & SHARED_ENV
@@ -450,6 +459,8 @@ def test_examples_pin_the_code():
         values = dict(ui_arguments(path.read_text()))
         if "REPO_REF" in values:
             refs[path.name] = values["REPO_REF"]
+        elif m := re.search(r"^REPO_REF=(\S+)", path.read_text(), re.MULTILINE):
+            refs[path.name] = m.group(1)  # a constant of the script (the workspace examples)
     for path in _all_pipelines():
         for job in _pipeline_jobs(json.loads(path.read_text())["definition"]):
             if "REPO_REF" in job.get("env", {}):
@@ -494,9 +505,8 @@ def test_every_mila_cluster_has_an_example(tmp_path):
         assert f"{cluster}_proxy_example" in pipelines, cluster
     for cluster in SPLIT_CLUSTERS:
         assert f"{cluster}_split_example" in pipelines, cluster
-        assert f"{cluster}_download_example.sh" in names, cluster
-    # the other clusters whose compute nodes have internet need no download step
-    assert not {f"{c}_download_example.sh" for c in ("fir", "nibi")} & set(names)
+    # the clusters whose compute nodes have internet need no download step (mila: PREPARE=1)
+    assert not {f"{c}_download_example.sh" for c in ("fir", "nibi", "mila")} & set(names)
 
 
 def test_pipeline_job_proxy_round_trip():

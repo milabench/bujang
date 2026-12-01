@@ -1,6 +1,7 @@
 """Activity log and job tags of the agents (MCP server), through the Flask adapter."""
 
 import json
+import time
 
 import pytest
 from conftest import make_bujang
@@ -99,3 +100,29 @@ def test_activity_since(setup):
     client.post("/api/slurm/agent/note", json={"message": "two"}, headers=AGENT)
     after = client.get(f"/api/slurm/agent/activity?since={first['ts']}").get_json()
     assert [e["message"] for e in after] == ["two"]
+
+
+def test_pipeline_run_and_its_steps_are_tagged(setup):
+    bujang, client = setup
+    headers = {**AGENT, "X-Agent-Tool": "run_pipeline", "X-Agent-Reason": "sweep"}
+    definition = {
+        "type": "pipeline",
+        "name": "simple",
+        "definition": {"type": "job", "script": "run.sh", "profile": "one-gpu"},
+    }
+    r = client.post("/api/slurm/pipeline/run", json={"definition": definition}, headers=headers)
+    run_id = r.get_json()["run_id"]
+    deadline = time.time() + 10
+    while bujang._pipeline_submissions[run_id]["status"] == "submitting" and time.time() < deadline:
+        time.sleep(0.05)
+    assert bujang._pipeline_submissions[run_id]["status"] == "submitted"
+
+    [run] = bujang.pipeline_runs()
+    assert run["agent"]["agent"] == "claude" and run["agent"]["reason"] == "sweep"
+    status = client.get(f"/api/slurm/pipeline/runs/{run_id}").get_json()
+    assert status["agent"]["session"] == "s1"
+
+    with open(f"{bujang.run_folder(run_id)}/pipeline.json") as fp:
+        [step] = [json.load(fp)["definition"]]
+    tag = json.loads(open(f"{bujang.job_dir(step['job_id'])}/meta/agent.json").read())
+    assert tag["session"] == "s1" and tag["run_id"] == run_id

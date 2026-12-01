@@ -1036,8 +1036,11 @@ def save_overview_layout(scope: Literal["experiment", "script"], key: str, layou
 
 @tool
 def pipeline_runs(limit: int = 20) -> list[dict]:
-    """Pipeline runs, most recent first"""
-    return _get("/pipeline/runs", "pipeline_runs")[:limit]
+    """Pipeline runs, most recent first; `agent`: the agent that started it"""
+    runs = _get("/pipeline/runs", "pipeline_runs")[:limit]
+    for run in runs:
+        run["agent"] = (run.get("agent") or {}).get("agent")
+    return runs
 
 
 @tool

@@ -384,6 +384,8 @@ export interface PipelineRunSummary {
     state?: PipelineRunState | null;
     /** when `state` was read (epoch seconds) */
     checked?: number | null;
+    /** Started by an agent through the MCP server */
+    agent?: AgentTag | null;
 }
 
 /** A step of a run with its current state (sacct/squeue state, HELD, or the ssh step state) */
@@ -410,6 +412,8 @@ export interface PipelineRunStatus {
     log?: string;
     /** the definition the run was started with (the saved pipeline may have changed since) */
     definition?: PipelineNode | null;
+    /** Started by an agent through the MCP server */
+    agent?: AgentTag | null;
 }
 
 export interface PipelineSequential {

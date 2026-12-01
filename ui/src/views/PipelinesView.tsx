@@ -42,6 +42,7 @@ import type {
     PipelineRunStep,
     PipelineRunState
 } from '../types';
+import { AgentBadge } from './AgentActivityView';
 import { PipelineBuilder } from './PipelineEditor';
 import type { PipelineTemplateFileData } from './PipelineEditor';
 import { usePageTitle } from '../hooks/usePageTitle';
@@ -175,6 +176,7 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
             <HStack gap={3} flexWrap="wrap">
                 <Heading size="md" color="var(--color-text)">{run.name || runId}</Heading>
                 <Badge colorPalette={runStateColor(run.status, run.state)} size="lg">{label}</Badge>
+                <AgentBadge tag={run.agent} />
                 <Text fontFamily="mono" fontSize="sm" color="var(--color-text-muted)">{runId}</Text>
                 <Spacer />
                 <Text fontSize="xs" color="var(--color-text-muted)">
@@ -589,9 +591,12 @@ export const PipelinesView: React.FC = () => {
                                                     </Table.Cell>
                                                     <Table.Cell px={4} whiteSpace="nowrap">
                                                         {last ? (
-                                                            <Badge colorPalette={runStateColor(last.status, states[last.run_id] ?? undefined)}>
-                                                                {runLabel(last, states[last.run_id])}
-                                                            </Badge>
+                                                            <>
+                                                                <Badge colorPalette={runStateColor(last.status, states[last.run_id] ?? undefined)}>
+                                                                    {runLabel(last, states[last.run_id])}
+                                                                </Badge>
+                                                                <AgentBadge tag={last.agent} />
+                                                            </>
                                                         ) : <Text fontSize="xs" color="var(--color-text-muted)">-</Text>}
                                                     </Table.Cell>
                                                     <Table.Cell px={4} fontSize="xs" whiteSpace="nowrap">
@@ -741,6 +746,7 @@ export const PipelineDetailsView: React.FC = () => {
                                             >
                                                 <HStack gap={2}>
                                                     <Badge size="sm" colorPalette={runStateColor(run.status, state ?? undefined)}>{runLabel(run, state)}</Badge>
+                                                    <AgentBadge tag={run.agent} />
                                                     <Spacer />
                                                     <Text fontSize="xs" color="var(--color-text-muted)" title={formatStarted(run.started)}>
                                                         {formatAgo(run.started)}

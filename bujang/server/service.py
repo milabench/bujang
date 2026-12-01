@@ -42,7 +42,7 @@ from . import janitor as J
 from . import jsonldata, migration, overview
 from . import periodic as P
 from . import slurm as S
-from .agent import AgentLog, read_tag
+from .agent import AgentLog, read_tag, write_json
 from .cache import SimpleCache
 from .commands import LOCAL, CommandRunner
 from .fakeslurm_api import FakeSlurmServer
@@ -2025,6 +2025,9 @@ class Bujang:
             # meta/agent.json of what it submitted
             if isinstance(data, dict) and (tagged := data.get("jr_job_id") or data.get("run_id")):
                 self.index_job(tagged)
+                if data.get("run_id"):
+                    # steps already submitted (wait=True); else _persist_pipeline_run tags them
+                    self._tag_run_steps(data["run_id"])
         return reply
 
     #
@@ -3359,7 +3362,37 @@ class Bujang:
                 log.warning("Failed to upload pipeline %s on %s: %s", pipeline.job_id, cluster, result["stderr"])
 
         self._organize_job(pipeline.job_id)
+        self._tag_run_steps(pipeline.job_id)
         return run
+
+    def _tag_run_steps(self, run_id):
+        """The steps of a run started by an agent are tagged like the jobs it submits (best effort).
+
+        The run is tagged once /pipeline/run replied, its steps are submitted in a thread: whichever of
+        the two ends last tags them.
+        """
+        try:
+            run_dir = self.run_folder(run_id)
+            tag = read_tag(run_dir)
+            if not tag:
+                return
+            with open(os.path.join(run_dir, "pipeline.json")) as fp:
+                run = json.load(fp)
+        except (OSError, ValueError):
+            return
+        for step in _run_steps(run.get("definition") or {}):
+            jr_job_id, cluster = step.get("job_id"), self.clusters.get(step.get("cluster"))
+            if not jr_job_id or cluster is None:
+                continue
+            try:
+                job_dir = safe_path(self._cluster_jobs_folder(cluster), jr_job_id)
+                path = os.path.join(job_dir, "meta", "agent.json")
+                if os.path.exists(path):
+                    continue
+                write_json(path, {**tag, "job_id": step.get("slurm_jobid"), "run_id": run_id})
+                self.index_job(jr_job_id)
+            except Exception:
+                traceback.print_exc()
 
     def run_folder(self, run_id):
         """jobs/<run id>: the local folder of a pipeline run"""
@@ -3565,6 +3598,8 @@ class Bujang:
                     "status": "submitted",
                     # last known state of its jobs (saved by pipeline_run_status), None when never checked
                     **self._read_run_state(run_id),
+                    # started by an agent (MCP server): session, name, reason
+                    "agent": read_tag(os.path.join(root, run_id)),
                 }
 
         for run_id, entry in self._pipeline_submissions.items():
@@ -3576,6 +3611,7 @@ class Bujang:
                 "started": entry["started"],
                 "status": entry["status"],
                 "error": entry["error"],
+                "agent": read_tag(self.run_folder(run_id)),
             }
 
         # the state saved by the last look at a run (its page) is stale or missing for most runs: the local
@@ -3605,7 +3641,13 @@ class Bujang:
 
         entry = self._pipeline_submissions.get(run_id, {})
         status = entry.get("status", "submitted")
-        response = {"run_id": run_id, "status": status, "error": entry.get("error"), "name": entry.get("name")}
+        response = {
+            "run_id": run_id,
+            "status": status,
+            "error": entry.get("error"),
+            "name": entry.get("name"),
+            "agent": read_tag(self.run_folder(run_id)),
+        }
 
         path = os.path.join(self.run_folder(run_id), "pipeline.json")
         if status != "submitted" or not os.path.exists(path):

@@ -95,6 +95,12 @@ export function getBujangApiConfig(): { apiBase: string; axios: BujangHttpClient
     return { apiBase: currentBase, axios: currentInstance };
 }
 
+/** The prefix of a URL the browser opens itself (a link, an image): apiBase after the baseURL of the axios instance, as axios joins them. */
+const urlBase = (): string => {
+    const baseURL = (currentInstance as { defaults?: { baseURL?: string } }).defaults?.baseURL;
+    return baseURL && !/^([a-z][a-z\d+.-]*:)?\/\//i.test(currentBase) ? `${trimSlash(baseURL)}/${currentBase.replace(/^\/+/, '')}` : currentBase;
+};
+
 const api = {
     get: <T = any>(path: string, config?: AxiosRequestConfig) => currentInstance.get<T>(currentBase + path, config),
     post: <T = any>(path: string, data?: unknown, config?: AxiosRequestConfig) => currentInstance.post<T>(currentBase + path, data, config),
@@ -535,7 +541,7 @@ export const getJobArtifacts = async (jrJobId: string): Promise<JobArtifacts> =>
 
 /** URL of an artifact, to open in a tab: its relative links (images, scripts) resolve next to it. */
 export const jobArtifactUrl = (jrJobId: string, path: string): string =>
-    `${currentBase}/jobs/${encodeURIComponent(jrJobId)}/artifacts/${path.split('/').map(encodeURIComponent).join('/')}`;
+    `${urlBase()}/jobs/${encodeURIComponent(jrJobId)}/artifacts/${path.split('/').map(encodeURIComponent).join('/')}`;
 
 /** The layout of a job's Overview tab and where it comes from. */
 export const getJobOverviewLayout = async (jrJobId: string): Promise<JobOverviewLayout> => {
@@ -604,7 +610,7 @@ export const getJobDataRows = async (jrJobId: string, query: JobDataRowsQuery): 
 
 /** URL of the rows of a job: a Vega-Lite / Altair data url (relative to the page when apiBase is). */
 export const jobDataRowsUrl = (jrJobId: string, query: JobDataRowsQuery): string =>
-    `${currentBase}/jobs/${encodeURIComponent(jrJobId)}/data/rows?${rowsParams(query)}`;
+    `${urlBase()}/jobs/${encodeURIComponent(jrJobId)}/data/rows?${rowsParams(query)}`;
 
 /** When the job index was last synced with the clusters. */
 export const getSyncStatus = async (): Promise<SyncStatus> => {

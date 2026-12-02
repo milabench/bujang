@@ -49,7 +49,7 @@ ValuesFor = Callable[[object, str, str], dict]
 def plan_install_plugins(old: str, plugins: list, values_for: ValuesFor, dedupe: bool = False) -> sc.Plan:
     """Install / update the blocks of `plugins` in the config text `old`, one after the other"""
     text = old
-    aliases, messages, warnings = [], [], []
+    aliases, messages, warnings, hosts = [], [], [], []
     for plugin in plugins:
         content = read_text(plugin.ssh_config)
         plan = sc.plan_install(
@@ -58,24 +58,33 @@ def plan_install_plugins(old: str, plugins: list, values_for: ValuesFor, dedupe:
         messages += plan.messages
         warnings += plan.warnings
         aliases += plan.aliases
+        hosts += plan.hosts
         text = plan.new
-    return sc.Plan(old=old, new=text, messages=messages, warnings=warnings, aliases=aliases)
+    return sc.Plan(old=old, new=text, messages=messages, warnings=warnings, aliases=aliases, hosts=hosts)
+
+
+def host_dict(host: sc.HostMerge) -> dict:
+    return {"alias": host.alias, "source": host.source, "yours": host.yours, "plugin": host.plugin}
 
 
 def plugin_status(old: str, plugin) -> dict:
-    """The block of `plugin` in the config text `old`: installed, version, values, conflicts"""
+    """The block of `plugin` in the config text `old`: installed, version, values, how its hosts merge with
+    the user's entries"""
     content = read_text(plugin.ssh_config)
     lines = sc.split_lines(old)
-    blocks = [b for b in sc.find_blocks(lines) if b.name == plugin.name]
+    every = sc.find_blocks(lines)
+    blocks = [b for b in every if b.name == plugin.name]
+    user = sc.outside(lines)
     block = blocks[0] if blocks else None
     values = dict(block.values) if block else {}
-    aliases = sc.host_aliases(sc.render(content, values))
+    rendered = sc.render(content, sc.values_of(old, plugin.name, content))
+    _, hosts = sc.merge(rendered, user)
 
     up_to_date = None
     if block is not None:
         try:
-            expected = sc.make_block(plugin.name, plugin.version, content, values, sc.detect_newline(old))
-            up_to_date = "".join(lines[block.start : block.end + 1]) == expected
+            expected = sc.make_block(plugin.name, plugin.version, content, values, sc.detect_newline(old), user)
+            up_to_date = "".join(lines[block.start : block.end + 1]) == expected and sc._is_last(lines, block, every)
         except sc.SshConfigError:
             up_to_date = False
 
@@ -84,14 +93,16 @@ def plugin_status(old: str, plugin) -> dict:
         "version": plugin.version,
         "ssh_config": plugin.ssh_config,
         "placeholders": sc.placeholders(content),
-        "aliases": aliases,
+        "aliases": sc.host_aliases(rendered),
         "installed": block is not None,
         "installed_version": block.version if block else None,
         "up_to_date": up_to_date,
         "values": values,
+        # read in the user's entries
+        "inferred": sc.infer_values(content, user),
         "line": block.start + 1 if block else None,
         "duplicates": max(0, len(blocks) - 1),
-        "conflicts": [{"alias": c.alias, "line": c.line, "text": c.text} for c in sc.find_conflicts(lines, aliases)],
+        "hosts": [host_dict(h) for h in hosts],
     }
 
 

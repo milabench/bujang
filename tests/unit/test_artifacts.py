@@ -74,6 +74,15 @@ def test_a_report_is_delivered_sandboxed(client):
     assert status == 200 and headers["content-type"].startswith("image/svg+xml") and body == b"<svg/>"
 
 
+def test_a_part_of_a_file(client):
+    """Seeking in a video: the part asked for, as 206 (not a 200 holding a part of the file)"""
+    _, http = client
+    reply = http.get("/api/slurm/jobs/train_a1/artifacts/results/img/plot.svg", headers={"Range": "bytes=0-3"})
+    body = reply.content if hasattr(reply, "content") else reply.data
+    assert reply.status_code == 206 and body == b"<svg"
+    assert reply.headers["content-range"] == "bytes 0-3/6"
+
+
 @pytest.mark.parametrize(
     "path",
     [

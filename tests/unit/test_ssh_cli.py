@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -98,7 +99,7 @@ def test_install_twice_is_idempotent(plugin, config, capsys):
     assert config.read_text() == first
 
 
-def test_update_replaces_the_block_in_place(plugin, config):
+def test_update_moves_the_block_after_the_users_entries(plugin, config):
     config.parent.mkdir()
     config.write_text("Host before\n    User a\n")
     install(config)
@@ -111,8 +112,14 @@ def test_update_replaces_the_block_in_place(plugin, config):
     text = config.read_text()
     assert text.count("# >>> bujang:demo") == 1
     assert "bujang:demo 2.0.0" in text and "alpha2.example.org" in text and "alpha.example.org" not in text
-    assert text.startswith("Host before\n    User a\n# >>> bujang:demo 2.0.0")
-    assert text.endswith("# <<< bujang:demo <<<\nHost after\n    User b\n")
+    assert text.startswith("Host before\n    User a\nHost after\n    User b\n# >>> bujang:demo 2.0.0")
+    assert text.endswith("# <<< bujang:demo <<<\n")
+    # already the last thing: replaced in place, next to the block of another plugin
+    other = "# >>> bujang:other 1 (managed) >>>\nHost o\n# <<< bujang:other <<<\n"
+    config.write_text(text + other)
+    plugin.state["version"] = "3.0.0"
+    assert install(config) == 0
+    assert config.read_text() == text.replace("bujang:demo 2.0.0", "bujang:demo 3.0.0") + other
 
 
 def test_remove_restores_the_original(plugin, config):
@@ -199,56 +206,160 @@ def test_show(plugin, config, capsys):
 
 
 #
-# dedupe
+# merged with the user's entries
 #
 USER_FILE = """Host alpha
     User old
+    IdentityFile ~/.ssh/mine
 
 Host gamma beta other
     User x
 
 Host alpha*
-    User wild
+    Port 2200
 
 Match host alpha
     User matched
 
 Host *
     ServerAliveInterval 10
+    User everyone
 """
 
 
-def test_conflicts_are_warned_without_dedupe(plugin, config, capsys):
-    config.parent.mkdir()
-    config.write_text(USER_FILE)
-    install(config, "--no-backup")
-    err = capsys.readouterr().err
-    assert "line 1: `Host alpha` also defines alpha" in err
-    assert "line 4: `Host gamma beta other` also defines beta" in err
-    assert config.read_text().startswith(USER_FILE)
+def _block(text):
+    return text[text.index("# >>> bujang:demo") :]
 
 
-def test_dedupe(plugin, config):
+def _effective(path, alias, *keys):
+    """What ssh makes of the file: {key: [values]}"""
+    out = subprocess.run(["ssh", "-G", "-F", str(path), alias], capture_output=True, text=True, check=True).stdout
+    found = {}
+    for line in out.splitlines():
+        key, _, value = line.partition(" ")
+        if key in keys:
+            found.setdefault(key, []).append(value)
+    return found
+
+
+needs_ssh = pytest.mark.skipif(shutil.which("ssh") is None, reason="no ssh")
+
+
+def test_the_users_entries_win_and_are_kept(plugin, config, capsys):
+    plugin.path.write_text(PLUGIN_CONFIG.replace("User DEMO_USER", "User DEMO_USER\n    IdentityFile ~/.ssh/plugin", 1))
     config.parent.mkdir()
     config.write_text(USER_FILE)
-    assert install(config, "--no-backup", "--dedupe") == 0
+    assert install(config, "--no-backup") == 0
     text = config.read_text()
-    outside = text.split("# >>> bujang:demo")[0]
-    # exact duplicate: the stanza is gone
-    assert "Host alpha\n    User old" not in outside
-    # multi pattern line: only the alias goes
-    assert "Host gamma other\n    User x\n" in outside
-    # wildcards, Match and Host * are left alone
-    assert "Host alpha*\n    User wild\n" in outside
-    assert "Match host alpha\n    User matched\n" in outside
-    assert "Host *\n    ServerAliveInterval 10\n" in outside
+    assert text.startswith(USER_FILE), "byte for byte"
+    # only what the user did not set; a section shared by several hosts is split
+    assert "Host alpha\n    HostName alpha.example.org\n\n" in _block(text)
+    assert "Host beta-login\n    HostName beta.example.org\n    User me\n" in _block(text)
+    assert "Host beta\n    HostName beta.example.org\n" in _block(text)
+    out = capsys.readouterr().out
+    assert "alpha: yours User IdentityFile Port; from demo HostName" in out
+    assert "beta-login" not in out.split("---")[0], "nothing of the user's for it"
+
+    # again: the same, and removing gives the file back
+    assert install(config, "--no-backup") == 0
+    assert config.read_text() == text
+    assert run("remove", "--file", str(config), "--no-backup") == 0
+    assert config.read_text() == USER_FILE
 
 
-def test_dedupe_keeps_stanzas_with_include(plugin, config):
+@needs_ssh
+def test_what_ssh_reads(plugin, config):
+    plugin.path.write_text(PLUGIN_CONFIG.replace("User DEMO_USER", "User DEMO_USER\n    IdentityFile ~/.ssh/plugin", 1))
     config.parent.mkdir()
-    config.write_text("Host alpha\n    Include other.conf\n")
-    install(config, "--no-backup", "--dedupe")
-    assert config.read_text().startswith("Host alpha\n    Include other.conf\n")
+    config.write_text("Host alpha\n    User old\n    IdentityFile ~/.ssh/mine\n")
+    install(config, "--no-backup")
+    assert _effective(config, "alpha", "user", "hostname", "identityfile") == {
+        "user": ["old"],
+        "hostname": ["alpha.example.org"],
+        "identityfile": ["~/.ssh/mine"],  # the plugin's is not offered
+    }
+    # an entry written after the block
+    with open(config, "a") as fp:
+        fp.write("Host beta\n    User late\n")
+    install(config, "--no-backup")
+    assert _effective(config, "beta", "user", "hostname") == {"user": ["late"], "hostname": ["beta.example.org"]}
+
+
+SAME_MACHINE = """Host work
+    HostName ALPHA.example.org
+    User mine
+    ProxyCommand ssh -W %h:%p gate
+    LocalForward 5000 localhost:5000
+
+Host elsewhere
+    HostName beta.example.org
+    Port 2222
+    User notthis
+"""
+
+
+def test_another_alias_of_the_same_machine(plugin, config):
+    plugin.path.write_text(PLUGIN_CONFIG.replace("User DEMO_USER", "User DEMO_USER\n    ProxyJump jump", 1))
+    config.parent.mkdir()
+    config.write_text(SAME_MACHINE)
+    install(config, "--no-backup")
+    block = _block(config.read_text())
+    copied = "# from your `Host work`\nHost alpha\n    User mine\n    ProxyCommand ssh -W %h:%p gate\n"
+    assert copied in block and "LocalForward" not in block
+    # ProxyJump and ProxyCommand exclude one another
+    assert "Host alpha\n    HostName alpha.example.org\n\n" in block and "ProxyJump" not in block
+    # not the same port: another server
+    assert "elsewhere" not in block and "notthis" not in block
+    first = config.read_text()
+    install(config, "--no-backup")
+    assert config.read_text() == first
+
+
+@needs_ssh
+def test_what_ssh_reads_of_another_alias(plugin, config):
+    config.parent.mkdir()
+    config.write_text(SAME_MACHINE)
+    install(config, "--no-backup")
+    assert _effective(config, "alpha", "user", "hostname", "proxycommand") == {
+        "user": ["mine"],
+        "hostname": ["alpha.example.org"],
+        "proxycommand": ["ssh -W %h:%p gate"],
+    }
+
+
+def test_wildcards_and_negations_of_the_plugin(plugin, config):
+    plugin.path.write_text("Host n* m* !*.*\n    User DEMO_USER\n    ProxyJump alpha\n")
+    config.parent.mkdir()
+    config.write_text("Host m*\n    User x\n")
+    install(config, "--no-backup")
+    block = _block(config.read_text())
+    assert "Host n* !*.*\n    User me\n    ProxyJump alpha\n" in block
+    assert "Host m* !*.*\n    ProxyJump alpha\n" in block
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("Host alpha\n    User mine\n", "mine"),
+        ("Host alpha beta\n    User mine\n", "mine"),
+        ("Host work\n    HostName beta.example.org\n    User mine\n", "mine"),
+        ("Host alpha\n    User a\nHost beta\n    User b\n", None),  # they do not agree
+        ("Host *\n    User everyone\n", None),  # not about these hosts
+        ("Host alpha\n    User $(evil)\n", None),
+    ],
+)
+def test_the_user_is_read_in_the_entries(plugin, config, monkeypatch, text, value):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    config.parent.mkdir()
+    config.write_text(text)
+    code = run("install", "--plugin", "demo", "--file", str(config), "--no-backup")
+    if value is None:
+        assert code == 2 and config.read_text() == text
+    else:
+        assert code == 0 and f"# bujang-vars: DEMO_USER={value}\n" in config.read_text()
+        # given: it wins
+        run("install", "--plugin", "demo", "--file", str(config), "--no-backup", "--set", "DEMO_USER=other")
+        assert "# bujang-vars: DEMO_USER=other\n" in config.read_text()
 
 
 def test_dedupe_collapses_duplicate_blocks(plugin, config):
@@ -258,7 +369,7 @@ def test_dedupe_collapses_duplicate_blocks(plugin, config):
     assert install(config, "--no-backup") == 0
     assert config.read_text().count("# >>> bujang:demo") == 2, "warned, not removed without --dedupe"
     assert install(config, "--no-backup", "--dedupe") == 0
-    assert config.read_text() == block + "Host mine\n"
+    assert config.read_text() == "Host mine\n" + block
 
 
 #

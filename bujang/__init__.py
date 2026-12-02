@@ -1,6 +1,6 @@
 """bujang: Slurm job management over SSH (jobs, pipelines, scheduled jobs, secrets, agent activity).
 
-The names below are imported on first use: `bujang.logs` (standard library only) imports without the
+The names below are imported on first use: `bujang.instrumentation` (standard library only) imports without the
 server and its dependencies, e.g. in a job that installed bujang with ``pip install --no-deps bujang``.
 """
 
@@ -36,4 +36,4 @@ def __getattr__(name):
 
 
 __all__ = ["Bujang", "BujangConfig", "BujangError", "BujangPlugin", "JSONFile", "Plugin"]
-__version__ = "0.1.15"
+__version__ = "0.1.16"

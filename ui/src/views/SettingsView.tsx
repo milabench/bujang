@@ -54,7 +54,7 @@ import type {
     SettingsSecrets,
     SshCheckResult,
     SshPlan,
-    SshPluginStatus,
+    SshHostMerge, SshPluginStatus,
     SshSettings,
     SshTestResponse,
 } from '../types';
@@ -581,16 +581,49 @@ const DiffView: React.FC<{ diff: string }> = ({ diff }) => (
     </Box>
 );
 
+/** The hosts of a plugin the user has entries for: whose options are used (the user's win) */
+const HostMerges: React.FC<{ hosts: SshHostMerge[]; plugin: string }> = ({ hosts, plugin }) => {
+    const merged = hosts.filter(h => h.source !== null && Object.keys(h.yours).length > 0);
+    if (!merged.length) return null;
+    const options = (values: Record<string, string>) =>
+        Object.entries(values).map(([key, value]) => `${key} ${value}`).join(', ') || '—';
+    return (
+        <Box overflowX="auto">
+            <Text fontSize="sm" color="var(--color-text)" mb={1}>
+                Merged with your own entries, which win and are not changed:
+            </Text>
+            <Table.Root size="sm" variant="outline">
+                <Table.Header>
+                    <Table.Row>
+                        {['Host', 'Yours', `From ${plugin}`].map(h => <Table.ColumnHeader key={h}>{h}</Table.ColumnHeader>)}
+                    </Table.Row>
+                </Table.Header>
+                <Table.Body>
+                    {merged.map(h => (
+                        <Table.Row key={h.alias}>
+                            <Table.Cell fontFamily="mono" fontSize="xs">
+                                {h.alias}{h.source !== h.alias && <Text color="var(--color-text-muted)">your Host {h.source}</Text>}
+                            </Table.Cell>
+                            <Table.Cell fontFamily="mono" fontSize="xs">{options(h.yours)}</Table.Cell>
+                            <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)">{options(h.plugin)}</Table.Cell>
+                        </Table.Row>
+                    ))}
+                </Table.Body>
+            </Table.Root>
+        </Box>
+    );
+};
+
 const PluginBlock: React.FC<{
     plugin: SshPluginStatus;
     file: string;
     writable: boolean;
     onChanged: () => void;
 }> = ({ plugin, file, writable, onChanged }) => {
-    const [values, setValues] = useState<Record<string, string>>(plugin.values);
+    const [values, setValues] = useState<Record<string, string>>({ ...plugin.inferred, ...plugin.values });
     const [dedupe, setDedupe] = useState(false);
     const [plan, setPlan] = useState<SshPlan | null>(null);
-    useEffect(() => { setValues(plugin.values); setPlan(null); }, [plugin, file]);
+    useEffect(() => { setValues({ ...plugin.inferred, ...plugin.values }); setPlan(null); }, [plugin, file]);
 
     const request = (action: 'install' | 'remove') => ({
         file,
@@ -644,18 +677,7 @@ const PluginBlock: React.FC<{
                         {plugin.duplicates} more bujang:{plugin.name} block(s) in the file: dedupe removes them.
                     </Text>
                 )}
-                {plugin.conflicts.length > 0 && (
-                    <Box>
-                        <Text fontSize="sm" color="var(--color-text)">
-                            Entries outside the block define the same hosts; ssh uses the first value it finds:
-                        </Text>
-                        {plugin.conflicts.map(c => (
-                            <Text key={`${c.line}-${c.alias}`} fontSize="xs" fontFamily="mono" color="var(--color-text-muted)">
-                                line {c.line}: {c.text}
-                            </Text>
-                        ))}
-                    </Box>
-                )}
+                <HostMerges hosts={plan?.action === 'install' ? plan.hosts : plugin.hosts} plugin={plugin.name} />
 
                 {plugin.placeholders.length > 0 && (
                     <Grid templateColumns={{ base: '1fr', md: 'repeat(2, minmax(0, 1fr))' }} gap={3}>
@@ -675,15 +697,15 @@ const PluginBlock: React.FC<{
                     </Grid>
                 )}
 
-                <HStack gap={3} wrap="wrap">
+                {plugin.duplicates > 0 && <HStack gap={3} wrap="wrap">
                     <Checkbox.Root checked={dedupe} onCheckedChange={(e) => { setDedupe(!!e.checked); setPlan(null); }}>
                         <Checkbox.HiddenInput />
                         <Checkbox.Control />
                         <Checkbox.Label color="var(--color-text)" fontSize="sm">
-                            Dedupe: drop the older Host entries for these hosts
+                            Dedupe: drop the other copies of the block
                         </Checkbox.Label>
                     </Checkbox.Root>
-                </HStack>
+                </HStack>}
 
                 <HStack gap={2} wrap="wrap">
                     <Button size="sm" colorPalette="blue" variant="outline" disabled={missing.length > 0}

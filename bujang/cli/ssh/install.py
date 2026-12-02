@@ -1,6 +1,7 @@
 """`bujang ssh install`: add or update the plugin blocks in the ssh config.
 
-The block of each plugin goes between anchors (replaced in place when it is already there).
+The block of each plugin goes between anchors, after the user's own entries: they win, and the options
+they set are left out of it (replaced in place, or moved back to the end, when it is already there).
 The file is backed up first (<file>.bujang-<date>.bak) and the diff printed.
 See bujang.sshconfig for the format.
 """
@@ -28,7 +29,7 @@ class Install(Command):
         plugin: list[str] = argument(action="append", default=[])  # plugin name, repeatable (all of them)
         file: str = "~/.ssh/config"  # ssh config to edit
         set: list[str] = argument(action="append", default=[], metavar="NAME=value")  # placeholder value
-        dedupe: bool = False  # remove the Host entries the blocks redefine
+        dedupe: bool = False  # remove the other copies of the blocks
         no_backup: bool = False  # do not copy the file first
         dry_run: bool = False  # print the diff, write nothing
 

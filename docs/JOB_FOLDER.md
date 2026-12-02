@@ -169,47 +169,118 @@ class MyPlugin(Plugin):
 
 ### Overview layout
 
-The Overview tab shows panels: the log view (the rows of role `log`) and charts. Its layout is JSON:
+The Overview tab shows panels: the log view (the rows of role `log`), charts, and the media of the job. Its layout is JSON:
 
 ```json
 {"panels": [
-  {"kind": "logs", "title": "Logs", "levels": ["info", "warning", "error"]},
-  {"kind": "chart", "title": "Loss", "event": "train", "x": "step", "y": "loss"},
-  {"kind": "chart", "event": "test", "files": "output/*.jsonl", "spec": {"mark": "bar", "encoding": {}}}
+  {"kind": "columns", "columns": [
+    [{"kind": "chart", "title": "Loss", "event": "train", "x": "step", "y": "loss"}],
+    [{"kind": "chart", "event": "train,test", "files": "output/*.jsonl", "spec": {"mark": "bar", "encoding": {}}}]
+  ]},
+  {"kind": "logs", "title": "Logs", "levels": ["info", "warning", "error"]}
 ]}
 ```
 
 A chart draws the rows of its `event` (of its `files`, all when absent) with a Vega-Lite `spec`
 (its data is the named dataset `rows`), or with the fields of the chart builder (`mark`, `x`, `y`,
 `aggregate`, `color`, `column`, `row`, `log_x`, `log_y`, `zero`); with neither, the page picks the
-fields. The layout of a job is the first of:
+fields. `event` takes several comma separated events; the spec tells their rows apart by `type`
+(`"filter": "datum.type === 'test'"`). An `artifacts` panel shows the images, sounds and videos of the artifact
+folders (`{"kind": "artifacts", "files": "output/samples/*.png"}`, all of them without `files`). A
+`files` panel shows the tree of these folders, each file a download. A `stats` panel is a table of the
+count, mean, std (of a sample, n - 1), min, median, p95, p99 and max of number fields, over all their rows
+(`{"kind": "stats", "metrics": [{"event": "rate", "field": "rate", "title": "items/s"}]}`); its gear picks them. A
+`columns` panel puts up to 6 columns of the same width side by side, each a list of the other panels (one
+above the other on a narrow page).
+
+The layout of a job is the first of:
 
 1. the one saved for its **experiment**
 2. the one saved for its **script**: the template it was submitted from (`meta/template.txt`,
    `mila/mnist.sh` is `mnist`), else its job name (its id without the `_<8 characters>` suffix)
-3. the one of a **plugin** (`Plugin.overview_layout(job, data)`; None leaves the job to the next)
-4. the **`overview_layout` setting** ([Configuration](CONFIGURATION.md))
-5. the built-in one: the log view when the job has logs, then a chart per plotted event
+3. the first **layout file** for it in your config folders, `~/.config/bujang/layouts/*.yaml` (see below)
+4. the one of a **plugin**: `Plugin.overview_layout(job, data)` (None leaves the job to the next), or a
+   layout file `layouts/*.yaml` in its config folder
+   ([bujang-mila](https://github.com/milabench/bujang/tree/main/contrib/bujang-mila) has one for its MNIST
+   example)
+5. the **`overview_layout` setting** ([Configuration](CONFIGURATION.md))
+6. the built-in one, `bujang/defaults/layouts/default.yaml`: the progress bar (for a job with `progress`
+   events), the train loss (left axis) and the validation loss (right axis) over the steps next to the
+   samples per second over the epochs, the GPU load and power next to the GPU memory, and the Gantt chart (for a
+   job with the [GPU monitoring and timings](#gpu-monitoring-and-timings)), the log view next to the files
 
-On the job page, the Overview tab shows where the layout comes from. **Edit** moves and removes
-panels, **Add to layout** (under the chart of the explorer below the panels) adds the chart being
-built, and the layout is then saved for the experiment, for the script, or as the default (the
+The built-in layout finds its fields by name: a `loss` (or `train_loss`) with a `step` (or
+`global_step`, `iteration`, `iter`, else `epoch`), a `val_loss` (or the `loss` of an event `val`,
+`valid`, `eval`, `test`, ...), `samples_per_second` (or `throughput`, ...) with an `epoch` (else a
+step). A validation loss without step is drawn at the last step of its epoch. A job with only one of
+the two charts gets it on the whole width, a job with neither a chart per plotted event.
+
+On the job page, the Overview tab shows where the layout comes from, and the list of the layout bar switches
+to the others: those that come after it, and the layout files of other jobs. While the job runs it follows its data
+(read every 30 s). The gear of a chart opens its
+Vega-Lite editor (the title, the events, the files and the spec, with a preview). The **events** button of a log view adds the events of
+the job to the messages, by type. **Edit** moves and
+removes panels, splits a panel into columns, and adds Vega-Lite charts, progress bars, log views, artifacts,
+file trees, stats and columns, to the layout or to a column. The progress bar is a Vega-Lite chart of the last `progress`
+event (`global_current_step`, `global_total_step`, `elapsed`), green at 100%. The **Explore data** layout (picked in the layout bar) plots the files, events
+and fields of the job with a chart builder; its **Add to job layout** adds the chart being built to the
+layout, or to one of its columns. The layout is then saved for the experiment, for the script, or as the default (the
 setting); **Reset** removes the layout saved for the experiment or the script.
 
 * `GET /api/slurm/jobs/<job id>/overview/layout`: `{layout, source: {kind, name}, keys: {experiment,
-  script}}`; `source` says where it comes from, `keys` what a layout can be saved for.
+  script}, layouts, blocks}`; `source` says where it comes from, `keys` what a layout can be saved for,
+  `layouts` the others (`{layout, source}`), `blocks` the charts of the built-in one.
 * `GET /api/slurm/overview/layouts`: the saved ones; `POST /api/slurm/overview/layouts`
   `{"scope": "experiment" | "script", "key": ..., "layout": {...}}` saves one, `"layout": null`
   removes it. They are kept in `state.db` (`overview_layouts`).
 
+### Layout files
+
+A layout file is the same layout in YAML, the Vega-Lite specs in it:
+
+```yaml
+# ~/.config/bujang/layouts/mnist.yaml
+name: MNIST                  # in the list of the page (else the name of the file)
+jobs: mnist_*                # or a list: patterns of scripts or job ids (else the script the file is named after)
+panels:
+  - use: progress            # a panel of the built-in layout: progress, loss, throughput, gpu, gpu_memory, gantt, events, logs, files
+  - kind: columns
+    columns:
+      - - use: loss
+          title: Cross entropy   # its other keys win over the built-in ones
+      - - kind: chart
+          title: Accuracy
+          event: test
+          needs: {test: [epoch, accuracy]}   # left out when the job has no such event and fields
+          spec:
+            mark: {type: line, point: true}
+            encoding:
+              x: {field: epoch, type: quantitative}
+              "y": {field: accuracy, type: quantitative}
+            width: container
+            height: 320
+  - kind: artifacts
+    files: output/samples/*.png
+  - use: logs
+```
+
+(Quote the `"y"` keys: YAML 1.1 reads a bare `y` as a boolean in some tools.)
+
+The specs of the built-in layout use fields found in the data: `${loss.event}`, `${loss.field}`, `${loss.x}`,
+`${loss.filter}`, the same for `val.`, `${val.groupby}`, and `${throughput.event}`, `${throughput.field}`,
+`${throughput.x}`, `${throughput.title}`. Without one, the list item it is in (a panel, a layer, a transform)
+is left out (`needs: [loss.event]` leaves out the panel). Columns left with one column of panels take the whole width. `kind: events` is a chart per
+plotted event the other panels do not draw, for a job with neither loss nor throughput. A file that is not
+valid is skipped with a warning in the log.
+
 ### Writing JSONL data
 
-`bujang.logs` writes these lines from a job. It uses the standard library only, so a job installs
+`bujang.instrumentation` writes these lines from a job. It uses the standard library only, so a job installs
 bujang without the server: `pip install --no-deps bujang`. One line per call, `time` in epoch
 seconds, the values in `data`:
 
 ```python
-from bujang.logs import event, setup_jsonl
+from bujang.instrumentation import event, setup_jsonl
 
 event("train", epoch=1, step=100, loss=0.42)  # $BUJANG_OUTPUT_DIR/data.jsonl
 event("test", {"accuracy": 0.98})
@@ -226,6 +297,40 @@ setup_jsonl()  # optional: the `logging` records to $BUJANG_OUTPUT_DIR/log.jsonl
 * Both write to `$BUJANG_OUTPUT_DIR` (the current folder outside a job), one file per process:
   `data.<rank>.jsonl` when the job has several (`RANK` / `WORLD_SIZE`, `SLURM_PROCID` / `SLURM_NTASKS`).
 * NaN and infinities, not JSON, are written as the strings `"nan"`, `"inf"`, `"-inf"`.
+
+### GPU monitoring and timings
+
+With [voir](https://github.com/breuleux/voir) installed (`pip install "bujang[instrumentation]"`, or
+`pip install "voir[cuda]"` next to `pip install --no-deps bujang`), `setup_jsonl()` also samples the GPUs
+every second, by the first process of each node:
+
+```python
+setup_jsonl()  # "gpu" events in data.jsonl: device, load (0 to 1), memory_used, memory_total (MB), temperature, power (W)
+setup_jsonl(instruments=["gpu", "cpu", "io", "network"], interval=5)  # more of them, less often
+setup_jsonl(instruments=())  # none
+```
+
+`TimedIterator` times a training loop. The timings are device events (`torch.cuda.Event`), read and written
+at the end of the epoch: nothing is synchronized during it.
+
+```python
+from bujang.instrumentation import TimedDataset, TimedIterator
+
+loader = DataLoader(TimedDataset(dataset), num_workers=4, ...)  # optional: what the workers do
+loader = TimedIterator(loader, device=device)  # device: for the batch sizes, with torch.distributed
+for epoch in range(epochs):
+    for x, y in loader:
+        ...
+    loader.record_lap("epoch_end")
+```
+
+| type | data |
+|---|---|
+| `span` | a bar of a Gantt chart: `name`, `task`, `start`, `end` (epoch seconds), `seconds`, `batch`. `init`: the iterator and its first batch; `next`: waiting for a batch; `work`: the body of the loop, on the device; `load`: a batch made by a worker (`worker`, with `TimedDataset`) |
+| `rate` | the throughput of a batch: `rate` (items/s, over every process), `batch_size`, `elapsed`, `start`, `end` |
+| `lap` | the code went through `name`: `at`, `elapsed` (since the iterator was made); `iter_create`, `iter_start`, `iter_end` and those of `record_lap()` |
+
+In the layout editor, **Gantt** draws the spans, **GPU** the load and the power of the GPUs.
 
 The Mila MNIST example ([bujang_example](https://github.com/milabench/bujang_example), `mnist/train.py`)
 writes `train`, `test` and `epoch` events this way.

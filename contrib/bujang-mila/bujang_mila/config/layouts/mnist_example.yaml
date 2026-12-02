@@ -1,0 +1,23 @@
+# The Overview layout of the MNIST example (mnist_example.sh): the built-in one (`use:` takes its panels), with the
+# images of the validation set the job saves, above the log view.
+name: MNIST
+# the scripts (or job ids) it is the layout of
+jobs: mnist_*
+panels:
+  - use: progress
+  - kind: columns
+    columns:
+      - - use: loss
+      - - use: throughput
+  - kind: columns
+    columns:
+      - - use: gpu
+      - - use: gpu_memory
+  - use: gantt
+  - kind: artifacts
+    title: Validation samples
+    files: output/samples/*.png
+  - kind: columns
+    columns:
+      - - use: logs
+      - - use: files

@@ -1,7 +1,7 @@
 /** Charts of the JSONL data of a job: the chart builder, its Vega-Lite spec, and the chart itself. */
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Box } from '@chakra-ui/react';
-import type { JobData, JobDataField, JobDataRole, OverviewPanel } from '../types';
+import type { JobData, JobDataField, JobDataRole, OverviewBlock } from '../types';
 import { useColorMode } from '../hooks/useColorMode';
 
 /** Rows fetched for a chart (the server caps at 500k) */
@@ -15,7 +15,7 @@ export const MARKS = ['point', 'line', 'bar', 'tick', 'boxplot', 'area', 'rect']
 export const AGGREGATES = ['', 'mean', 'median', 'sum', 'min', 'max', 'count'] as const;
 /** Events listed first: the plotted ones (the server gives each event its role) */
 export const ROLE_ORDER: Record<JobDataRole, number> = { metric: 0, other: 1, log: 2 };
-/** The keys of a `bujang.logs` line around its data: never a category of a chart */
+/** The keys of a `bujang.instrumentation` line around its data: never a category of a chart */
 export const ENVELOPE_FIELDS = new Set(['type', 'event', 'level', 'logger', 'message', 'exception']);
 
 export interface Builder {
@@ -175,7 +175,8 @@ export const VegaChart: React.FC<{ spec: Record<string, unknown>; rows: Record<s
     }, [spec, rows, colorMode]);
 
     return (
-        <Box w="100%" minH="340px">
+        // room for the chart while it loads
+        <Box w="100%" minH={`${Math.min(typeof spec.height === 'number' ? spec.height + 20 : spec.height ? 100 : 340, 340)}px`}>
             {error && (
                 <Alert.Root status="error" mb={2}>
                     <Alert.Indicator />
@@ -190,15 +191,24 @@ export const VegaChart: React.FC<{ spec: Record<string, unknown>; rows: Record<s
     );
 };
 
-/** The files that have rows of `event` */
-export const filesWithEvent = (files: JobData['files'], event: string): JobData['files'] =>
-    files.filter((f) => f.events?.some((e) => e.event === event));
+/** The events of a panel (`event`: comma separated, "" for the records without event) */
+export const panelEvents = (event?: string): string[] => {
+    const list = (event || '').split(',').map((e) => e.trim()).filter(Boolean);
+    return list.length ? list : [''];
+};
 
-/** The fields of `event` in `files`, merged (counts added, ranges widened, values joined) */
+/** The files that have rows of `event` (comma separated events) */
+export const filesWithEvent = (files: JobData['files'], event: string): JobData['files'] => {
+    const events = panelEvents(event);
+    return files.filter((f) => f.events?.some((e) => events.includes(e.event)));
+};
+
+/** The fields of `event` (comma separated events) in `files`, merged (counts added, ranges widened, values joined) */
 export const mergeFields = (files: JobData['files'], event: string): JobDataField[] => {
     const merged = new Map<string, JobDataField>();
+    const events = panelEvents(event);
     files.forEach((f) =>
-        f.events?.filter((e) => e.event === event).forEach((e) =>
+        f.events?.filter((e) => events.includes(e.event)).forEach((e) =>
             e.fields.forEach((field) => {
                 const prev = merged.get(field.name);
                 if (!prev) {
@@ -218,7 +228,7 @@ export const mergeFields = (files: JobData['files'], event: string): JobDataFiel
 };
 
 /** The files a panel reads (`files`: comma separated paths or globs, all when empty) */
-export const panelFiles = (files: JobData['files'], patterns?: string): JobData['files'] => {
+export const panelFiles = <T extends { path: string }, >(files: T[], patterns?: string): T[] => {
     const wanted = (patterns || '').split(',').map((p) => p.trim()).filter(Boolean);
     if (!wanted.length) return files;
     const glob = (p: string) => new RegExp(`^${p.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '.')}$`);
@@ -226,7 +236,7 @@ export const panelFiles = (files: JobData['files'], patterns?: string): JobData[
 };
 
 /** A chart panel of a layout from the builder (only what differs from the defaults) */
-export const panelOfBuilder = (b: Builder, event: string, title?: string): OverviewPanel => ({
+export const panelOfBuilder = (b: Builder, event: string, title?: string): OverviewBlock => ({
     kind: 'chart',
     title: title || event || 'records',
     event,
@@ -243,7 +253,7 @@ export const panelOfBuilder = (b: Builder, event: string, title?: string): Overv
 });
 
 /** The builder of a chart panel; null when the panel gives no field (the page guesses them) */
-export const builderOfPanel = (p: Extract<OverviewPanel, { kind: 'chart' }>): Builder | null => {
+export const builderOfPanel = (p: Extract<OverviewBlock, { kind: 'chart' }>): Builder | null => {
     if (!p.x && !p.y && p.aggregate !== 'count') return null;
     return {
         ...EMPTY_BUILDER,

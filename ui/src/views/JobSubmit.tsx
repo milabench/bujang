@@ -233,6 +233,7 @@ const updateScriptWithExportVars = (script: string, scriptArgs: Record<string, s
 };
 
 export interface JobSubmissionInitialData {
+    cluster?: string;
     script?: string;
     job_name?: string;
     sbatch_args?: string[];
@@ -310,7 +311,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
 
     const [selectedProfile, setSelectedProfile] = useState<string>('');
     const [selectedTemplate, setSelectedTemplate] = useState<string>('');
-    const [selectedCluster, setSelectedCluster] = useState<string>(urlSelection.cluster || 'mila');
+    const [selectedCluster, setSelectedCluster] = useState<string>(initialData?.cluster || urlSelection.cluster || 'mila');
 
     // Controlled state for NumberInput components
     const [nodes, setNodes] = useState<string>('');
@@ -993,7 +994,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                                                     <option key={c.name} value={c.name}>{c.name}</option>
                                                 ))}
                                                 {clusters.length === 0 && (
-                                                    <option value="mila">mila</option>
+                                                    <option value={selectedCluster}>{selectedCluster}</option>
                                                 )}
                                             </NativeSelect.Field>
                                         </NativeSelect.Root>

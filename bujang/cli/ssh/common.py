@@ -43,9 +43,9 @@ read_text = sshsetup.read_text
 
 
 def ask(name: str, plugin: str, text: str, given: dict, old: str, interactive: bool) -> dict:
-    """Values of every placeholder: --set, then the ones remembered in the file, then a prompt"""
-    remembered = next((b.values for b in sc.installed(old) if b.name == name), {})
-    merged = {**remembered, **given}
+    """Values of every placeholder: --set, then the ones remembered in the file, then the User of the
+    user's own entries, then a prompt"""
+    merged = sc.values_of(old, name, text, given)
     missing = [p for p in sc.placeholders(text) if p not in merged]
     if missing and not interactive:
         raise sc.SshConfigError(

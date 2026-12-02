@@ -5,7 +5,7 @@ import { LuDownload, LuExternalLink, LuFileText } from 'react-icons/lu';
 import { getJobArtifacts, jobArtifactUrl } from '../api';
 import type { ApiError, JobArtifacts } from '../types';
 
-const formatSize = (bytes: number) => {
+export const formatSize = (bytes: number) => {
     if (bytes < 1024) return `${bytes} B`;
     const units = ['KB', 'MB', 'GB', 'TB'];
     let value = bytes / 1024;

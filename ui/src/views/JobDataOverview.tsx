@@ -17,17 +17,15 @@ import {
     Wrap,
 } from '@chakra-ui/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { LuCopy, LuPlus, LuRefreshCw } from 'react-icons/lu';
+import { LuPlus, LuRefreshCw } from 'react-icons/lu';
 import {
     getJobData,
     getJobDataRows,
     getJobOverviewLayout,
-    jobDataRowsUrl,
     saveOverviewLayout,
     updateSettings,
 } from '../api';
-import type { ApiError, JobData, JobDataField, JobOverviewLayout, OverviewLayout, OverviewPanel } from '../types';
-import { MonacoEditor } from '../components/MonacoEditor';
+import type { ApiError, JobData, JobDataField, JobOverviewLayout, OverviewBlock, OverviewLayout } from '../types';
 import { toaster } from '../toast';
 import {
     AGGREGATES,
@@ -45,7 +43,7 @@ import {
     panelOfBuilder,
     specFields,
 } from './dataCharts';
-import { LayoutBar, LayoutPanels } from './OverviewPanels';
+import { LayoutBar, LayoutPanels, layoutKeyOf, type OverviewView } from './OverviewPanels';
 
 const FieldSelect: React.FC<{
     label: string;
@@ -78,19 +76,52 @@ const formatRange = (f: JobDataField) => {
     return '';
 };
 
+/** ms between two reads of the data of a running job (the server syncs it at most that often), and how long after its end */
+const REFRESH = 30_000;
+const SETTLE = 100_000;
+
 /**
  * The Overview tab of a job: the panels of its layout (the log view, charts: GET
- * /jobs/<jr>/overview/layout), then an explorer of the JSONL files of its artifact folders (output/,
- * runs/, results/) plotted with Vega-Lite. Its builder writes the spec; the spec can be edited by hand,
- * is shown with the rows URL as an Altair snippet, and can be added to the layout.
+ * /jobs/<jr>/overview/layout), or the "explore data" layout: the JSONL files of its artifact folders
+ * (output/, runs/, results/) plotted with a chart builder, whose charts can be added to the layout of the job.
  */
-export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
-    const { data, isLoading, error, refetch, isFetching } = useQuery<JobData, ApiError>({
+export const JobDataOverview: React.FC<{
+    jrJobId: string;
+    /** the job is running (or waiting): its data is followed */
+    live?: boolean;
+}> = ({ jrJobId, live = false }) => {
+    const queryClient = useQueryClient();
+    // the last files come back with the syncs after the end of the job: followed a little longer
+    const [settling, setSettling] = useState(false);
+    const wasLive = useRef(live);
+    useEffect(() => {
+        const ended = wasLive.current && !live;
+        wasLive.current = live;
+        if (!ended) return undefined;
+        setSettling(true);
+        const timer = window.setTimeout(() => setSettling(false), SETTLE);
+        return () => window.clearTimeout(timer);
+    }, [live]);
+    const { data, dataUpdatedAt, isLoading, error, refetch, isFetching } = useQuery<JobData, ApiError>({
         queryKey: ['bujang-job-data', jrJobId],
         queryFn: () => getJobData(jrJobId),
         staleTime: 30_000,
+        refetchInterval: live || settling ? REFRESH : false,
         retry: false,
     });
+    // the files changed (a sync): their rows and the layout again
+    const version = useMemo(() => (data?.files || []).map((f) => `${f.path}:${f.mtime}:${f.size}`).join('|'), [data]);
+    const known = useRef<string | null>(null);
+    useEffect(() => {
+        if (!data) return;
+        if (known.current !== null && known.current !== version) {
+            queryClient.invalidateQueries({ queryKey: ['bujang-job-data-rows', jrJobId] });
+            queryClient.invalidateQueries({ queryKey: ['bujang-overview-layout', jrJobId] });
+        }
+        // the images, ... are not in `data`: asked again with it
+        if (known.current !== null) queryClient.invalidateQueries({ queryKey: ['bujang-job-artifacts', jrJobId] });
+        known.current = version;
+    }, [data, dataUpdatedAt, version, jrJobId, queryClient]);
 
     const files = useMemo(() => (data?.files || []).filter((f) => !f.error), [data]);
     const [selectedFiles, setSelectedFiles] = useState<string[] | null>(null);
@@ -119,9 +150,9 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
     const fieldMap = useMemo(() => new Map([...fields, ...FILE_FIELDS].map((f) => [f.name, f])), [fields]);
     const fieldOptions = useMemo(() => [...fields, ...FILE_FIELDS], [fields]);
 
-    // builder: guessed again when the event or the files change, until edited
+    // builder: guessed again when the event or the picked files change (not for the files a sync adds)
     const [builder, setBuilder] = useState<Builder>(EMPTY_BUILDER);
-    const guessKey = `${activeEvent}|${activeFiles.map((f) => f.path).join(',')}`;
+    const guessKey = `${activeEvent}|${selectedFiles === null ? '*' : selectedFiles.join(',')}`;
     const lastGuess = useRef<string>('');
     useEffect(() => {
         if (fields.length && lastGuess.current !== guessKey) {
@@ -130,33 +161,15 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
         }
     }, [guessKey, fields, activeFiles, activeEvent]);
 
-    // the spec: from the builder, or edited by hand
-    const builtSpec = useMemo(() => buildSpec(builder, fieldMap), [builder, fieldMap]);
-    const [specText, setSpecText] = useState<string | null>(null);
-    const { spec, specError } = useMemo(() => {
-        if (specText === null) return { spec: builtSpec, specError: null };
-        try {
-            return { spec: JSON.parse(specText) as Record<string, unknown>, specError: null };
-        } catch (err) {
-            return { spec: null, specError: err instanceof Error ? err.message : String(err) };
-        }
-    }, [specText, builtSpec]);
-    // the chart keeps the last valid spec while the one typed does not parse
-    const [lastSpec, setLastSpec] = useState<Record<string, unknown> | null>(null);
-    useEffect(() => { if (spec) setLastSpec(spec); }, [spec]);
+    const spec = useMemo(() => buildSpec(builder, fieldMap), [builder, fieldMap]);
 
-    // rows: only the fields of the builder's spec; a spec edited by hand gets whole rows (its
-    // transforms may read any field)
+    // rows: only the fields of the spec
     const rowsQuery = useMemo(() => {
-        const byBuilder = specText === null;
         // the fields of the data (not the ones the spec computes: time_date)
-        const wanted = byBuilder && lastSpec
-            ? [...specFields(lastSpec)].filter((f) => !f.startsWith('_') && fieldMap.has(f))
-            : [];
+        const wanted = [...specFields(spec)].filter((f) => !f.startsWith('_') && fieldMap.has(f));
         // only the rows with the x and y of the builder: the others (gpudata, ...) would fill the limit
-        const required = byBuilder
-            ? [builder.x, builder.yAggregate === 'count' ? '' : builder.y].filter((f) => f && !f.startsWith('_') && fieldMap.has(f))
-            : [];
+        const required = [builder.x, builder.yAggregate === 'count' ? '' : builder.y]
+            .filter((f) => f && !f.startsWith('_') && fieldMap.has(f));
         return {
             files: selectedFiles === null ? undefined : activeFiles.map((f) => f.path),
             events: activeEvent ? [activeEvent] : undefined,
@@ -164,38 +177,18 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
             require: required.length ? required : undefined,
             limit: ROW_LIMIT,
         };
-    }, [lastSpec, specText, builder, fieldMap, selectedFiles, activeFiles, activeEvent]);
+    }, [spec, builder, fieldMap, selectedFiles, activeFiles, activeEvent]);
     const { data: rows, isFetching: rowsLoading, error: rowsError } = useQuery<Record<string, unknown>[], ApiError>({
         queryKey: ['bujang-job-data-rows', jrJobId, rowsQuery],
         queryFn: () => getJobDataRows(jrJobId, rowsQuery),
-        enabled: !!data && activeFiles.length > 0 && !!lastSpec,
+        enabled: !!data && activeFiles.length > 0,
         staleTime: 30_000,
         placeholderData: (previous) => previous,
     });
 
-    const rowsUrl = useMemo(() => new URL(jobDataRowsUrl(jrJobId, rowsQuery), window.location.href).toString(), [jrJobId, rowsQuery]);
-    const altair = useMemo(() => {
-        if (!lastSpec) return '';
-        const { datasets: _datasets, ...rest } = lastSpec as Record<string, unknown>;
-        const forAltair = { ...rest, data: { url: rowsUrl, format: { type: 'json' } } };
-        return `import altair as alt\n\nchart = alt.Chart.from_dict(${JSON.stringify(forAltair, null, 4)
-            .replace(/\btrue\b/g, 'True').replace(/\bfalse\b/g, 'False').replace(/\bnull\b/g, 'None')})\nchart`;
-    }, [lastSpec, rowsUrl]);
-
-    const copy = (text: string, what: string) => {
-        navigator.clipboard?.writeText(text).then(
-            () => toaster.create({ title: `${what} copied`, type: 'success', duration: 2000 }),
-            () => toaster.create({ title: `Could not copy ${what}`, type: 'error' }),
-        );
-    };
-
-    const setB = (patch: Partial<Builder>) => {
-        setSpecText(null);
-        setBuilder((b) => ({ ...b, ...patch }));
-    };
+    const setB = (patch: Partial<Builder>) => setBuilder((b) => ({ ...b, ...patch }));
 
     // the layout: the server's, or the one being edited (`draft`, until saved or discarded)
-    const queryClient = useQueryClient();
     const layoutKey = ['bujang-overview-layout', jrJobId];
     const { data: found, error: layoutError } = useQuery<JobOverviewLayout, ApiError>({
         queryKey: layoutKey,
@@ -206,7 +199,22 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
     });
     const [draft, setDraft] = useState<OverviewLayout | null>(null);
     const [editing, setEditing] = useState(false);
-    const layout = draft ?? found?.layout ?? null;
+    const [view, setView] = useState<OverviewView>('job');
+    // the layout picked in the list; the one of the job when none (or when it is gone)
+    const [picked, setPicked] = useState<string | null>(null);
+    const shown = found?.layouts.find((entry) => layoutKeyOf(entry.source) === picked) ?? found;
+    // the layout while an editor is open: a refresh that changes it would close the editor
+    const [frozen, setFrozen] = useState<OverviewLayout | null>(null);
+    const layout = draft ?? frozen ?? shown?.layout ?? null;
+    const changeView = (next: OverviewView, key?: string) => {
+        if (key !== undefined && shown && key !== layoutKeyOf(shown.source)) {
+            if (draft && !window.confirm('Discard the changes of this layout?')) return;
+            setDraft(null);
+            setEditing(false);
+            setPicked(key);
+        }
+        setView(next);
+    };
     const changeLayout = (next: OverviewLayout) => {
         setDraft(next);
         setEditing(true);
@@ -220,20 +228,33 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
         onSuccess: (_, { target, layout: value }) => {
             setDraft(null);
             setEditing(false);
+            setPicked(null);
             queryClient.invalidateQueries({ queryKey: ['bujang-overview-layout'] });
             const what = target === 'default' ? 'the default layout' : `the ${target} ${target === 'experiment' ? found?.keys.experiment : found?.keys.script}`;
             toaster.create({ title: value ? `Layout saved for ${what}` : `Layout of ${what} removed`, type: 'success', duration: 3000 });
         },
         onError: (err) => toaster.create({ title: 'Could not save the layout', description: err.message, type: 'error' }),
     });
+    // where the explorer adds its chart: the end of the layout, or a column ("<panel>.<column>")
+    const [target, setTarget] = useState('');
+    const columnTargets = (layout?.panels || []).flatMap((p, i) => (
+        p.kind === 'columns' ? p.columns.map((_, c) => ({ value: `${i}.${c}`, label: `row ${i + 1}, column ${c + 1}` })) : []
+    ));
     const addToLayout = () => {
         const base = layout ?? { panels: [] };
         const chosen = selectedFiles === null ? {} : { files: activeFiles.map((f) => f.path).join(',') };
-        const panel: OverviewPanel = specText !== null && lastSpec
-            ? { kind: 'chart', title: activeEvent || 'records', event: activeEvent, spec: lastSpec, ...chosen }
-            : { ...panelOfBuilder(builder, activeEvent), ...chosen };
-        changeLayout({ panels: [...base.panels, panel] });
-        toaster.create({ title: 'Chart added to the layout', description: 'Save the layout to keep it.', type: 'info', duration: 3000 });
+        const panel: OverviewBlock = { ...panelOfBuilder(builder, activeEvent), ...chosen };
+        const [row, col] = columnTargets.some((t) => t.value === target) ? target.split('.').map(Number) : [-1, -1];
+        changeLayout({
+            panels: row < 0
+                ? [...base.panels, panel]
+                : base.panels.map((p, i) => (
+                    i === row && p.kind === 'columns'
+                        ? { ...p, columns: p.columns.map((blocks, c) => (c === col ? [...blocks, panel] : blocks)) }
+                        : p
+                )),
+        });
+        toaster.create({ title: 'Chart added to the job layout', description: 'Save the layout to keep it.', type: 'info', duration: 3000 });
     };
 
     if (isLoading) {
@@ -252,37 +273,38 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
             </Alert.Root>
         );
     }
-    if (!files.length) {
-        return (
-            <Card.Root bg="var(--color-bg-card)" border="1px solid" borderColor="var(--color-border)">
-                <Card.Body p={3}>
-                    <Text color="var(--color-text-muted)">
-                        No JSONL data (*.jsonl, *.ndjson, *.data) in {(data?.folders || ['output']).map((f) => `${f}/`).join(', ')} of this job.
-                        A job writes its results in <Code>output/</Code>.
-                    </Text>
-                    <Button mt={3} size="sm" variant="outline" onClick={() => refetch()} loading={isFetching} alignSelf="start">
-                        <LuRefreshCw /> Check again
-                    </Button>
-                </Card.Body>
-            </Card.Root>
-        );
-    }
-
     const cardProps = { bg: 'var(--color-bg-card)', border: '1px solid', borderColor: 'var(--color-border)' } as const;
 
     return (
         <VStack align="stretch" gap={4} pb={6}>
-            {/* The layout and its panels */}
+            {!files.length && (
+                <Card.Root {...cardProps}>
+                    <Card.Body p={3}>
+                        <Text color="var(--color-text-muted)">
+                            No JSONL data (*.jsonl, *.ndjson, *.data) in {(data?.folders || ['output']).map((f) => `${f}/`).join(', ')} of this job.
+                            A job writes its results in <Code>output/</Code>.
+                        </Text>
+                        <Button mt={3} size="sm" variant="outline" onClick={() => refetch()} loading={isFetching} alignSelf="start">
+                            <LuRefreshCw /> Check again
+                        </Button>
+                    </Card.Body>
+                </Card.Root>
+            )}
+
+            {/* The layout and its panels (a job without data may have media) */}
             {layoutError && (
                 <Alert.Root status="error">
                     <Alert.Indicator />
                     <Alert.Description>Could not read the layout: {layoutError.message}</Alert.Description>
                 </Alert.Root>
             )}
-            {found && layout && (
+            {found && shown && layout && (
                 <>
                     <LayoutBar
                         found={found}
+                        source={shown.source}
+                        view={view}
+                        onView={changeView}
                         dirty={draft !== null}
                         editing={editing}
                         saving={saveLayout.isPending}
@@ -290,17 +312,20 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                         onSave={(target) => saveLayout.mutate({ target, layout })}
                         onDiscard={() => { setDraft(null); setEditing(false); }}
                         onReset={() => {
-                            const { kind, name } = found.source;
+                            const { kind, name } = shown.source;
                             if ((kind === 'experiment' || kind === 'script') && window.confirm(`Remove the layout saved for the ${kind} ${name}?`)) {
                                 saveLayout.mutate({ target: kind, layout: null });
                             }
                         }}
                     />
-                    <LayoutPanels jrJobId={jrJobId} files={files} layout={layout} editing={editing} onChange={changeLayout} />
+                    {view === 'job' && (
+                        <LayoutPanels jrJobId={jrJobId} files={files} layout={layout} available={found.blocks ?? []} editing={editing} onChange={setDraft} onEditor={(open) => setFrozen(open ? layout : null)} />
+                    )}
                 </>
             )}
 
-            <Text fontSize="sm" fontWeight="semibold" pt={2}>Explore the data</Text>
+            {/* The explorer, also when the layout cannot be read */}
+            {files.length > 0 && (view === 'explore' || layoutError) && (<>
             {/* Files and event */}
             <Card.Root {...cardProps}>
                 <Card.Body px={3} py={2}>
@@ -348,7 +373,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                                         key={name || '(none)'}
                                         size="xs"
                                         variant={name === activeEvent ? 'solid' : 'outline'}
-                                        onClick={() => { setEvent(name); setSpecText(null); }}
+                                        onClick={() => setEvent(name)}
                                     >
                                         {name || '(records)'} <Badge size="xs" variant="subtle">{count}</Badge>
                                     </Button>
@@ -404,10 +429,18 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                     <HStack gap={3} mb={2} fontSize="xs" color="var(--color-text-muted)">
                         {rowsLoading && <Spinner size="xs" />}
                         {rows && <Text>{rows.length}{rows.length >= ROW_LIMIT ? '+ (first rows only)' : ''} rows</Text>}
-                        {specText !== null && <Badge size="xs" colorPalette="orange">spec edited by hand</Badge>}
-                        <Button size="2xs" variant="outline" ml="auto" onClick={addToLayout} disabled={!lastSpec}
-                            title="Add this chart to the layout above (then save the layout)">
-                            <LuPlus /> Add to layout
+                        {columnTargets.length > 0 && (
+                            <NativeSelect.Root size="xs" w="150px" ml="auto">
+                                <NativeSelect.Field value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Where to add the chart">
+                                    <option value="">end of the layout</option>
+                                    {columnTargets.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                                </NativeSelect.Field>
+                                <NativeSelect.Indicator />
+                            </NativeSelect.Root>
+                        )}
+                        <Button size="2xs" variant="outline" ml={columnTargets.length ? undefined : 'auto'} onClick={addToLayout} disabled={!layout}
+                            title="Add this chart to the layout of the job (then save the layout)">
+                            <LuPlus /> Add to job layout
                         </Button>
                     </HStack>
                     {rowsError && (
@@ -416,56 +449,9 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                             <Alert.Description>{rowsError.message}</Alert.Description>
                         </Alert.Root>
                     )}
-                    {lastSpec && rows && <VegaChart spec={lastSpec} rows={rows} />}
+                    {rows && <VegaChart spec={spec} rows={rows} />}
                 </Card.Body>
             </Card.Root>
-
-            {/* Spec + Altair */}
-            <Flex gap={4} direction={{ base: 'column', xl: 'row' }}>
-                <Card.Root {...cardProps} flex="1" minW={0}>
-                    <Card.Header px={3} py={2}>
-                        <HStack justify="space-between">
-                            <Text fontSize="sm" fontWeight="semibold">Vega-Lite spec (data: the dataset "rows")</Text>
-                            <HStack gap={1}>
-                                {specText !== null && (
-                                    <Button size="xs" variant="ghost" onClick={() => setSpecText(null)}>
-                                        back to the builder
-                                    </Button>
-                                )}
-                                <Button size="xs" variant="ghost" onClick={() => copy(specText ?? JSON.stringify(builtSpec, null, 2), 'Spec')}>
-                                    <LuCopy />
-                                </Button>
-                            </HStack>
-                        </HStack>
-                        {specError && <Text fontSize="xs" color="red.500">{specError}</Text>}
-                    </Card.Header>
-                    <Card.Body px={3} pt={0} pb={3}>
-                        <MonacoEditor
-                            value={specText ?? JSON.stringify(builtSpec, null, 2)}
-                            onChange={(value) => setSpecText(value)}
-                            language="json"
-                            height="320px"
-                        />
-                    </Card.Body>
-                </Card.Root>
-                <Card.Root {...cardProps} flex="1" minW={0}>
-                    <Card.Header px={3} py={2}>
-                        <HStack justify="space-between">
-                            <Text fontSize="sm" fontWeight="semibold">Altair</Text>
-                            <HStack gap={1}>
-                                <Button size="xs" variant="ghost" onClick={() => copy(rowsUrl, 'Rows URL')}>rows URL</Button>
-                                <Button size="xs" variant="ghost" onClick={() => copy(altair, 'Altair code')}><LuCopy /></Button>
-                            </HStack>
-                        </HStack>
-                    </Card.Header>
-                    <Card.Body px={3} pt={0} pb={3}>
-                        <Box as="pre" fontFamily="mono" fontSize="xs" overflow="auto" maxH="320px" p={2}
-                            bg="var(--color-bg)" border="1px solid" borderColor="var(--color-border)" borderRadius="md">
-                            {altair}
-                        </Box>
-                    </Card.Body>
-                </Card.Root>
-            </Flex>
 
             {/* Fields */}
             <Card.Root {...cardProps}>
@@ -502,6 +488,7 @@ export const JobDataOverview: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                     </Table.Root>
                 </Card.Body>
             </Card.Root>
+            </>)}
         </VStack>
     );
 };

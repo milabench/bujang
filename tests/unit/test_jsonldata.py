@@ -122,10 +122,10 @@ def test_schema_cache(tmp_path):
 
 
 def test_bujang_logs_lines(tmp_path):
-    """The lines of bujang.logs: grouped by type, data spread next to time / level / logger"""
+    """The lines of bujang.instrumentation: grouped by type, data spread next to time / level / logger"""
     import logging
 
-    from bujang.logs import JsonlWriter, setup_jsonl
+    from bujang.instrumentation import JsonlWriter, setup_jsonl
 
     # the two writers of bujang.logs in one file: a logging record and events
     path = tmp_path / "log.jsonl"

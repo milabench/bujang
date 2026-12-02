@@ -1,4 +1,4 @@
-"""bujang.logs: JSON lines logging with the standard library, in the format the job pages plot."""
+"""bujang.instrumentation.logs: JSON lines logging with the standard library, in the format the job pages plot."""
 
 from __future__ import annotations
 
@@ -11,8 +11,16 @@ import time
 
 import pytest
 
-from bujang import logs
-from bujang.logs import JsonlFormatter, JsonlWriter, default_path, event, read_jsonl, setup_events, setup_jsonl
+from bujang.instrumentation import logs
+from bujang.instrumentation.logs import (
+    JsonlFormatter,
+    JsonlWriter,
+    default_path,
+    event,
+    read_jsonl,
+    setup_events,
+    setup_jsonl,
+)
 
 
 @pytest.fixture
@@ -134,7 +142,11 @@ def test_bad_level(logger):
 
 
 def test_imports_without_the_server():
-    """A job installs bujang with --no-deps: bujang.logs needs the standard library only"""
-    code = "import sys, bujang.logs; print(sorted(m for m in sys.modules if m.startswith(('bujang', 'sqlalchemy'))))"
+    """A job installs bujang with --no-deps: bujang.instrumentation needs the standard library only"""
+    code = (
+        "import sys, bujang.instrumentation; "
+        "print(sorted(m for m in sys.modules if m.startswith(('bujang', 'sqlalchemy', 'voir', 'torch'))))"
+    )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
-    assert out.strip() == "['bujang', 'bujang.logs']"
+    names = ["bujang", "bujang.instrumentation", "bujang.instrumentation.logs", "bujang.instrumentation.timing"]
+    assert out.strip() == str(names)

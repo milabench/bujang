@@ -10,10 +10,11 @@ from .server.service import Bujang
 
 def to_response(reply: Reply):
     if reply.file is not None:
+        # keeps its own status: 206 for a part of the file (seeking in a video), 304
         response = send_file(reply.file, mimetype=reply.media_type)
     else:
         response = jsonify(reply.data)
-    response.status_code = reply.status
+        response.status_code = reply.status
     for key, value in (reply.headers or {}).items():
         response.headers[key] = value
     return response

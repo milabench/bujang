@@ -1,31 +1,25 @@
 {
   "name": "trillium-gpu_gpu_example",
   "type": "pipeline",
-  "description": "Trillium GPU, compute nodes without internet: download first, then run offline. 1. the data mover tri-dm1 (ssh step, profile trillium-gpu/datamover/datamover) downloads the code (pytorch/examples at REPO_REF) and MNIST on scratch, with trillium-gpu_download_example.sh; 2. trillium-gpu_gpu_example.sh, held until step 1 succeeds, trains on a GPU offline (mnist/main.py), its results in the job folder (output/). Both steps read REPO_REF, CODE_DIR, DATA_DIR from their env: change them in both. EPOCHS (and the other training settings) are arguments of step 2; the GPU profile is a per-user choice.",
+  "description": "MNIST in two steps of mnist_example.sh. 1. PREPARE=1, the setup only, as an ssh step on the data mover (trillium-gpu/datamover/datamover): the code, MNIST and the virtualenv in the workspace of the run. 2. the training (trillium-gpu/h100/1-gpu), once step 1 succeeds: finds them there, needs no internet. Change the profiles, EPOCHS and the other training settings of step 2.",
   "definition": {
     "type": "sequential",
     "name": "main",
     "jobs": [
       {
         "type": "job",
-        "script": "trillium-gpu_download_example.sh",
+        "script": "mnist_example.sh",
         "profile": "trillium-gpu/datamover/datamover",
         "env": {
-          "REPO_REF": "acc295dc7b90714f1bf47f06004fc19a7fe235c4",
-          "CODE_DIR": "bujang-examples/pytorch-examples",
-          "DATA_DIR": "bujang-examples/data",
-          "REPO_URL": "https://github.com/pytorch/examples.git"
+          "PREPARE": "1"
         }
       },
       {
         "type": "job",
-        "script": "trillium-gpu_gpu_example.sh",
+        "script": "mnist_example.sh",
         "profile": "trillium-gpu/h100/1-gpu",
         "proxy": false,
         "env": {
-          "REPO_REF": "acc295dc7b90714f1bf47f06004fc19a7fe235c4",
-          "CODE_DIR": "bujang-examples/pytorch-examples",
-          "DATA_DIR": "bujang-examples/data",
           "EPOCHS": "1"
         }
       }

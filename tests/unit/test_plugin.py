@@ -211,7 +211,8 @@ def test_plugin_processors(plugins, tmp_path, caplog):
 
     with caplog.at_level(logging.WARNING):
         logs = bujang.data_rows("train_a1", role="log")
-    assert logs == [{"message": "warming up", "_file": "output/bench.jsonl", "_name": "bench"}]
+    # the rows have their event as `type`, whatever the processor
+    assert logs == [{"message": "warming up", "type": "note", "_file": "output/bench.jsonl", "_name": "bench"}]
     assert "bench failed on" in caplog.text
     train = bujang.data_rows("train_a1", event="train", fields="loss")
     assert sorted(r["loss"] for r in train) == [1.0, 2.0]

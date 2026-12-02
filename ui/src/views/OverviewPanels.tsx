@@ -1,10 +1,12 @@
 /** The panels of a job's Overview layout: the log view and the charts, and the bar saying where the layout comes from. */
-import React, { useMemo, useState } from 'react';
-import { Alert, Badge, Box, Button, Card, Code, HStack, Input, Spinner, Text, VStack, Wrap } from '@chakra-ui/react';
-import { useQuery } from '@tanstack/react-query';
-import { LuArrowDown, LuArrowUp, LuX } from 'react-icons/lu';
-import { getJobDataRows } from '../api';
-import type { ApiError, JobData, JobOverviewLayout, OverviewLayout, OverviewPanel } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Alert, Badge, Box, Button, Card, Code, Dialog, Flex, HStack, Input, NativeSelect, Spinner, Table, Text, VStack, Wrap } from '@chakra-ui/react';
+import { useQueries, useQuery } from '@tanstack/react-query';
+import { LuArrowDown, LuArrowLeft, LuArrowRight, LuArrowUp, LuChevronDown, LuChevronRight, LuColumns2, LuDownload, LuExternalLink, LuFile, LuFolder, LuPlus, LuSettings, LuX } from 'react-icons/lu';
+import { getJobArtifacts, getJobDataRows, jobArtifactUrl } from '../api';
+import type { ApiError, JobArtifacts, JobData, JobOverviewLayout, OverviewBlock, OverviewLayout, OverviewPanel, StatsMetric } from '../types';
+import { MonacoEditor } from '../components/MonacoEditor';
+import { formatSize } from './JobArtifacts';
 import {
     FILE_FIELDS,
     ROW_LIMIT,
@@ -14,6 +16,7 @@ import {
     filesWithEvent,
     guessBuilder,
     mergeFields,
+    panelEvents,
     panelFiles,
     specFields,
 } from './dataCharts';
@@ -40,16 +43,38 @@ const clock = (time: unknown) => {
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour12: false });
 };
 
-/** Title, kind and (when editing) the move / remove buttons of a panel */
+type ChartBlock = Extract<OverviewBlock, { kind: 'chart' }>;
+
+/** What can be done with a block of the layout; the moves are absent where they lead nowhere */
+interface BlockActions {
+    editing: boolean;
+    onMove: (by: number) => void;
+    onRemove: () => void;
+    /** to the column on the left / right */
+    onShift?: (by: number) => void;
+    /** put the block in the first of two columns */
+    onSplit?: () => void;
+    onChange: (block: OverviewBlock) => void;
+    /** an editor of the block opens or closes */
+    onEditor: (open: boolean) => void;
+}
+
+/** Whether the editor of a block is open, told to the page */
+const useEditor = (onEditor: (open: boolean) => void): [boolean, (open: boolean) => void] => {
+    const [open, setOpen] = useState(false);
+    return [open, (next) => { setOpen(next); onEditor(next); }];
+};
+
+/** Title, kind, the gear of a chart and (when editing) the move / remove buttons of a block */
 const PanelFrame: React.FC<{
     title: string;
     kind: string;
     info?: React.ReactNode;
-    editing: boolean;
-    onMove: (by: number) => void;
-    onRemove: () => void;
+    actions: BlockActions;
+    onSettings?: () => void;
+    settingsTitle?: string;
     children: React.ReactNode;
-}> = ({ title, kind, info, editing, onMove, onRemove, children }) => (
+}> = ({ title, kind, info, actions: { editing, onMove, onRemove, onShift, onSplit }, onSettings, settingsTitle = 'Edit the Vega-Lite spec', children }) => (
     <Card.Root {...cardProps}>
         <Card.Header py={2}>
             <HStack justify="space-between">
@@ -58,32 +83,58 @@ const PanelFrame: React.FC<{
                     <Badge size="xs" variant="subtle">{kind}</Badge>
                     <HStack gap={2} fontSize="xs" color="var(--color-text-muted)">{info}</HStack>
                 </HStack>
-                {editing && (
-                    <HStack gap={0}>
-                        <Button size="2xs" variant="ghost" onClick={() => onMove(-1)} title="Move up"><LuArrowUp /></Button>
-                        <Button size="2xs" variant="ghost" onClick={() => onMove(1)} title="Move down"><LuArrowDown /></Button>
-                        <Button size="2xs" variant="ghost" onClick={onRemove} title="Remove from the layout"><LuX /></Button>
-                    </HStack>
-                )}
+                <HStack gap={0}>
+                    {onSettings && (
+                        <Button size="2xs" variant="ghost" onClick={onSettings} title={settingsTitle} aria-label={settingsTitle}>
+                            <LuSettings />
+                        </Button>
+                    )}
+                    {editing && (
+                        <>
+                            {onShift && (
+                                <>
+                                    <Button size="2xs" variant="ghost" onClick={() => onShift(-1)} title="To the column on the left"><LuArrowLeft /></Button>
+                                    <Button size="2xs" variant="ghost" onClick={() => onShift(1)} title="To the column on the right"><LuArrowRight /></Button>
+                                </>
+                            )}
+                            {onSplit && (
+                                <Button size="2xs" variant="ghost" onClick={onSplit} title="Split into two columns"><LuColumns2 /></Button>
+                            )}
+                            <Button size="2xs" variant="ghost" onClick={() => onMove(-1)} title="Move up"><LuArrowUp /></Button>
+                            <Button size="2xs" variant="ghost" onClick={() => onMove(1)} title="Move down"><LuArrowDown /></Button>
+                            <Button size="2xs" variant="ghost" onClick={onRemove} title="Remove from the layout"><LuX /></Button>
+                        </>
+                    )}
+                </HStack>
             </HStack>
         </Card.Header>
         <Card.Body pt={0}>{children}</Card.Body>
     </Card.Root>
 );
 
-type PanelProps<K extends OverviewPanel['kind']> = {
+type PanelProps<K extends OverviewBlock['kind']> = {
     jrJobId: string;
     files: JobData['files'];
-    panel: Extract<OverviewPanel, { kind: K }>;
-    editing: boolean;
-    onMove: (by: number) => void;
-    onRemove: () => void;
+    panel: Extract<OverviewBlock, { kind: K }>;
+    actions: BlockActions;
 };
 
-/** The log view: the rows of role `log` (the `logging` records of the job) */
-export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, panel, editing, onMove, onRemove }) => {
+/** The event types shown at first: a type with more rows (the timings of each batch) is a click away */
+const EVENTS_SHOWN = 500;
+
+/** The keys of a row around the values of its event */
+const ROW_KEYS = new Set(['time', 'type', '_file', '_name']);
+
+const eventText = (row: Record<string, unknown>) =>
+    Object.entries(row)
+        .filter(([key]) => !ROW_KEYS.has(key))
+        .map(([key, value]) => `${key}=${typeof value === 'number' && !Number.isInteger(value) ? +(Math.abs(value) < 1e5 ? value.toPrecision(6) : value.toFixed(3)) : typeof value === 'object' ? JSON.stringify(value) : String(value)}`)
+        .join('  ');
+
+/** The log view: the rows of role `log` (the `logging` records of the job), and its events when asked */
+export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, files, panel, actions }) => {
     const query = { roles: ['log' as const], files: splitFiles(panel.files), limit: LOG_LIMIT };
-    const { data: rows, isFetching, error } = useQuery<Record<string, unknown>[], ApiError>({
+    const { data: rows, isFetching, error: logError } = useQuery<Record<string, unknown>[], ApiError>({
         queryKey: ['bujang-job-data-rows', jrJobId, query],
         queryFn: () => getJobDataRows(jrJobId, query),
         staleTime: 30_000,
@@ -96,24 +147,51 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, panel, editing
     const [levels, setLevels] = useState<string[] | null>(panel.levels ?? null);
     const [search, setSearch] = useState('');
     const [open, setOpen] = useState<number | null>(null);
+
+    // the events: their types, and the rows of those picked
+    const [withEvents, setWithEvents] = useState(false);
+    const types = useMemo(() => {
+        const counts = new Map<string, number>();
+        panelFiles(files, panel.files).forEach((f) => f.events?.forEach((e) => {
+            if (e.role !== 'log' && e.event) counts.set(e.event, (counts.get(e.event) || 0) + e.count);
+        }));
+        return [...counts.entries()];
+    }, [files, panel.files]);
+    const [pickedTypes, setPickedTypes] = useState<string[] | null>(null);
+    const activeTypes = pickedTypes ?? types.filter(([, count]) => count <= EVENTS_SHOWN).map(([type]) => type);
+    const eventQuery = { events: activeTypes, files: splitFiles(panel.files), limit: LOG_LIMIT };
+    const eventsOn = withEvents && activeTypes.length > 0;
+    const { data: eventRows, isFetching: eventsFetching, error: eventError } = useQuery<Record<string, unknown>[], ApiError>({
+        queryKey: ['bujang-job-data-rows', jrJobId, eventQuery],
+        queryFn: () => getJobDataRows(jrJobId, eventQuery),
+        enabled: eventsOn,
+        staleTime: 30_000,
+        placeholderData: (previous) => previous,
+    });
+    const error = logError ?? eventError;
+
+    const all = useMemo(() => {
+        const logs = (rows || [])
+            .filter((r) => levels === null || levels.includes(String(r.level ?? '')))
+            .map((row) => ({ row, event: false, text: `${row.logger ?? ''} ${row.message ?? ''}` }));
+        const events = (eventsOn ? eventRows || [] : []).map((row) => ({ row, event: true, text: `${row.type ?? ''} ${eventText(row)}` }));
+        return [...logs, ...events].sort((a, b) => (Number(a.row.time) || 0) - (Number(b.row.time) || 0));
+    }, [rows, levels, eventsOn, eventRows]);
     const shown = useMemo(() => {
         const needle = search.trim().toLowerCase();
-        return (rows || [])
-            .filter((r) => levels === null || levels.includes(String(r.level ?? '')))
-            .filter((r) => !needle || `${r.logger ?? ''} ${r.message ?? ''}`.toLowerCase().includes(needle))
-            .sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0));
-    }, [rows, levels, search]);
+        return needle ? all.filter((item) => item.text.toLowerCase().includes(needle)) : all;
+    }, [all, search]);
+    const total = (rows?.length || 0) + (eventsOn ? eventRows?.length || 0 : 0);
+    const truncated = (rows?.length || 0) >= LOG_LIMIT || (eventsOn && (eventRows?.length || 0) >= LOG_LIMIT);
 
     return (
         <PanelFrame
             title={panel.title || 'Logs'}
             kind="logs"
-            editing={editing}
-            onMove={onMove}
-            onRemove={onRemove}
+            actions={actions}
             info={<>
-                {isFetching && <Spinner size="xs" />}
-                {rows && <Text>{shown.length} / {rows.length}{rows.length >= LOG_LIMIT ? '+' : ''} records</Text>}
+                {(isFetching || eventsFetching) && <Spinner size="xs" />}
+                {rows && <Text>{shown.length} / {total}{truncated ? '+' : ''} records</Text>}
             </>}
         >
             <Wrap gap={1} mb={2} align="center">
@@ -134,18 +212,46 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, panel, editing
                     );
                 })}
                 {levels !== null && <Button size="2xs" variant="ghost" onClick={() => setLevels(null)}>all levels</Button>}
-                <Input size="xs" w="220px" placeholder="search logger / message" value={search} onChange={(e) => setSearch(e.target.value)} />
+                {types.length > 0 && (
+                    <Button
+                        size="2xs"
+                        variant={withEvents ? 'solid' : 'outline'}
+                        aria-pressed={withEvents}
+                        onClick={() => setWithEvents(!withEvents)}
+                        title="Show the events of the job among the messages"
+                    >
+                        events
+                    </Button>
+                )}
+                <Input size="xs" w="220px" placeholder={withEvents ? 'search messages / events' : 'search logger / message'} value={search} onChange={(e) => setSearch(e.target.value)} />
             </Wrap>
+            {withEvents && (
+                <Wrap gap={1} mb={2} align="center">
+                    {types.map(([type, count]) => {
+                        const on = activeTypes.includes(type);
+                        return (
+                            <Button
+                                key={type}
+                                size="2xs"
+                                variant={on ? 'subtle' : 'outline'}
+                                onClick={() => setPickedTypes(on ? activeTypes.filter((t) => t !== type) : [...activeTypes, type])}
+                            >
+                                {type} <Badge size="xs" variant="subtle">{count}</Badge>
+                            </Button>
+                        );
+                    })}
+                </Wrap>
+            )}
             {error && (
                 <Alert.Root status="error" mb={2}><Alert.Indicator /><Alert.Description>{error.message}</Alert.Description></Alert.Root>
             )}
-            {rows && !rows.length && (
+            {rows && !rows.length && !eventsOn && (
                 <Text fontSize="sm" color="var(--color-text-muted)">
-                    No log records. A job writes them with <Code>bujang.logs.setup_jsonl()</Code>.
+                    No log records. A job writes them with <Code>bujang.instrumentation.setup_jsonl()</Code>.
                 </Text>
             )}
             <Box maxH="360px" overflowY="auto" fontFamily="mono" fontSize="xs">
-                {shown.map((r, i) => (
+                {shown.map(({ row: r, event }, i) => (
                     <Box
                         key={i}
                         py="1px"
@@ -156,10 +262,18 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, panel, editing
                     >
                         <HStack gap={2} align="start">
                             <Text color="var(--color-text-muted)" flexShrink={0}>{clock(r.time)}</Text>
-                            <Text color={levelColor(String(r.level ?? ''))} w="60px" flexShrink={0}>{String(r.level ?? '')}</Text>
-                            <Text color="var(--color-text-muted)" flexShrink={0}>{String(r.logger ?? '')}</Text>
+                            <Text
+                                color={event ? 'var(--color-primary)' : levelColor(String(r.level ?? ''))}
+                                w="60px"
+                                flexShrink={0}
+                                truncate
+                                title={event ? String(r.type ?? '') : undefined}
+                            >
+                                {String((event ? r.type : r.level) ?? '')}
+                            </Text>
+                            {!event && <Text color="var(--color-text-muted)" flexShrink={0}>{String(r.logger ?? '')}</Text>}
                             <Text whiteSpace="pre-wrap" wordBreak="break-word">
-                                {String(r.message ?? '')}{r.exception ? ' ▸' : ''}
+                                {event ? eventText(r) : String(r.message ?? '')}{r.exception ? ' ▸' : ''}
                             </Text>
                         </HStack>
                         {open === i && !!r.exception && (
@@ -172,8 +286,421 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, panel, editing
     );
 };
 
-/** A chart of an event: the panel's Vega-Lite spec, else its builder fields, else guessed ones */
-export const ChartPanel: React.FC<PanelProps<'chart'>> = ({ jrJobId, files, panel, editing, onMove, onRemove }) => {
+/** Media shown before "show more" */
+const MEDIA_PAGE = 24;
+const isMedia = (type: string) => /^(image|audio|video)\//.test(type);
+
+/** The images, sounds and videos of the artifact folders (output/, results/, ...) */
+export const ArtifactPanel: React.FC<PanelProps<'artifacts'>> = ({ jrJobId, panel, actions }) => {
+    const { data, isFetching, error } = useQuery<JobArtifacts, ApiError>({
+        queryKey: ['bujang-job-artifacts', jrJobId],
+        queryFn: () => getJobArtifacts(jrJobId),
+        staleTime: 30_000,
+        retry: false,
+    });
+    const [shown, setShown] = useState(MEDIA_PAGE);
+    const [patterns, setPatterns] = useState(panel.files ?? '');
+    const media = useMemo(
+        () => panelFiles((data?.files || []).filter((f) => isMedia(f.media_type)), panel.files),
+        [data, panel.files],
+    );
+    const setFiles = () => {
+        const { files: _files, ...rest } = panel;
+        const value = patterns.trim();
+        if (value !== (panel.files ?? '')) actions.onChange(value ? { ...rest, files: value } : rest);
+    };
+    return (
+        <PanelFrame
+            title={panel.title || 'Artifacts'}
+            kind="artifacts"
+            actions={actions}
+            info={<>
+                {isFetching && <Spinner size="xs" />}
+                {data && <Text>{media.length} file{media.length === 1 ? '' : 's'}{data.truncated ? ' (first files only)' : ''}</Text>}
+            </>}
+        >
+            {actions.editing && (
+                <Input
+                    size="xs"
+                    maxW="320px"
+                    mb={2}
+                    placeholder="files: paths or globs (output/*.png), all when empty"
+                    value={patterns}
+                    onChange={(e) => setPatterns(e.target.value)}
+                    onBlur={setFiles}
+                    onKeyDown={(e) => { if (e.key === 'Enter') setFiles(); }}
+                />
+            )}
+            {error && (
+                <Alert.Root status="error" mb={2}><Alert.Indicator /><Alert.Description>{error.message}</Alert.Description></Alert.Root>
+            )}
+            {data && !media.length && (
+                <Text fontSize="sm" color="var(--color-text-muted)">
+                    No image, sound or video in {panel.files ? <Code>{panel.files}</Code> : data.folders.map((f) => `${f}/`).join(', ')} of this job.
+                </Text>
+            )}
+            <Flex gap={3} wrap="wrap" align="start">
+                {media.slice(0, shown).map((f) => {
+                    const url = jobArtifactUrl(jrJobId, f.path);
+                    const type = f.media_type.split('/')[0];
+                    return (
+                        <Box key={f.path} flex="1 1 220px" maxW={media.length === 1 ? '100%' : '480px'} minW={0}>
+                            {type === 'image' && (
+                                <a href={url} target="_blank" rel="noopener noreferrer">
+                                    <img src={url} alt={f.path} loading="lazy" style={{ maxWidth: '100%', maxHeight: 360 }} />
+                                </a>
+                            )}
+                            {type === 'audio' && <audio src={url} controls preload="metadata" style={{ width: '100%' }} />}
+                            {type === 'video' && <video src={url} controls preload="metadata" style={{ maxWidth: '100%', maxHeight: 360 }} />}
+                            <Text fontSize="xs" fontFamily="mono" color="var(--color-text-muted)" wordBreak="break-all">{f.path}</Text>
+                        </Box>
+                    );
+                })}
+            </Flex>
+            {media.length > shown && (
+                <Button size="xs" variant="outline" mt={3} onClick={() => setShown(shown + MEDIA_PAGE)}>
+                    Show more ({media.length - shown})
+                </Button>
+            )}
+        </PanelFrame>
+    );
+};
+
+type ArtifactFile = JobArtifacts['files'][number];
+
+interface TreeFolder {
+    folders: Map<string, TreeFolder>;
+    files: { name: string; file: ArtifactFile }[];
+}
+
+const treeOf = (files: ArtifactFile[]): TreeFolder => {
+    const root: TreeFolder = { folders: new Map(), files: [] };
+    files.forEach((file) => {
+        const parts = file.path.split('/');
+        const name = parts.pop() as string;
+        let folder = root;
+        parts.forEach((part) => {
+            let next = folder.folders.get(part);
+            if (!next) folder.folders.set(part, (next = { folders: new Map(), files: [] }));
+            folder = next;
+        });
+        folder.files.push({ name, file });
+    });
+    return root;
+};
+
+const filesIn = (folder: TreeFolder): ArtifactFile[] =>
+    [...folder.files.map((f) => f.file), ...[...folder.folders.values()].flatMap(filesIn)];
+
+/** A folder of the tree, and what is in it (the top ones are open) */
+const FolderRows: React.FC<{ jrJobId: string; name: string; folder: TreeFolder; depth: number }> = ({ jrJobId, name, folder, depth }) => {
+    const [open, setOpen] = useState(depth === 0);
+    const inside = useMemo(() => filesIn(folder), [folder]);
+    const indent = `${depth * 20}px`;
+    return (
+        <>
+            <HStack
+                as="button"
+                gap={2}
+                w="100%"
+                pl={indent}
+                py="2px"
+                cursor="pointer"
+                aria-expanded={open}
+                _hover={{ bg: 'var(--color-bg-hover)' }}
+                onClick={() => setOpen(!open)}
+            >
+                {open ? <LuChevronDown /> : <LuChevronRight />}
+                <LuFolder />
+                <Text>{name}/</Text>
+                <Text color="var(--color-text-muted)">
+                    {inside.length} file{inside.length === 1 ? '' : 's'} · {formatSize(inside.reduce((sum, f) => sum + f.size, 0))}
+                </Text>
+            </HStack>
+            {open && (
+                <>
+                    {[...folder.folders.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([child, value]) => (
+                        <FolderRows key={child} jrJobId={jrJobId} name={child} folder={value} depth={depth + 1} />
+                    ))}
+                    {[...folder.files].sort((a, b) => a.name.localeCompare(b.name)).map(({ name: fileName, file }) => {
+                        const url = jobArtifactUrl(jrJobId, file.path);
+                        return (
+                            <HStack key={file.path} gap={2} pl={`${(depth + 1) * 20 + 4}px`} py="2px" _hover={{ bg: 'var(--color-bg-hover)' }}>
+                                <LuFile />
+                                <a href={url} download={fileName} title={`Download ${file.path}`} style={{ color: 'var(--color-primary)', wordBreak: 'break-all' }}>
+                                    {fileName}
+                                </a>
+                                <Text color="var(--color-text-muted)" flexShrink={0}>{formatSize(file.size)}</Text>
+                                <HStack gap={3} ml="auto" pr={2} flexShrink={0} color="var(--color-text-muted)">
+                                    <Text>{new Date(file.mtime * 1000).toLocaleString()}</Text>
+                                    <a href={url} target="_blank" rel="noopener noreferrer" title="Open in a new tab"><LuExternalLink /></a>
+                                    <a href={url} download={fileName} title="Download"><LuDownload /></a>
+                                </HStack>
+                            </HStack>
+                        );
+                    })}
+                </>
+            )}
+        </>
+    );
+};
+
+/** The tree of the artifact folders (output/, results/, ...), its files to download */
+export const FilesPanel: React.FC<PanelProps<'files'>> = ({ jrJobId, panel, actions }) => {
+    const { data, isFetching, error } = useQuery<JobArtifacts, ApiError>({
+        queryKey: ['bujang-job-artifacts', jrJobId],
+        queryFn: () => getJobArtifacts(jrJobId),
+        staleTime: 30_000,
+        retry: false,
+    });
+    const tree = useMemo(() => treeOf(data?.files || []), [data]);
+    return (
+        <PanelFrame
+            title={panel.title || 'Files'}
+            kind="files"
+            actions={actions}
+            info={<>
+                {isFetching && <Spinner size="xs" />}
+                {data && <Text>{data.files.length} file{data.files.length === 1 ? '' : 's'}{data.truncated ? ' (first files only)' : ''}</Text>}
+            </>}
+        >
+            {error && (
+                <Alert.Root status="error" mb={2}><Alert.Indicator /><Alert.Description>{error.message}</Alert.Description></Alert.Root>
+            )}
+            {data && !data.files.length && (
+                <Text fontSize="sm" color="var(--color-text-muted)">
+                    No file in {data.folders.map((f) => `${f}/`).join(', ')} of this job.
+                </Text>
+            )}
+            <Box maxH="420px" overflowY="auto" fontFamily="mono" fontSize="xs">
+                {[...tree.folders.entries()].map(([name, folder]) => (
+                    <FolderRows key={name} jrJobId={jrJobId} name={name} folder={folder} depth={0} />
+                ))}
+            </Box>
+        </PanelFrame>
+    );
+};
+
+/** The value of a dotted field of a row */
+const valueOf = (row: Record<string, unknown>, field: string): unknown =>
+    field in row
+        ? row[field]
+        : field.split('.').reduce<unknown>((v, key) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[key] : undefined), row);
+
+interface Stats { count: number; mean: number; std: number; min: number; median: number; p95: number; p99: number; max: number }
+
+const STATS: (keyof Stats)[] = ['count', 'mean', 'std', 'min', 'median', 'p95', 'p99', 'max'];
+
+/** The statistics of some numbers (std of a sample, percentiles interpolated); null without any */
+const statsOf = (values: number[]): Stats | null => {
+    const n = values.length;
+    if (!n) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    const quantile = (q: number) => {
+        const at = (n - 1) * q;
+        const low = Math.floor(at);
+        const high = Math.min(low + 1, n - 1);
+        return sorted[low] + (sorted[high] - sorted[low]) * (at - low);
+    };
+    const mean = values.reduce((sum, v) => sum + v, 0) / n;
+    const std = n > 1 ? Math.sqrt(values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / (n - 1)) : NaN;
+    return { count: n, mean, std, min: sorted[0], median: quantile(0.5), p95: quantile(0.95), p99: quantile(0.99), max: sorted[n - 1] };
+};
+
+const formatStat = (value: number) => {
+    if (!Number.isFinite(value)) return '—';
+    if (Number.isInteger(value)) return value.toLocaleString();
+    const size = Math.abs(value);
+    if (size >= 1000) return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    return size !== 0 && size < 1e-3 ? value.toExponential(3) : String(+value.toPrecision(5));
+};
+
+/** A table of the statistics of number fields, picked with its gear */
+export const StatsPanel: React.FC<PanelProps<'stats'>> = ({ jrJobId, files, panel, actions }) => {
+    const metrics = useMemo(() => panel.metrics ?? [], [panel.metrics]);
+    const [open, setOpen] = useEditor(actions.onEditor);
+    // a query per event, of the fields it needs
+    const events = useMemo(() => [...new Set(metrics.map((m) => m.event))], [metrics]);
+    const results = useQueries({
+        queries: events.map((event) => {
+            const query = {
+                events: event ? [event] : undefined,
+                fields: [...new Set(metrics.filter((m) => m.event === event).map((m) => m.field))],
+                limit: ROW_LIMIT,
+            };
+            return {
+                queryKey: ['bujang-job-data-rows', jrJobId, query],
+                queryFn: () => getJobDataRows(jrJobId, query),
+                staleTime: 30_000,
+            };
+        }),
+    });
+    const error = results.find((r) => r.error)?.error as ApiError | undefined;
+    const rowsOf = (event: string) => results[events.indexOf(event)]?.data;
+    const truncated = results.some((r) => (r.data?.length ?? 0) >= ROW_LIMIT);
+
+    return (
+        <PanelFrame
+            title={panel.title || 'Stats'}
+            kind="stats"
+            actions={actions}
+            onSettings={() => setOpen(true)}
+            settingsTitle="Pick the fields of the stats"
+            info={<>
+                {results.some((r) => r.isFetching) && <Spinner size="xs" />}
+                {truncated && <Text>first {ROW_LIMIT} rows only</Text>}
+            </>}
+        >
+            {error && (
+                <Alert.Root status="error" mb={2}><Alert.Indicator /><Alert.Description>{error.message}</Alert.Description></Alert.Root>
+            )}
+            {!metrics.length && (
+                <HStack gap={3}>
+                    <Text fontSize="sm" color="var(--color-text-muted)">No field picked.</Text>
+                    <Button size="xs" variant="outline" onClick={() => setOpen(true)}><LuSettings /> Configure</Button>
+                </HStack>
+            )}
+            {metrics.length > 0 && (
+                <Box overflowX="auto">
+                    <Table.Root size="sm" variant="line">
+                        <Table.Header>
+                            <Table.Row>
+                                <Table.ColumnHeader>field</Table.ColumnHeader>
+                                {STATS.map((name) => <Table.ColumnHeader key={name} textAlign="end">{name}</Table.ColumnHeader>)}
+                            </Table.Row>
+                        </Table.Header>
+                        <Table.Body>
+                            {metrics.map((m, i) => {
+                                const rows = rowsOf(m.event);
+                                const stats = rows && statsOf(
+                                    rows.map((r) => valueOf(r, m.field)).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
+                                );
+                                return (
+                                    <Table.Row key={`${i}:${m.event}:${m.field}`}>
+                                        <Table.Cell fontFamily="mono" fontSize="xs" title={`${m.field} of the ${m.event || 'records'} rows`}>
+                                            {m.title || <>{m.field} <Text as="span" color="var(--color-text-muted)">{m.event}</Text></>}
+                                        </Table.Cell>
+                                        {STATS.map((name) => (
+                                            <Table.Cell key={name} fontFamily="mono" fontSize="xs" textAlign="end">
+                                                {stats ? formatStat(stats[name]) : rows ? '—' : ''}
+                                            </Table.Cell>
+                                        ))}
+                                    </Table.Row>
+                                );
+                            })}
+                        </Table.Body>
+                    </Table.Root>
+                </Box>
+            )}
+            {open && (
+                <StatsEditor
+                    files={files}
+                    panel={panel}
+                    onClose={() => setOpen(false)}
+                    onApply={(next) => { setOpen(false); actions.onChange(next); }}
+                />
+            )}
+        </PanelFrame>
+    );
+};
+
+/** The fields of a stats block (its gear): the number fields of every event, and a title for the picked ones */
+const StatsEditor: React.FC<{
+    files: JobData['files'];
+    panel: Extract<OverviewBlock, { kind: 'stats' }>;
+    onClose: () => void;
+    onApply: (panel: OverviewBlock) => void;
+}> = ({ files, panel, onClose, onApply }) => {
+    const [title, setTitle] = useState(panel.title ?? '');
+    const [metrics, setMetrics] = useState<StatsMetric[]>(panel.metrics ?? []);
+    const fields = useMemo(() => {
+        const events = [...new Set(files.flatMap((f) => f.events?.map((e) => e.event) || []))];
+        return events
+            .map((event) => ({ event, names: mergeFields(files, event).filter((f) => f.type === 'number').map((f) => f.name) }))
+            .filter((e) => e.names.length);
+    }, [files]);
+    const same = (m: StatsMetric, event: string, field: string) => m.event === event && m.field === field;
+    const toggle = (event: string, field: string) => setMetrics(
+        metrics.some((m) => same(m, event, field))
+            ? metrics.filter((m) => !same(m, event, field))
+            : [...metrics, { event, field }],
+    );
+    const rename = (i: number, value: string) => setMetrics(metrics.map((m, k) => (
+        k === i ? { event: m.event, field: m.field, ...(value ? { title: value } : {}) } : m
+    )));
+
+    return (
+        <Dialog.Root open onOpenChange={(d) => { if (!d.open) onClose(); }} size="xl" closeOnInteractOutside={false}>
+            <Dialog.Backdrop />
+            <Dialog.Positioner>
+                <Dialog.Content className="bujang-dialog" maxH="88vh" display="flex" flexDirection="column">
+                    <Dialog.Header py={3} px={4} borderBottom="1px solid" borderColor="var(--color-border)">
+                        <Dialog.Title fontSize="md" color="var(--color-text)">Stats</Dialog.Title>
+                    </Dialog.Header>
+                    <Dialog.Body p={4} flex={1} minH={0} overflowY="auto">
+                        <VStack align="stretch" gap={4}>
+                            <VStack align="stretch" gap={0}>
+                                <Text fontSize="xs" color="var(--color-text-muted)">title</Text>
+                                <Input size="sm" w="260px" value={title} onChange={(e) => setTitle(e.target.value)} />
+                            </VStack>
+                            {fields.map(({ event, names }) => (
+                                <Box key={event || '(records)'}>
+                                    <Text fontSize="xs" color="var(--color-text-muted)" mb={1}>{event || '(records)'}</Text>
+                                    <Wrap gap={1}>
+                                        {names.map((name) => (
+                                            <Button
+                                                key={name}
+                                                size="2xs"
+                                                variant={metrics.some((m) => same(m, event, name)) ? 'solid' : 'outline'}
+                                                onClick={() => toggle(event, name)}
+                                            >
+                                                {name}
+                                            </Button>
+                                        ))}
+                                    </Wrap>
+                                </Box>
+                            ))}
+                            {metrics.length > 0 && (
+                                <Box>
+                                    <Text fontSize="xs" color="var(--color-text-muted)" mb={1}>rows of the table, and their names</Text>
+                                    <VStack align="stretch" gap={1}>
+                                        {metrics.map((m, i) => (
+                                            <HStack key={`${m.event}:${m.field}`} gap={2}>
+                                                <Text fontSize="xs" fontFamily="mono" w="260px" truncate title={`${m.event} ${m.field}`}>
+                                                    {m.field} <Text as="span" color="var(--color-text-muted)">{m.event}</Text>
+                                                </Text>
+                                                <Input size="xs" w="220px" placeholder={m.field} value={m.title ?? ''} onChange={(e) => rename(i, e.target.value)} />
+                                                <Button size="2xs" variant="ghost" title="Move up" onClick={() => setMetrics(swapped(metrics, i, -1) ?? metrics)}><LuArrowUp /></Button>
+                                                <Button size="2xs" variant="ghost" title="Move down" onClick={() => setMetrics(swapped(metrics, i, 1) ?? metrics)}><LuArrowDown /></Button>
+                                                <Button size="2xs" variant="ghost" title="Remove" onClick={() => setMetrics(without(metrics, i))}><LuX /></Button>
+                                            </HStack>
+                                        ))}
+                                    </VStack>
+                                </Box>
+                            )}
+                        </VStack>
+                    </Dialog.Body>
+                    <Dialog.Footer py={3} px={4} borderTop="1px solid" borderColor="var(--color-border)">
+                        <Text fontSize="xs" color="var(--color-text-muted)" mr="auto">Applied to the layout of this page: save the layout to keep it.</Text>
+                        <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
+                        <Button
+                            size="sm"
+                            onClick={() => onApply({ kind: 'stats', ...(title.trim() ? { title: title.trim() } : {}), metrics })}
+                            bg="var(--color-primary)"
+                            color="var(--color-primary-text)"
+                            _hover={{ bg: 'var(--color-primary-hover)' }}
+                        >
+                            Apply
+                        </Button>
+                    </Dialog.Footer>
+                </Dialog.Content>
+            </Dialog.Positioner>
+        </Dialog.Root>
+    );
+};
+
+/** The spec of a chart (the panel's, else of its builder fields, else of guessed ones) and its rows */
+const useChart = (jrJobId: string, files: JobData['files'], panel: ChartBlock) => {
     const event = panel.event ?? '';
     const used = useMemo(() => panelFiles(files, panel.files), [files, panel.files]);
     const fields = useMemo(() => mergeFields(used, event), [used, event]);
@@ -195,7 +722,7 @@ export const ChartPanel: React.FC<PanelProps<'chart'>> = ({ jrJobId, files, pane
             : [];
         return {
             files: splitFiles(panel.files),
-            events: event ? [event] : undefined,
+            events: event ? panelEvents(event) : undefined,
             fields: wanted.length ? wanted : undefined,
             require: required.length ? required : undefined,
             limit: ROW_LIMIT,
@@ -209,43 +736,222 @@ export const ChartPanel: React.FC<PanelProps<'chart'>> = ({ jrJobId, files, pane
         staleTime: 30_000,
         placeholderData: (previous) => previous,
     });
+    return { event, spec, fields, ready, rows, isFetching, error };
+};
 
+/** The chart of a block, or why there is none */
+const ChartView: React.FC<{ chart: ReturnType<typeof useChart>; files?: string }> = ({ chart, files }) => (
+    <>
+        {!chart.fields.length && (
+            <Text fontSize="sm" color="var(--color-text-muted)">
+                No <Code>{chart.event || 'records'}</Code> rows in {files ? <Code>{files}</Code> : 'the data files'} of this job.
+            </Text>
+        )}
+        {chart.error && (
+            <Alert.Root status="error" mb={2}><Alert.Indicator /><Alert.Description>{chart.error.message}</Alert.Description></Alert.Root>
+        )}
+        {chart.ready && chart.spec && chart.rows && <VegaChart spec={chart.spec} rows={chart.rows} />}
+    </>
+);
+
+/** A chart of one or several events */
+export const ChartPanel: React.FC<PanelProps<'chart'>> = ({ jrJobId, files, panel, actions }) => {
+    const chart = useChart(jrJobId, files, panel);
+    const [open, setOpen] = useEditor(actions.onEditor);
+    const { event, rows, isFetching } = chart;
     return (
         <PanelFrame
             title={panel.title || event || 'records'}
             kind={event ? `chart · ${event}` : 'chart'}
-            editing={editing}
-            onMove={onMove}
-            onRemove={onRemove}
+            actions={actions}
+            onSettings={() => setOpen(true)}
             info={<>
                 {isFetching && <Spinner size="xs" />}
                 {rows && <Text>{rows.length}{rows.length >= ROW_LIMIT ? '+' : ''} rows</Text>}
             </>}
         >
-            {!fields.length && (
-                <Text fontSize="sm" color="var(--color-text-muted)">
-                    No <Code>{event || 'records'}</Code> rows in {panel.files ? <Code>{panel.files}</Code> : 'the data files'} of this job.
-                </Text>
+            <ChartView chart={chart} files={panel.files} />
+            {open && (
+                <ChartEditor
+                    jrJobId={jrJobId}
+                    files={files}
+                    panel={panel}
+                    spec={chart.spec}
+                    onClose={() => setOpen(false)}
+                    onApply={(next) => { setOpen(false); actions.onChange(next); }}
+                />
             )}
-            {error && (
-                <Alert.Root status="error" mb={2}><Alert.Indicator /><Alert.Description>{error.message}</Alert.Description></Alert.Root>
-            )}
-            {ready && rows && <VegaChart spec={spec} rows={rows} />}
         </PanelFrame>
+    );
+};
+
+const specText = (spec: Record<string, unknown> | null) => JSON.stringify(spec ?? {}, null, 2);
+
+/** The Vega-Lite editor of a chart (its gear): the title, the events, the files and the spec, with a preview */
+const ChartEditor: React.FC<{
+    jrJobId: string;
+    files: JobData['files'];
+    panel: ChartBlock;
+    /** the spec drawn now */
+    spec: Record<string, unknown> | null;
+    onClose: () => void;
+    onApply: (panel: ChartBlock) => void;
+}> = ({ jrJobId, files, panel, spec, onClose, onApply }) => {
+    const [title, setTitle] = useState(panel.title ?? '');
+    const [event, setEvent] = useState(panel.event ?? '');
+    const [paths, setPaths] = useState(panel.files ?? '');
+    const initialText = useMemo(() => specText(spec), []); // eslint-disable-line react-hooks/exhaustive-deps
+    const [text, setText] = useState(initialText);
+
+    const { parsed, problem } = useMemo(() => {
+        try {
+            const value: unknown = JSON.parse(text);
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return { parsed: null, problem: 'expected a JSON object' };
+            return { parsed: value as Record<string, unknown>, problem: null };
+        } catch (err) {
+            return { parsed: null, problem: err instanceof Error ? err.message : String(err) };
+        }
+    }, [text]);
+    // the preview follows the typing with a delay, and keeps the last spec that parses
+    const [preview, setPreview] = useState({ spec: parsed ?? {}, event, files: paths });
+    useEffect(() => {
+        if (!parsed) return undefined;
+        const timer = window.setTimeout(() => setPreview({ spec: parsed, event, files: paths }), 400);
+        return () => window.clearTimeout(timer);
+    }, [parsed, event, paths]);
+    const draft = useMemo<ChartBlock>(
+        () => ({ kind: 'chart', event: preview.event, files: preview.files || undefined, spec: preview.spec }),
+        [preview],
+    );
+    const chart = useChart(jrJobId, files, draft);
+
+    const known = useMemo(
+        () => [...new Set(files.flatMap((f) => f.events?.map((e) => e.event) || []))].filter(Boolean),
+        [files],
+    );
+    const picked = panelEvents(event).filter(Boolean);
+    const toggle = (name: string) =>
+        setEvent((picked.includes(name) ? picked.filter((e) => e !== name) : [...picked, name]).join(','));
+
+    const apply = () => {
+        if (!parsed) return;
+        const { title: _title, event: _event, files: _files, spec: _spec, ...fields } = panel;
+        onApply({
+            // a spec left as drawn: the builder fields of the panel stay
+            ...(text === initialText && !panel.spec ? fields : { kind: 'chart' as const, spec: parsed }),
+            ...(title.trim() ? { title: title.trim() } : {}),
+            event,
+            ...(paths.trim() ? { files: paths.trim() } : {}),
+        });
+    };
+
+    return (
+        <Dialog.Root
+            open
+            onOpenChange={(d) => { if (!d.open) onClose(); }}
+            size="cover"
+            // Escape closes Monaco's own widgets
+            closeOnEscape={false}
+            closeOnInteractOutside={false}
+        >
+            <Dialog.Backdrop />
+            <Dialog.Positioner>
+                <Dialog.Content className="bujang-dialog" maxW="1500px" h="min(860px, 92vh)" display="flex" flexDirection="column">
+                    <Dialog.Header py={3} px={4} borderBottom="1px solid" borderColor="var(--color-border)">
+                        <Dialog.Title fontSize="md" color="var(--color-text)">Vega-Lite chart</Dialog.Title>
+                    </Dialog.Header>
+                    <Dialog.Body p={4} flex={1} minH={0} overflowY="auto">
+                        <Wrap gap={3} mb={3} align="end">
+                            <VStack align="stretch" gap={0}>
+                                <Text fontSize="xs" color="var(--color-text-muted)">title</Text>
+                                <Input size="sm" w="220px" value={title} onChange={(e) => setTitle(e.target.value)} />
+                            </VStack>
+                            <VStack align="stretch" gap={0}>
+                                <Text fontSize="xs" color="var(--color-text-muted)">files (paths or globs, all when empty)</Text>
+                                <Input size="sm" w="260px" placeholder="output/*.jsonl" value={paths} onChange={(e) => setPaths(e.target.value)} />
+                            </VStack>
+                            <VStack align="stretch" gap={0}>
+                                <Text fontSize="xs" color="var(--color-text-muted)">events (the rows have theirs as "type")</Text>
+                                <Wrap gap={1}>
+                                    {[...new Set([...known, ...picked])].map((name) => (
+                                        <Button key={name} size="xs" variant={picked.includes(name) ? 'solid' : 'outline'} onClick={() => toggle(name)}>
+                                            {name}
+                                        </Button>
+                                    ))}
+                                </Wrap>
+                            </VStack>
+                        </Wrap>
+                        <Flex gap={4} direction={{ base: 'column', lg: 'row' }}>
+                            <Box flex="1" minW={0}>
+                                <Text fontSize="xs" color="var(--color-text-muted)" mb={1}>Vega-Lite spec (data: the dataset "rows")</Text>
+                                <MonacoEditor value={text} onChange={setText} language="json" height="480px" />
+                                {problem && <Text fontSize="xs" color="var(--color-status-failed)" mt={1}>{problem}</Text>}
+                            </Box>
+                            <Box flex="1" minW={0}>
+                                <HStack gap={2} mb={1} fontSize="xs" color="var(--color-text-muted)">
+                                    <Text>Preview</Text>
+                                    {chart.isFetching && <Spinner size="xs" />}
+                                    {chart.rows && <Text>{chart.rows.length} rows</Text>}
+                                </HStack>
+                                <ChartView chart={chart} files={preview.files} />
+                                <Text fontSize="xs" color="var(--color-text-muted)" mt={2}>
+                                    Fields: {chart.fields.map((f) => f.name).join(', ') || '—'}
+                                </Text>
+                            </Box>
+                        </Flex>
+                    </Dialog.Body>
+                    <Dialog.Footer py={3} px={4} borderTop="1px solid" borderColor="var(--color-border)">
+                        <Text fontSize="xs" color="var(--color-text-muted)" mr="auto">Applied to the layout of this page: save the layout to keep it.</Text>
+                        <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
+                        <Button
+                            size="sm"
+                            onClick={apply}
+                            disabled={!parsed}
+                            bg="var(--color-primary)"
+                            color="var(--color-primary-text)"
+                            _hover={{ bg: 'var(--color-primary-hover)' }}
+                        >
+                            Apply
+                        </Button>
+                    </Dialog.Footer>
+                </Dialog.Content>
+            </Dialog.Positioner>
+        </Dialog.Root>
     );
 };
 
 const SOURCE_TEXT: Record<JobOverviewLayout['source']['kind'], string> = {
     experiment: 'saved for the experiment',
     script: 'saved for the script',
+    file: 'from the file',
     plugin: 'from the plugin',
     setting: 'the default layout (settings)',
     default: 'the built-in layout',
 };
 
-/** Where the layout comes from, and the buttons to edit, save and reset it */
+/** The layout shown: the one of the job, or the built-in explorer of its data */
+export type OverviewView = 'job' | 'explore';
+
+type LayoutSource = JobOverviewLayout['source'];
+
+export const layoutKeyOf = (source: LayoutSource) => `${source.kind}:${source.name ?? ''}`;
+
+/** A layout in the list: the name of its file, or what it was saved for */
+const layoutLabel = ({ kind, name }: LayoutSource) => {
+    if (kind === 'default') return 'Built-in';
+    if (kind === 'setting') return 'Default (settings)';
+    if (kind === 'file') return (name ?? '').split('/').pop();
+    return `${kind}: ${name}`;
+};
+
+/** The choice of the layout, where it comes from, and the buttons to edit, save and reset it */
 export const LayoutBar: React.FC<{
     found: JobOverviewLayout;
+    /** where the layout shown comes from */
+    source: LayoutSource;
+    view: OverviewView;
+    /** `layout`: the key of the layout to show */
+    onView: (view: OverviewView, layout?: string) => void;
     dirty: boolean;
     editing: boolean;
     saving: boolean;
@@ -253,8 +959,8 @@ export const LayoutBar: React.FC<{
     onSave: (target: 'experiment' | 'script' | 'default') => void;
     onDiscard: () => void;
     onReset: () => void;
-}> = ({ found, dirty, editing, saving, onEdit, onSave, onDiscard, onReset }) => {
-    const { source, keys } = found;
+}> = ({ found, source, view, onView, dirty, editing, saving, onEdit, onSave, onDiscard, onReset }) => {
+    const { keys } = found;
     const saved = source.kind === 'experiment' || source.kind === 'script';
     return (
         <Card.Root {...cardProps}>
@@ -262,15 +968,34 @@ export const LayoutBar: React.FC<{
                 <Wrap gap={2} align="center" justify="space-between">
                     <HStack gap={2} fontSize="sm">
                         <Text fontWeight="semibold">Layout</Text>
+                        <NativeSelect.Root size="xs" w="220px">
+                            <NativeSelect.Field
+                                value={view === 'explore' ? 'explore' : layoutKeyOf(source)}
+                                onChange={(e) => (e.target.value === 'explore' ? onView('explore') : onView('job', e.target.value))}
+                                aria-label="Layout"
+                            >
+                                {found.layouts.map((entry, i) => (
+                                    <option key={layoutKeyOf(entry.source)} value={layoutKeyOf(entry.source)}>
+                                        {entry.label ?? layoutLabel(entry.source)}{i === 0 ? ' (this job)' : ''}
+                                    </option>
+                                ))}
+                                <option value="explore">Explore data</option>
+                            </NativeSelect.Field>
+                            <NativeSelect.Indicator />
+                        </NativeSelect.Root>
                         <Text color="var(--color-text-muted)">
-                            {SOURCE_TEXT[source.kind]} {source.name && <Code>{source.name}</Code>}
+                            {view === 'job'
+                                ? <>{SOURCE_TEXT[source.kind]} {source.name && <Code>{source.name}</Code>}</>
+                                : 'plot the data of the job, and add the charts to its layout'}
                         </Text>
                         {dirty && <Badge size="xs" colorPalette="orange">not saved</Badge>}
                     </HStack>
                     <Wrap gap={1}>
-                        <Button size="xs" variant={editing ? 'solid' : 'outline'} onClick={() => onEdit(!editing)}>
-                            {editing ? 'Done' : 'Edit'}
-                        </Button>
+                        {view === 'job' && (
+                            <Button size="xs" variant={editing ? 'solid' : 'outline'} onClick={() => onEdit(!editing)}>
+                                {editing ? 'Done' : 'Edit'}
+                            </Button>
+                        )}
                         {dirty && (
                             <>
                                 {keys.experiment && (
@@ -290,7 +1015,7 @@ export const LayoutBar: React.FC<{
                                 <Button size="xs" variant="ghost" onClick={onDiscard}>Discard</Button>
                             </>
                         )}
-                        {saved && !dirty && (
+                        {view === 'job' && saved && !dirty && (
                             <Button size="xs" variant="ghost" loading={saving} onClick={onReset}
                                 title={`Remove the layout saved for the ${source.kind} ${source.name}`}>
                                 Reset
@@ -303,39 +1028,166 @@ export const LayoutBar: React.FC<{
     );
 };
 
+/** A new Vega-Lite block: the first plotted event of the job, its fields guessed */
+const newChart = (files: JobData['files']): OverviewBlock => {
+    const events = files.flatMap((f) => f.events || []);
+    const event = (events.find((e) => e.role === 'metric') ?? events[0])?.event ?? '';
+    const fields = mergeFields(files, event);
+    const map = new Map([...fields, ...FILE_FIELDS].map((f) => [f.name, f]));
+    const spec = buildSpec(guessBuilder(fields, filesWithEvent(files, event).length > 1), map);
+    return { kind: 'chart', title: 'Vega-Lite', event, spec };
+};
+
+/** `list` with the items i and i + by exchanged; null when there is no i + by */
+const swapped = <T, >(list: T[], i: number, by: number): T[] | null => {
+    const j = i + by;
+    if (j < 0 || j >= list.length) return null;
+    const out = [...list];
+    [out[i], out[j]] = [out[j], out[i]];
+    return out;
+};
+
+const replaced = <T, >(list: T[], i: number, item: T): T[] => list.map((x, k) => (k === i ? item : x));
+const without = <T, >(list: T[], i: number): T[] => list.filter((_, k) => k !== i);
+
+const AddButtons: React.FC<{ files: JobData['files']; blocks: OverviewBlock[]; onAdd: (block: OverviewBlock) => void; children?: React.ReactNode }> = ({ files, blocks, onAdd, children }) => (
+    <Wrap gap={1}>
+        <Button size="2xs" variant="outline" onClick={() => onAdd(newChart(files))}><LuPlus /> Vega-Lite</Button>
+        {blocks.map((block) => (
+            <Button key={block.title} size="2xs" variant="outline" onClick={() => onAdd(block)}>
+                <LuPlus /> {block.title}
+            </Button>
+        ))}
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'artifacts', title: 'Artifacts' })}><LuPlus /> Artifacts</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'files', title: 'Files' })}><LuPlus /> Files</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'stats', title: 'Stats' })}><LuPlus /> Stats</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'logs', title: 'Logs' })}><LuPlus /> Logs</Button>
+        {children}
+    </Wrap>
+);
+
+/** Most columns of a columns panel (MAX_COLUMNS of the server) */
+const MAX_COLUMNS = 6;
+
 /** The panels of a layout */
 export const LayoutPanels: React.FC<{
     jrJobId: string;
     files: JobData['files'];
     layout: OverviewLayout;
+    /** the charts of the built-in layout */
+    available: OverviewBlock[];
     editing: boolean;
     onChange: (layout: OverviewLayout) => void;
-}> = ({ jrJobId, files, layout, editing, onChange }) => {
-    const move = (i: number, by: number) => {
-        const j = i + by;
-        if (j < 0 || j >= layout.panels.length) return;
-        const panels = [...layout.panels];
-        [panels[i], panels[j]] = [panels[j], panels[i]];
-        onChange({ panels });
+    onEditor: (open: boolean) => void;
+}> = ({ jrJobId, files, layout, available, editing, onChange, onEditor }) => {
+    const { panels } = layout;
+    const setPanels = (next: OverviewPanel[] | null) => next && onChange({ panels: next });
+    const setColumns = (i: number, columns: OverviewBlock[][]) => setPanels(replaced(panels, i, { kind: 'columns', columns }));
+
+    const block = (panel: OverviewBlock, key: string, actions: BlockActions) => {
+        // a block edited or moved starts again (its filters, its rows)
+        const id = `${key}:${JSON.stringify(panel)}`;
+        if (panel.kind === 'artifacts') {
+            return <ArtifactPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
+        }
+        if (panel.kind === 'stats') {
+            return <StatsPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
+        }
+        if (panel.kind === 'files') {
+            return <FilesPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
+        }
+        return panel.kind === 'logs'
+            ? <LogPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />
+            : <ChartPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
     };
-    const remove = (i: number) => onChange({ panels: layout.panels.filter((_, k) => k !== i) });
-    if (!layout.panels.length) {
-        return (
-            <Text fontSize="sm" color="var(--color-text-muted)">
-                The layout has no panel: add charts from the explorer below.
-            </Text>
-        );
-    }
+
+    const columnsPanel = (columns: OverviewBlock[][], i: number) => (
+        <Box
+            key={`columns-${i}`}
+            {...(editing ? { border: '1px dashed', borderColor: 'var(--color-border)', borderRadius: 'md', p: 2 } : {})}
+        >
+            {editing && (
+                <HStack justify="space-between" mb={2}>
+                    <HStack gap={2}>
+                        <Text fontSize="xs" color="var(--color-text-muted)">{columns.length} column{columns.length > 1 ? 's' : ''}</Text>
+                        <Button size="2xs" variant="outline" disabled={columns.length >= MAX_COLUMNS} onClick={() => setColumns(i, [...columns, []])}>
+                            <LuPlus /> Column
+                        </Button>
+                    </HStack>
+                    <HStack gap={0}>
+                        <Button size="2xs" variant="ghost" onClick={() => setPanels(swapped(panels, i, -1))} title="Move up"><LuArrowUp /></Button>
+                        <Button size="2xs" variant="ghost" onClick={() => setPanels(swapped(panels, i, 1))} title="Move down"><LuArrowDown /></Button>
+                        <Button size="2xs" variant="ghost" onClick={() => setPanels(without(panels, i))} title="Remove the columns and their blocks">
+                            <LuX />
+                        </Button>
+                    </HStack>
+                </HStack>
+            )}
+            {/* one under the other on a narrow page */}
+            <Flex gap={4} direction={{ base: 'column', lg: 'row' }} align="stretch">
+                {columns.map((blocks, c) => {
+                    const setColumn = (next: OverviewBlock[] | null) => next && setColumns(i, replaced(columns, c, next));
+                    return (
+                        <VStack key={c} flex="1" minW={0} align="stretch" gap={4}>
+                            {blocks.map((panel, b) => block(panel, `${i}.${c}.${b}`, {
+                                editing,
+                                onEditor,
+                                onMove: (by) => setColumn(swapped(blocks, b, by)),
+                                onRemove: () => setColumn(without(blocks, b)),
+                                onShift: (by) => {
+                                    if (!columns[c + by]) return;
+                                    setColumns(i, columns.map((list, k) => {
+                                        if (k === c) return without(list, b);
+                                        return k === c + by ? [...list, panel] : list;
+                                    }));
+                                },
+                                onChange: (next) => setColumn(replaced(blocks, b, next)),
+                            }))}
+                            {editing && (
+                                <HStack justify="space-between">
+                                    <AddButtons files={files} blocks={available} onAdd={(added) => setColumn([...blocks, added])} />
+                                    {columns.length > 1 && (
+                                        <Button size="2xs" variant="ghost" onClick={() => setColumns(i, without(columns, c))} title="Remove the column and its blocks">
+                                            <LuX /> Column
+                                        </Button>
+                                    )}
+                                </HStack>
+                            )}
+                        </VStack>
+                    );
+                })}
+            </Flex>
+        </Box>
+    );
+
     return (
         <VStack align="stretch" gap={4}>
-            {layout.panels.map((panel, i) => {
-                const props = { jrJobId, files, editing, onMove: (by: number) => move(i, by), onRemove: () => remove(i) };
-                // a panel edited or moved starts again (its filters, its rows)
-                const key = `${i}:${JSON.stringify(panel)}`;
-                return panel.kind === 'logs'
-                    ? <LogPanel key={key} {...props} panel={panel} />
-                    : <ChartPanel key={key} {...props} panel={panel} />;
-            })}
+            {!panels.length && (
+                <Text fontSize="sm" color="var(--color-text-muted)">
+                    The layout has no panel: add some with Edit, or charts from the Explore data layout.
+                </Text>
+            )}
+            {panels.map((panel, i) => (
+                panel.kind === 'columns'
+                    ? columnsPanel(panel.columns, i)
+                    : block(panel, String(i), {
+                        editing,
+                        onEditor,
+                        onMove: (by) => setPanels(swapped(panels, i, by)),
+                        onRemove: () => setPanels(without(panels, i)),
+                        onSplit: () => setColumns(i, [[panel], []]),
+                        onChange: (next) => setPanels(replaced(panels, i, next)),
+                    })
+            ))}
+            {editing && (
+                <AddButtons files={files} blocks={available} onAdd={(added) => setPanels([...panels, added])}>
+                    {[2, 3].map((n) => (
+                        <Button key={n} size="2xs" variant="outline" onClick={() => setPanels([...panels, { kind: 'columns', columns: Array.from({ length: n }, () => []) }])}>
+                            <LuPlus /> {n} columns
+                        </Button>
+                    ))}
+                </AddButtons>
+            )}
         </VStack>
     );
 };

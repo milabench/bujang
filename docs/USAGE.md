@@ -30,7 +30,7 @@ or, next to a checkout, in the host's `pyproject.toml`:
 bujang = { path = "../bujang", editable = true }
 ```
 
-Extras: `flask` (the Flask adapter), `mila` (`contrib/bujang-mila`), `mcp` (`requests`, for the standalone MCP process), `dev`. `fastapi` and `server` are kept as empty extras: the server is installed by default.
+Extras: `flask` (the Flask adapter), `mila` (`contrib/bujang-mila`), `instrumentation` (voir, the GPU monitoring of the job scripts), `mcp` (`requests`, for the standalone MCP process), `dev`. `fastapi` and `server` are kept as empty extras: the server is installed by default.
 
 ## Run the default server
 
@@ -81,20 +81,24 @@ Plugins can ship the `~/.ssh/config` entries of their clusters. `bujang ssh` man
 ```bash
 bujang ssh show    --plugin mila                    # print the block
 bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2
-bujang ssh install --plugin mila --dedupe           # also drop older Host entries for the same aliases
 bujang ssh remove  --plugin mila                    # undo
 bujang ssh test    [CLUSTER ...] [--json]           # connect to each cluster, read only
 ```
 
 * `install` writes the block between `# >>> bujang:<plugin> <version> ...` / `# <<< bujang:<plugin> <<<`
-  anchors, and replaces it in place on the next install (an update). The placeholder values are
-  remembered in the block (`# bujang-vars:`), prompted for on a terminal, an error otherwise.
+  anchors, at the end of the file, and replaces it on the next install (an update). The placeholder values
+  are remembered in the block (`# bujang-vars:`), else read in your own entries (the `User` of these hosts,
+  when they agree), prompted for on a terminal, an error otherwise.
 * Every write backs the file up first (`<file>.bujang-<YYYYmmdd-HHMMSS>.bak`, `--no-backup` to skip),
   prints the diff (`--dry-run`: only the diff), keeps the file mode, line endings and everything
   outside the anchors, and checks each alias with `ssh -G`.
-* ssh uses the first value it finds: a `Host` entry above the block with the same alias wins over
-  bujang's. `install` warns about each one; `--dedupe` removes those aliases (never wildcards,
-  `Match` or `Include` lines).
+* **Your own entries win** and are never edited nor removed: the block stays after them (ssh uses the first
+  value it finds for each option; an update moves the block back to the end), and leaves out the options
+  they set for a host, so that yours is the only `IdentityFile` offered. A host of yours with another
+  alias but the same `HostName` and `Port` counts too: its options are copied in the block, before the
+  plugin's (not its forwards), and refreshed by the next install. `install` and the Settings page tell,
+  per host, which options are yours. A bare `Host *` still applies, but is not part of the merge;
+  `Match` sections and `Include`d files are not read. `--dedupe` removes other copies of the block.
 * `test` checks, for every cluster and ssh executor host (data movers): an open ControlMaster
   connection (`ssh -O check`), a connection without prompts (BatchMode; auth / MFA, host key, DNS,
   timeout and refused are told apart), the Slurm commands and the remote workdir. Exit code 0 when

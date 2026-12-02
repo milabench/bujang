@@ -770,8 +770,19 @@ export interface SshPluginStatus {
     values: Record<string, string>;
     line: number | null;
     duplicates: number;
-    /** Host entries outside the block with the same alias (ssh uses the first one). */
-    conflicts: { alias: string; line: number; text: string }[];
+    /** Placeholder values read in the user's own entries. */
+    inferred: Record<string, string>;
+    /** How each host merges with the user's entries. */
+    hosts: SshHostMerge[];
+}
+
+/** Where the options of a host come from: the user's own entries win */
+export interface SshHostMerge {
+    alias: string;
+    /** the alias of the user it is merged with (the same, or another one of the same machine), null: none */
+    source: string | null;
+    yours: Record<string, string>;
+    plugin: Record<string, string>;
 }
 
 export interface SshSettings {
@@ -801,6 +812,7 @@ export interface SshPlan {
     messages: string[];
     warnings: string[];
     aliases: string[];
+    hosts: SshHostMerge[];
     base: string;
     // install / remove only
     backup?: string | null;
@@ -926,12 +938,23 @@ export interface JobDataField {
     values?: string[] | null;
 }
 
-/** A panel of the Overview tab: the log view, or a chart of an event */
-export type OverviewPanel =
+/** A row of a stats block: a number field of an event */
+export interface StatsMetric {
+    event: string;
+    field: string;
+    title?: string;
+}
+
+/** A block of the Overview tab: the log view, the media of the artifact folders, or a chart (Vega-Lite) of one or several events */
+export type OverviewBlock =
+    | { kind: 'artifacts'; title?: string; files?: string }
+    | { kind: 'files'; title?: string }
+    | { kind: 'stats'; title?: string; metrics?: StatsMetric[] }
     | { kind: 'logs'; title?: string; levels?: string[]; files?: string }
     | {
         kind: 'chart';
         title?: string;
+        /** comma separated events; the rows have theirs as `type` */
         event?: string;
         /** comma separated paths or globs, relative to the job folder */
         files?: string;
@@ -949,6 +972,9 @@ export type OverviewPanel =
         zero?: boolean;
     };
 
+/** A panel of the Overview tab: a block, or columns of blocks side by side */
+export type OverviewPanel = OverviewBlock | { kind: 'columns'; columns: OverviewBlock[][] };
+
 export interface OverviewLayout {
     panels: OverviewPanel[];
 }
@@ -958,8 +984,14 @@ export type OverviewScope = 'experiment' | 'script';
 /** GET /jobs/<jr>/overview/layout */
 export interface JobOverviewLayout {
     layout: OverviewLayout;
-    /** where it comes from: saved for the experiment / script, a plugin, the setting, the built-in one */
-    source: { kind: OverviewScope | 'plugin' | 'setting' | 'default'; name: string | null };
+    /** every layout the page can show, the one of the job first */
+    layouts: { layout: OverviewLayout; source: JobOverviewLayout['source']; label: string | null }[];
+    /** the name its layout file gives it */
+    label: string | null;
+    /** where it comes from: saved for the experiment / script, a layout file, a plugin, the setting, the built-in one */
+    source: { kind: OverviewScope | 'file' | 'plugin' | 'setting' | 'default'; name: string | null };
+    /** the charts of the built-in layout, to add to this one */
+    blocks: OverviewBlock[];
     /** what a layout can be saved for */
     keys: { experiment: string | null; script: string };
 }

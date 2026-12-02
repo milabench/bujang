@@ -23,7 +23,7 @@ import {
 import { toaster } from '../toast';
 import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil } from 'react-icons/lu';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles } from '../api';
+import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles, getSlurmClusters } from '../api';
 import { JobSubmissionForm } from './JobSubmit';
 import type { JobSubmissionInitialData } from './JobSubmit';
 import { LogDisplay } from './LogDisplay';
@@ -355,6 +355,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
     const handleRefresh = () => {
         refetchStatus();
         queryClient.invalidateQueries({ queryKey: ['slurm-job-logs'] });
+        queryClient.invalidateQueries({ queryKey: ['bujang-job-data', jrJobId] });
         queryClient.invalidateQueries({ queryKey: ['slurm-cluster-status'] });
         setCountdown(30);
         toaster.create({
@@ -476,8 +477,9 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                     duration: 5000,
                 });
 
-                // Refresh the logs after sync
+                // Refresh the logs and the overview after sync
                 queryClient.invalidateQueries({ queryKey: ['slurm-job-logs'] });
+                queryClient.invalidateQueries({ queryKey: ['bujang-job-data', jrJobId] });
             } else {
                 toaster.create({
                     title: 'Early Sync Failed',
@@ -518,6 +520,14 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         staleTime: 300000,
     });
 
+    const { data: clusters } = useQuery({
+        queryKey: ['slurm-clusters'],
+        queryFn: getSlurmClusters,
+        enabled: isEditModalOpen,
+        refetchOnWindowFocus: false,
+        staleTime: 600000,
+    });
+
     const handleEditResubmit = async () => {
         if (!jrJobId) return;
 
@@ -533,7 +543,9 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 });
                 return;
             }
+            const { cluster } = jobClusterData ?? await getSlurmJobCluster(jrJobId);
             setEditInitialData({
+                cluster,
                 script: data.script,
                 job_name: data.job_name,
                 sbatch_args: data.sbatch_args,
@@ -796,7 +808,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 {/* Logs Display - the logs are local files, show them even when the status could not be fetched */}
                 {activeTab === 'overview' && jrJobId && (
                     <Box flex="1" minH={0} overflowY="auto">
-                        <JobDataOverview jrJobId={jrJobId} />
+                        <JobDataOverview jrJobId={jrJobId} live={!!jobStatus && !isJobTerminal} />
                     </Box>
                 )}
 
@@ -864,6 +876,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                             <JobSubmissionForm
                                 templates={templateNames}
                                 profiles={profiles || []}
+                                clusters={clusters || []}
                                 activeJobs={[]}
                                 onClose={handleEditModalClose}
                                 initialData={editInitialData}

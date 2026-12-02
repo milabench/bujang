@@ -1,0 +1,328 @@
+"""Timings of a training loop, as events: where each batch spends its time, the throughput, the laps.
+
+::
+
+    from bujang.instrumentation import TimedDataset, TimedIterator
+
+    loader = DataLoader(TimedDataset(dataset), ...)   # optional: the loading, in the workers
+    loader = TimedIterator(loader, device=device)
+    for epoch in range(epochs):
+        for x, y in loader:
+            ...
+        loader.record_lap("epoch_end")
+
+Events (times in epoch seconds, durations in seconds):
+
+* ``span``: what took the time from ``start`` to ``end``, a bar of a Gantt chart. ``name``: "init" (the
+  iterator is created and its first batch fetched), "next" (waiting for a batch), "work" (the body of the
+  loop, on the device), "load" (a batch made by a worker, with `TimedDataset`)
+* ``rate``: the throughput of a batch, ``rate`` items/s between ``start`` and ``end`` (wait included)
+* ``lap``: the code went through a point, ``elapsed`` seconds after the creation of the iterator
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from .logs import JsonlWriter, default_path, event
+
+
+class CPUEvent:
+    """The part of `torch.cuda.Event` used here, on the clock of the CPU"""
+
+    def __init__(self, enable_timing: bool = True):
+        self._time = 0.0
+
+    def record(self):
+        self._time = time.time()
+
+    def synchronize(self):
+        pass
+
+    def elapsed_time(self, end: CPUEvent) -> float:
+        return (end._time - self._time) * 1000
+
+
+def default_event() -> Callable:
+    """`torch.cuda.Event` (or the one of another accelerator) when the script uses it, else `CPUEvent`"""
+    torch = sys.modules.get("torch")
+    for name in ("cuda", "xpu"):
+        backend = getattr(torch, name, None)
+        if backend is not None and backend.is_available():
+            return backend.Event
+    return CPUEvent
+
+
+def _sync():
+    torch = sys.modules.get("torch")
+    for name in ("cuda", "xpu"):
+        backend = getattr(torch, name, None)
+        if backend is not None and backend.is_available():
+            backend.synchronize()
+
+
+def _dist():
+    """torch.distributed when the process group is up, else None"""
+    dist = getattr(sys.modules.get("torch"), "distributed", None)
+    return dist if dist is not None and dist.is_available() and dist.is_initialized() else None
+
+
+@dataclass
+class _Batch:
+    id: int
+    size: int
+    # waiting for it, on the clock of the CPU
+    wait: tuple[float, float] | None
+    # on the device: the end of the previous batch, the start and the end of the body of the loop
+    previous: Any
+    start: Any
+    end: Any
+
+
+class TimedIterator:
+    """Time the body of a loop over `loader`.
+
+    The timings are device events (`torch.cuda.Event`): nothing is synchronized during the epoch. They are
+    read and written at its end, outside of what is measured. With torch.distributed the size of a batch is
+    the sum over the processes, and only rank 0 writes; every process has to iterate over its own
+    TimedIterator.
+
+    loader: the DataLoader, or any iterable of batches
+    event_fn: makes a device event (`torch.cuda.Event`, ...), found when None
+    rank: of this process, the one of torch.distributed when None
+    device: where the batch sizes are reduced, needed with torch.distributed
+    earlystop: stop the iteration after that many batches
+    push: called with (type, values) for each event, `bujang.instrumentation.event` by default
+    batch_size_fn: the number of items of a batch, found when None
+    task: "train", "validation", ...
+    max_spans: batches whose spans are written (the rates are written for all), None: every batch
+    """
+
+    def __init__(
+        self,
+        loader,
+        event_fn: Callable | None = None,
+        rank: int | None = None,
+        push: Callable[[str, dict], None] = event,
+        device=None,
+        earlystop: int | None = None,
+        batch_size_fn: Callable[[Any], int] | None = None,
+        task: str = "train",
+        max_spans: int | None = 2000,
+    ):
+        self.loader = loader
+        self.event_fn = event_fn or default_event()
+        dist = _dist()
+        if dist is not None and device is None:
+            raise ValueError("TimedIterator: device is required with torch.distributed")
+        self.rank = rank if rank is not None else dist.get_rank() if dist is not None else 0
+        self.push = push
+        self.device = device
+        self.earlystop = earlystop
+        self.batch_size_fn = batch_size_fn
+        self.task = task
+        self.max_spans = max_spans
+
+        self.created = time.time()
+        self.batch_id = 0
+        self._laps: list[tuple[str, float]] = []
+        self._batches: list[_Batch] = []
+        self._init: tuple[float, float] | None = None
+        self._anchor: tuple[Any, float] | None = None
+        self._current = None
+
+    def __getattr__(self, name):
+        if name == "loader":  # not set yet (copy, pickle)
+            raise AttributeError(name)
+        return getattr(self.loader, name)
+
+    def __len__(self):
+        return len(self.loader)
+
+    def record_lap(self, name: str) -> None:
+        """The code went through the point `name`; written at the end of the epoch, at once between two"""
+        self._laps.append((name, time.time()))
+        if self._current is None:
+            self._push_laps()
+
+    def _push_laps(self) -> None:
+        laps, self._laps = self._laps, []
+        for name, at in laps if self.rank == 0 else ():
+            self._write("lap", name=name, at=at, elapsed=at - self.created)
+
+    def is_done(self) -> bool:
+        return self.earlystop is not None and self.batch_id >= self.earlystop
+
+    def _event(self):
+        e = self.event_fn(enable_timing=True)
+        e.record()
+        return e
+
+    def __iter__(self):
+        self.record_lap("iter_create")
+        start = time.time()
+        iterator = iter(self.loader)
+        # slow (the workers start), and not what a batch takes: not part of the first one
+        first = [batch for batch in [next(iterator, self)] if batch is not self]
+        self._init = (start, time.time())
+        self._current = iterator
+        return self._wrapped(iterator, first)
+
+    def _wrapped(self, iterator, first: list):
+        self.record_lap("iter_start")
+        _sync()
+        # the device events on the clock of the CPU: this one happens now
+        previous = self._event()
+        self._anchor = (previous, time.time())
+        finished = False
+        try:
+            # a newer iterator took over: this one is done
+            while self._current is iterator and not self.is_done():
+                wait = None
+                if first:
+                    batch = first.pop()
+                else:
+                    begin = time.time()
+                    try:
+                        batch = next(iterator)
+                    except StopIteration:
+                        break
+                    wait = (begin, time.time())
+                size = self.batch_size(batch)
+                start = self._event()
+                yield batch
+                end = self._event()
+                self._batches.append(_Batch(self.batch_id, size, wait, previous, start, end))
+                previous = end
+                self.batch_id += 1
+            finished = True
+        finally:
+            self.record_lap("iter_end")
+            # left by a break or an error: the other processes may not be there to reduce with
+            self._push(reduce=finished)
+            self._push_laps()
+            if self._current is iterator:
+                self._current = None
+
+    def batch_size(self, batch) -> int:
+        if self.batch_size_fn is not None:
+            return self.batch_size_fn(batch)
+        if isinstance(batch, dict):
+            batch = next(iter(batch.values()), ())
+        elif isinstance(batch, (list, tuple)) and batch:
+            batch = batch[0]
+        try:
+            return len(batch)
+        except TypeError:
+            return 0
+
+    def _sizes(self, batches: list[_Batch], reduce: bool) -> list[int]:
+        """The sizes of the batches over every process"""
+        sizes = [b.size for b in batches]
+        dist = _dist()
+        if dist is None or not sizes:
+            return sizes
+        if not reduce:
+            return [size * dist.get_world_size() for size in sizes]
+        tensor = sys.modules["torch"].tensor(sizes, dtype=sys.modules["torch"].int64, device=self.device)
+        dist.reduce(tensor, dst=0)
+        return tensor.tolist()
+
+    def _push(self, reduce: bool) -> None:
+        batches, self._batches = self._batches, []
+        init, self._init = self._init, None
+        sizes = self._sizes(batches, reduce)
+        if self.rank != 0:
+            return
+        _sync()
+        origin, origin_time = self._anchor
+
+        def wall(e):
+            return origin_time + origin.elapsed_time(e) / 1000
+
+        if init is not None:
+            self._span("init", *init)
+        for batch, size in zip(batches, sizes):
+            batch.end.synchronize()
+            previous, start, end = wall(batch.previous), wall(batch.start), wall(batch.end)
+            elapsed = end - previous
+            self._write(
+                "rate",
+                batch=batch.id,
+                batch_size=size,
+                rate=size / elapsed if elapsed > 0 else 0.0,
+                units="items/s",
+                elapsed=elapsed,
+                start=previous,
+                end=end,
+            )
+            if self.max_spans is None or batch.id < self.max_spans:
+                if batch.wait is not None:
+                    self._span("next", *batch.wait, batch=batch.id)
+                self._span("work", start, end, batch=batch.id)
+
+    def _span(self, name: str, start: float, end: float, **values) -> None:
+        self._write("span", name=name, start=start, end=end, seconds=end - start, **values)
+
+    def _write(self, type: str, **values) -> None:
+        self.push(type, {"task": self.task, **values})
+
+
+class TimedDataset:
+    """A map style dataset whose loading is timed, in the workers of the DataLoader: a "load" span per batch.
+
+    Each worker writes its own file (``load.<task>.w<worker>.jsonl``). `max_spans`: per worker (per epoch
+    when the workers are not persistent).
+    """
+
+    def __init__(self, dataset, task: str = "train", max_spans: int | None = 1000):
+        self.dataset = dataset
+        self.task = task
+        self.max_spans = max_spans
+        self._count = 0
+        self._writer: tuple[int, JsonlWriter] | None = None
+
+    def __getattr__(self, name):
+        if name == "dataset" or name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self.dataset, name)
+
+    def __getstate__(self):
+        # the workers open their own file
+        return {**self.__dict__, "_writer": None}
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def __getitem__(self, index):
+        return self.dataset[index]
+
+    def __getitems__(self, indices):
+        """The samples of a batch (what a DataLoader calls)"""
+        start = time.time()
+        many = getattr(self.dataset, "__getitems__", None)
+        samples = many(indices) if many is not None else [self.dataset[i] for i in indices]
+        end = time.time()
+        if self.max_spans is None or self._count < self.max_spans:
+            self._count += 1
+            data = getattr(sys.modules.get("torch"), "utils", None)
+            info = data.data.get_worker_info() if data is not None and hasattr(data, "data") else None
+            worker = info.id if info is not None else 0
+            # not the writer of the process it was forked from
+            if self._writer is None or self._writer[0] != os.getpid():
+                self._writer = (os.getpid(), JsonlWriter(default_path(f"load.{self.task}.w{worker}")))
+            self._writer[1].event(
+                "span",
+                {"task": self.task, "name": "load", "worker": worker, "start": start, "end": end},
+                seconds=end - start,
+                items=len(samples),
+            )
+        return samples

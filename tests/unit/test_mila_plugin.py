@@ -35,6 +35,28 @@ def test_clusters_come_from_mila(tmp_path):
     assert any(p["cluster"] == "mila" for p in profiles)
 
 
+def test_mnist_layout(tmp_path):
+    """The layout of the MNIST example: the built-in one and the images; the other jobs keep theirs"""
+    client = _client(tmp_path)
+    for jr, template in (("mnist_0123abcd", "mnist_example.sh"), ("train_0123abcd", "train.sh")):
+        job = tmp_path / "jobs" / jr
+        (job / "meta").mkdir(parents=True)
+        (job / "meta" / "template.txt").write_text(template)
+        (job / "output").mkdir()
+        (job / "output" / "data.jsonl").write_text('{"type": "train", "data": {"step": 1, "loss": 2.0}}\n')
+
+    def layout(jr):
+        found = client.get(f"/api/slurm/jobs/{jr}/overview/layout").json()
+        panels = found["layout"]["panels"]
+        return found["source"], [p.get("title") or [c[0]["title"] for c in p["columns"]] for p in panels]
+
+    assert layout("mnist_0123abcd") == (
+        {"kind": "plugin", "name": "mila/mnist_example.yaml"},
+        ["Loss", "Validation samples", ["Logs", "Files"]],
+    )
+    assert layout("train_0123abcd") == ({"kind": "default", "name": None}, ["Loss", ["Logs", "Files"]])
+
+
 def test_disabled_with_empty_plugin_list(tmp_path):
     assert _client(tmp_path, plugins=[]).get("/api/slurm/clusters").json() == []
 

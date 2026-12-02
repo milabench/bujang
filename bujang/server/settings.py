@@ -633,6 +633,7 @@ class SettingsService:
             "messages": plan.messages,
             "warnings": plan.warnings,
             "aliases": plan.aliases,
+            "hosts": [sshsetup.host_dict(h) for h in plan.hosts],
             "base": _sha(plan.old),
         }
 

@@ -3211,20 +3211,33 @@ class Bujang:
     #
     def overview_layout(self, jr_job_id):
         """The layout of a job's Overview tab: {"layout", "source": {"kind", "name"}, "keys"}. `source`:
-        where it comes from (experiment, script, plugin, setting, default); `keys`: the experiment
+        where it comes from (experiment, script, file, plugin, setting, default); `layouts`: the
+        others it can be shown with; `blocks`: the charts of the built-in layout; `keys`: the experiment
         and script a layout can be saved for (POST /overview/layouts)"""
         if not _SAFE_ID.fullmatch(jr_job_id or ""):
             return {"error": "Invalid job id"}, 400
         folder = self.job_dir(jr_job_id)
         if not os.path.isdir(folder):
             return {"error": f"Job {jr_job_id} not found"}, 404
-        return overview.resolve(
+        data = self._data_schema(jr_job_id)
+        found = overview.resolve(
             JobInfo(jr_job_id, folder),
-            self._data_schema(jr_job_id),
+            data,
             self.state.overview_layout,
             plugins=self.config_sources.plugins,
             setting=self.config.overview_layout,
+            folders=self._user_config_folders(),
         )
+        # the charts a layout can be given
+        return {**found, "blocks": overview.default_blocks(data)}
+
+    def _user_config_folders(self) -> list[str]:
+        """The user's config folders, highest priority first"""
+        folders = [s.path for s in self.config_sources.sources if s.kind == "user" and s.path]
+        folders = [f for f in reversed(folders) if os.path.isdir(f)]
+        if self.config.user_config_dir:
+            folders.append(os.path.expanduser(self.config.user_config_dir))
+        return folders
 
     def overview_layouts(self):
         """The layouts saved for an experiment or a script"""

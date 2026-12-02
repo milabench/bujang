@@ -7,7 +7,7 @@
 #   login_host     hostname compute nodes use to ssh back to the login node
 #                  (default: $SLURM_SUBMIT_HOST)
 #   profiles       the slurm profiles of the cluster, by group (node type), relative to this folder
-#   scripts        its example scripts and pipelines
+#   scripts        its example pipelines (the script they run: scripts/common/mnist_example.sh)
 mila:
   ssh: mila
   remote_folder: ~/scratch/jobrunner
@@ -34,7 +34,6 @@ fir:
   # compute nodes have full internet access
   proxy: false
   profiles: profiles/fir.yaml
-  scripts: scripts/fir
 
 tamia:
   ssh: tamia
@@ -74,7 +73,6 @@ nibi:
   # compute nodes have full internet access
   proxy: false
   profiles: profiles/nibi.yaml
-  scripts: scripts/nibi
 
 lynx:
   ssh: lynx

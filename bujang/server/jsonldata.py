@@ -3,7 +3,7 @@
 A JSONL file holds one JSON object per line (``.jsonl``, ``.ndjson`` or ``.data``), any object.
 The lines are grouped by their ``type`` (the "event" of the schema and of the rows query; ``event``
 is read when there is no ``type``, "" when neither). The values of ``data`` (the format of
-`bujang.logs`: ``{"time": 1764597960.1, "type": "train", "data": {"loss": 0.4}}``) are spread next
+`bujang.instrumentation`: ``{"time": 1764597960.1, "type": "train", "data": {"loss": 0.4}}``) are spread next
 to the other keys of the line, a ``data`` that is not an object becomes ``value``.
 The rows keep their nesting: a Vega-Lite / Altair field ``gpudata.0.power`` reads it directly.
 
@@ -105,12 +105,12 @@ class JsonlProcessor:
         return f"{type(self).__name__}({self.name!r})"
 
 
-# events of the generic rules that are neither plotted nor logs: the output of a command, its config
-OTHER_EVENTS = frozenset({"line", "config", "meta", "start", "end", "stop", "error"})
+# events of the generic rules that are neither plotted nor logs: the output of a command, its config, timings
+OTHER_EVENTS = frozenset({"line", "config", "meta", "start", "end", "stop", "error", "span", "lap"})
 
 
 class GenericJsonl(JsonlProcessor):
-    """The rules of the module docstring: any JSON object, `bujang.logs` lines among them"""
+    """The rules of the module docstring: any JSON object, `bujang.instrumentation` lines among them"""
 
 
 GENERIC = GenericJsonl()
@@ -383,6 +383,8 @@ def rows(
                     row = project(row, fields)
                     if event:
                         row["type"] = event
+                elif event:
+                    row.setdefault("type", event)  # a chart of several events tells them apart by it
                 row["_file"] = rel
                 row["_name"] = name
                 out.append(row)

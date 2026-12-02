@@ -1,14 +1,14 @@
 {
   "name": "mila_split_example",
   "type": "pipeline",
-  "description": "Mila, MNIST in two jobs of the same script: the setup on a CPU node, the training on a GPU. 1. mila_gpu_example.sh with PREPARE=1, a CPU job (profile mila/partitions/unkillable-cpu), puts the code (milabench/bujang_example), MNIST and the virtualenv (torch, torchvision, bujang) in the workspace of the run ($BUJANG_WORKSPACE_DIR, ~/scratch/workspace/<pipeline id>, shared by its steps, not synced back); 2. mila_gpu_example.sh with PREPARE=0, started when step 1 succeeds (afterok), finds them there and trains on one GPU (profile mila/partitions/unkillable-gpu), its results in the job folder (output/: data.jsonl, the loss and accuracy plotted by the Overview tab). EPOCHS (and the other training settings) are arguments of step 2.",
+  "description": "MNIST in two steps of mnist_example.sh. 1. PREPARE=1, the setup only, as a CPU job (mila/partitions/unkillable-cpu): the code, MNIST and the virtualenv in the workspace of the run. 2. the training (mila/partitions/unkillable-gpu), once step 1 succeeds: finds them there, needs no internet. Change the profiles, EPOCHS and the other training settings of step 2.",
   "definition": {
     "type": "sequential",
     "name": "main",
     "jobs": [
       {
         "type": "job",
-        "script": "mila_gpu_example.sh",
+        "script": "mnist_example.sh",
         "profile": "mila/partitions/unkillable-cpu",
         "env": {
           "PREPARE": "1"
@@ -16,7 +16,7 @@
       },
       {
         "type": "job",
-        "script": "mila_gpu_example.sh",
+        "script": "mnist_example.sh",
         "profile": "mila/partitions/unkillable-gpu",
         "env": {
           "EPOCHS": "1"

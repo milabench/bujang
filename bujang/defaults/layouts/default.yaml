@@ -1,0 +1,254 @@
+# The built-in layout of the Overview tab (docs/JOB_FOLDER.md, "Layout files"), its Vega-Lite specs included.
+#
+# needs: the panel is left out when the job has no such event with these fields, or not these ${...} fields
+# ${...}: a field found in the data of the job (bujang.server.overview); without it, the list item it is in
+#   (a panel, a layer, a transform) is left out
+name: Built-in
+panels:
+  - id: progress
+    kind: chart
+    title: Progress
+    needs: {progress: [global_current_step, global_total_step]}
+    event: progress
+    # a bar per file, from its last event: red, yellow, then green as it reaches 100%
+    spec:
+      $schema: https://vega.github.io/schema/vega-lite/v5.json
+      data: {name: rows}
+      transform:
+        - filter: isValid(datum.global_current_step) && datum.global_total_step > 0
+        - aggregate: [{op: argmax, field: time, as: last}]
+          groupby: [_file]
+        - calculate: min(1, datum.last.global_current_step / datum.last.global_total_step)
+          as: progress
+        - calculate: "1"
+          as: whole
+        - calculate: >-
+            format(datum.progress, '.0%') + '  ·  step ' + datum.last.global_current_step
+            + ' / ' + datum.last.global_total_step
+            + (isValid(datum.last.elapsed) ? '  ·  ' + format(datum.last.elapsed, '.0f') + ' s' : '')
+          as: label
+      encoding:
+        "y": {field: _file, type: nominal, axis: null}
+      layer:
+        - mark: {type: bar, color: "#888888", opacity: 0.2, height: 28}
+          encoding:
+            x: {field: whole, type: quantitative}
+        - mark: {type: bar, height: 28, tooltip: true}
+          encoding:
+            x:
+              field: progress
+              type: quantitative
+              title: null
+              scale: {domain: [0, 1]}
+              axis: {format: .0%, grid: false}
+            color:
+              field: progress
+              type: quantitative
+              legend: null
+              scale: {domain: [0, 0.5, 1], range: ["#e45756", "#eeca3b", "#54a24b"]}
+        - mark: {type: text, align: left, dx: 8, fontSize: 13, fontWeight: bold}
+          encoding:
+            x: {datum: 0}
+            text: {field: label}
+      width: container
+      height: 60
+      autosize: {type: fit-x, contains: padding}
+
+  - kind: columns
+    columns:
+      - - id: loss
+          kind: chart
+          title: Loss
+          needs: [loss.event]
+          event: ["${loss.event}", "${val.event}"]
+          # train loss on the left axis, validation loss on the right one
+          spec:
+            $schema: https://vega.github.io/schema/vega-lite/v5.json
+            data: {name: rows}
+            transform:
+              # validation rows without step: the last one of their epoch
+              - joinaggregate: [{op: max, field: "${loss.x}", as: "${val.x}"}]
+                groupby: "${val.groupby}"
+            layer:
+              - transform:
+                  - filter: "${loss.filter}"
+                mark: {type: line, point: true, tooltip: true}
+                encoding:
+                  x:
+                    field: "${loss.x}"
+                    type: quantitative
+                    title: "${loss.x}"
+                    scale: {zero: false}
+                    axis: {tickMinStep: 1}
+                  "y": {field: "${loss.field}", type: quantitative, title: train loss, scale: {zero: false}}
+                  color: {datum: train loss}
+                  detail: {field: _file, type: nominal}
+              - transform:
+                  - filter: "${val.filter}"
+                mark: {type: line, point: true, tooltip: true}
+                encoding:
+                  x:
+                    field: "${val.x}"
+                    type: quantitative
+                    title: "${loss.x}"
+                    scale: {zero: false}
+                    axis: {tickMinStep: 1}
+                  "y":
+                    field: "${val.field}"
+                    type: quantitative
+                    title: val loss
+                    scale: {zero: false}
+                    axis: {orient: right, grid: false}
+                  color: {datum: val loss}
+                  detail: {field: _file, type: nominal}
+            resolve:
+              scale: {"y": independent}
+            width: container
+            height: 320
+            autosize: {type: fit-x, contains: padding}
+
+      - - id: throughput
+          kind: chart
+          title: Throughput
+          event: "${throughput.event}"
+          spec:
+            $schema: https://vega.github.io/schema/vega-lite/v5.json
+            data: {name: rows}
+            mark: {type: line, point: true, tooltip: true}
+            encoding:
+              x:
+                field: "${throughput.x}"
+                type: quantitative
+                title: "${throughput.x}"
+                scale: {zero: false}
+                axis: {tickMinStep: 1}
+              "y":
+                field: "${throughput.field}"
+                type: quantitative
+                title: "${throughput.title}"
+                scale: {zero: false}
+              detail: {field: _file, type: nominal}
+            width: container
+            height: 320
+            autosize: {type: fit-x, contains: padding}
+
+  # a job with neither loss nor throughput: a chart per plotted event
+  - id: events
+    kind: events
+
+  - kind: columns
+    columns:
+      - - id: gpu
+          kind: chart
+          title: GPU
+          needs: {gpu: [sampled, load, power]}
+          event: gpu
+          # averaged over the devices: the load on the left axis, the power on the right one
+          spec:
+            $schema: https://vega.github.io/schema/vega-lite/v5.json
+            data: {name: rows}
+            transform:
+              - joinaggregate: [{op: min, field: sampled, as: first}]
+              - calculate: datum.sampled - datum.first
+                as: since
+            encoding:
+              x: {field: since, type: quantitative, title: seconds}
+            layer:
+              - mark: {type: line, tooltip: true}
+                encoding:
+                  "y":
+                    field: load
+                    aggregate: mean
+                    type: quantitative
+                    title: GPU load
+                    axis: {format: .0%}
+                    scale: {domain: [0, 1]}
+                  color: {datum: load}
+              - mark: {type: line, tooltip: true}
+                encoding:
+                  "y":
+                    field: power
+                    aggregate: mean
+                    type: quantitative
+                    title: GPU power (W)
+                    axis: {orient: right, grid: false}
+                  color: {datum: power}
+            resolve:
+              scale: {"y": independent}
+            width: container
+            height: 320
+            autosize: {type: fit-x, contains: padding}
+
+      - - id: gpu_memory
+          kind: chart
+          title: GPU memory
+          needs: {gpu: [sampled, memory_used, memory_total]}
+          event: gpu
+          # averaged over the devices, in GiB
+          spec:
+            $schema: https://vega.github.io/schema/vega-lite/v5.json
+            data: {name: rows}
+            transform:
+              - joinaggregate: [{op: min, field: sampled, as: first}]
+              - calculate: datum.sampled - datum.first
+                as: since
+              - calculate: datum.memory_used / 1024
+                as: used
+              - calculate: datum.memory_total / 1024
+                as: total
+            encoding:
+              x: {field: since, type: quantitative, title: seconds}
+            layer:
+              - mark: {type: line, tooltip: true}
+                encoding:
+                  "y": {field: used, aggregate: mean, type: quantitative, title: GPU memory (GiB)}
+                  color: {datum: used}
+              - mark: {type: line, tooltip: true}
+                encoding:
+                  "y": {field: total, aggregate: mean, type: quantitative, title: GPU memory (GiB)}
+                  color: {datum: total}
+            width: container
+            height: 320
+            autosize: {type: fit-x, contains: padding}
+
+  - id: gantt
+    kind: chart
+    title: Gantt
+    needs: {span: [start, seconds]}
+    event: span
+    # a lane per name and worker
+    spec:
+      $schema: https://vega.github.io/schema/vega-lite/v5.json
+      data: {name: rows}
+      transform:
+        - joinaggregate: [{op: min, field: start, as: first}]
+        - calculate: datum.start - datum.first
+          as: since
+        - calculate: datum.since + datum.seconds
+          as: until
+        - calculate: >-
+            datum.task + ' ' + datum.name + (isValid(datum.worker) ? ' w' + datum.worker : '')
+          as: lane
+      params:
+        - name: zoom
+          select: {type: interval, encodings: [x]}
+          bind: scales
+      mark: {type: bar, clip: true, tooltip: true}
+      encoding:
+        x: {field: since, type: quantitative, title: seconds (scroll to zoom), scale: {zero: false}}
+        x2: {field: until}
+        "y": {field: lane, type: nominal, title: null}
+        color: {field: name, type: nominal, title: null}
+        tooltip: [{field: lane}, {field: batch}, {field: seconds}, {field: since}, {field: items}]
+      width: container
+      height: {step: 24}
+      autosize: {type: fit-x, contains: padding}
+
+  - kind: columns
+    columns:
+      - - id: logs
+          kind: logs
+          title: Logs
+      - - id: files
+          kind: files
+          title: Files

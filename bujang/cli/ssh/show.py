@@ -29,16 +29,16 @@ class Show(Command):
         out = out or sys.stdout
         old = sc.read_config(sc.resolve_path(args.file))
         given = common.values(args.set)
+        user = sc.outside(sc.split_lines(old))
         for plugin in common.plugins(args.plugin):
             text = common.read_text(plugin.ssh_config)
-            remembered = next((b.values for b in sc.installed(old) if b.name == plugin.name), {})
-            merged = {**remembered, **given}
+            merged = sc.values_of(old, plugin.name, text, given)
             missing = [p for p in sc.placeholders(text) if p not in merged]
             if missing:
                 print(f"# {plugin.name}: placeholders without a value: {', '.join(missing)}", file=sys.stderr)
                 out.write(sc.render(text, merged))
             else:
-                out.write(sc.make_block(plugin.name, plugin.version, text, merged))
+                out.write(sc.make_block(plugin.name, plugin.version, text, merged, user=user))
         return 0
 
 

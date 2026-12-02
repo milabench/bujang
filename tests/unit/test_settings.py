@@ -321,10 +321,18 @@ def test_ssh_plan_install_remove_round_trip(rw):
     status, data, _ = rw.call("GET", "/api/slurm/settings/ssh?file=<base>/ssh/config")
     plugin = data["plugins"][0]
     assert plugin["installed"] is False and plugin["placeholders"] == ["DEMO_USER"]
-    assert plugin["conflicts"] == [{"alias": "alpha-login", "line": 2, "text": "Host alpha-login"}]
+    assert plugin["hosts"] == [
+        {
+            "alias": "alpha-login",
+            "source": "alpha-login",
+            "yours": {"User": "old"},
+            "plugin": {"HostName": "alpha.example.org"},
+        }
+    ]
+    assert plugin["inferred"] == {"DEMO_USER": "old"}
 
     status, plan, _ = rw.call("POST", "/api/slurm/settings/ssh/plan", _ssh_body(values={"DEMO_USER": "me"}))
-    assert status == 200 and plan["changed"] and plan["warnings"]
+    assert status == 200 and plan["changed"] and plan["hosts"] == plugin["hosts"]
     rw.each(lambda base, b: (base / "ssh" / "config").read_bytes() == ORIGINAL.encode() or pytest.fail("written"))
 
     status, done, _ = rw.call(
@@ -334,7 +342,9 @@ def test_ssh_plan_install_remove_round_trip(rw):
 
     def installed(base, bujang):
         text = (base / "ssh" / "config").read_bytes().decode()
-        assert "# >>> bujang:demo 1.0.0" in text and "\r\n    User me\r\n" in text
+        # the user's User wins: left out of the block
+        assert "# >>> bujang:demo 1.0.0" in text and "\r\n    User me\r\n" not in text
+        assert "\r\n    HostName alpha.example.org\r\n" in text
         assert done["backup"] is not None
 
     rw.each(installed)

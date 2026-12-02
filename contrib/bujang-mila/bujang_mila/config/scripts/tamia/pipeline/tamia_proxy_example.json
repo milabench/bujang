@@ -1,32 +1,26 @@
 {
   "name": "tamia_proxy_example",
   "type": "pipeline",
-  "description": "tamIA, compute nodes without internet, through the SOCKS proxy: only Slurm jobs, no ssh step. 1. a small job with \"proxy\": true runs tamia_download_example.sh through an ssh tunnel to the login node (code, MNIST); 2. tamia_gpu_example.sh (\"proxy\": false) trains on a GPU offline. Both steps read REPO_REF, CODE_DIR, DATA_DIR from their env: change them in both.",
+  "description": "MNIST in two steps of mnist_example.sh. 1. PREPARE=1, the setup only, as a Slurm job (tamia/cpu/full-node) with the SOCKS proxy to the login node: the code, MNIST and the virtualenv in the workspace of the run. 2. the training (tamia/h100/4-gpu), once step 1 succeeds: finds them there, needs no internet. Change the profiles, EPOCHS and the other training settings of step 2.",
   "definition": {
     "type": "sequential",
     "name": "main",
     "jobs": [
       {
         "type": "job",
-        "script": "tamia_download_example.sh",
+        "script": "mnist_example.sh",
         "profile": "tamia/cpu/full-node",
         "proxy": true,
         "env": {
-          "REPO_REF": "acc295dc7b90714f1bf47f06004fc19a7fe235c4",
-          "CODE_DIR": "bujang-examples/pytorch-examples",
-          "DATA_DIR": "bujang-examples/data",
-          "REPO_URL": "https://github.com/pytorch/examples.git"
+          "PREPARE": "1"
         }
       },
       {
         "type": "job",
-        "script": "tamia_gpu_example.sh",
+        "script": "mnist_example.sh",
         "profile": "tamia/h100/4-gpu",
         "proxy": false,
         "env": {
-          "REPO_REF": "acc295dc7b90714f1bf47f06004fc19a7fe235c4",
-          "CODE_DIR": "bujang-examples/pytorch-examples",
-          "DATA_DIR": "bujang-examples/data",
           "EPOCHS": "1"
         }
       }

@@ -1116,12 +1116,14 @@ def _data_files(data) -> list[dict]:
 def get_overview_layout(jr_job_id: str) -> dict:
     """The layout of the Overview tab of a job (its log view and charts) and where it comes from.
 
-    `source.kind`: experiment / script (saved with save_overview_layout), plugin, setting or default.
+    `source.kind`: experiment / script (saved with save_overview_layout), file (a layouts/<script>.yaml),
+    plugin, setting or default. `blocks`: the charts of the built-in layout, ready to use as panels.
     `keys`: the experiment and script a layout can be saved for. `data`: the JSONL files of the job,
     their events (with their role: metric, log, other) and field names, to write chart panels.
     """
     jr = quote(jr_job_id)
     found = _get(f"/jobs/{jr}/overview/layout", "get_overview_layout")
+    found.pop("layouts", None)  # what the page can switch to
     found["data"] = _data_files(_get(f"/jobs/{jr}/data", "get_overview_layout"))
     return found
 
@@ -1171,10 +1173,16 @@ def save_overview_layout(scope: Literal["experiment", "script"], key: str, layou
     """Save the Overview layout of every job of an experiment or of a script (`keys` of get_overview_layout);
     `layout` null removes it.
 
-    `layout`: {"panels": [...]}, each panel {"kind": "logs", "title"?, "levels"?: ["info", ...]} or
+    `layout`: {"panels": [...]}, each panel {"kind": "logs", "title"?, "levels"?: ["info", ...]},
     {"kind": "chart", "title"?, "event", "files"?: "output/*.jsonl", and either "x" / "y" / "color" /
     "mark" / "aggregate" (fields of the rows, dotted for nested values) or a Vega-Lite "spec" whose data
-    is the named dataset "rows"}. A layout saved for the experiment wins over the script's.
+    is the named dataset "rows" (`blocks` of get_overview_layout: ready made ones)},
+    {"kind": "artifacts", "title"?, "files"?: "output/*.png"} (images, sounds and videos of the artifact
+    folders), {"kind": "files", "title"?} (the tree of these folders),
+    {"kind": "stats", "title"?, "metrics": [{"event", "field", "title"?}]} (mean, std, min, median, p95, p99, max),
+    or {"kind": "columns", "columns": [[panel, ...], [panel, ...]]} (those panels side by side).
+    `event` takes several comma separated events (each row has its own as "type").
+    A layout saved for the experiment wins over the script's.
     """
     _require_write(reason)
     body = {"scope": scope, "key": key, "layout": layout}

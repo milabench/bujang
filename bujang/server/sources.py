@@ -15,6 +15,7 @@ A config directory (a plugin, a --config folder) has the layout::
 
     clusters.yaml           {name: cluster}, as under `clusters:`
     *.yaml                  any other file is read as a user file
+    layouts/*.yaml          Overview layouts, by script or job pattern (bujang.server.overview)
 
 Still read, the former layout: a `nodes` file or dict in a cluster (node types and their chunks),
 top-level `profiles` ({name: [args] | {cluster, args}}: the default cluster without `cluster`),

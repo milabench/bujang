@@ -48,8 +48,10 @@ The resources come from the profile picked at submission; the script has no part
    python and its cache are next to the workspaces (`.uv/`), so the next runs download nothing.
 2. Training (not with `PREPARE=1`): `output/data.jsonl` (loss, accuracy, samples/s, written with
    [`bujang.instrumentation`](JOB_FOLDER.md#writing-jsonl-data)) is plotted by the **Overview** tab of the job page,
-   `output/log.jsonl` holds the messages, `output/commit.txt` the commit. The model goes to
-   `$BUJANG_WORKSPACE_DIR/checkpoints`, not `output/`.
+   `output/log.jsonl` holds the messages, `output/commit.txt` the commit. They are written on the local disk
+   of the node (`$BUJANG_TMP_DIR`) and moved to `output/` at the very end, also when the training fails: the
+   **Overview** tab fills in when the job ends, and a job killed by Slurm (time limit, `scancel`) loses them.
+   The model goes to `$BUJANG_WORKSPACE_DIR/checkpoints`, not `output/`.
 
 Arguments: `EPOCHS`, `BATCH_SIZE`, `LEARNING_RATE`, `DRY_RUN`, `PREPARE` (1: the setup only).
 

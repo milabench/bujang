@@ -43,6 +43,7 @@ clusters:
     proxy: true                       # compute nodes reach the internet through an ssh SOCKS proxy to the login node
     login_host: login-1               # hostname the compute nodes ssh back to (default: $SLURM_SUBMIT_HOST); `local`: none
     login: mycluster.example.org      # public login hostname, shown only
+    early_sync_source: "/tmp/{job_id}/output/"   # this cluster's early_sync_source / early_sync_host (see Settings)
     local_folder: .                   # under the job folder (default .)
     profiles: profiles/mycluster.yaml # its profiles, inline or a file relative to this one
     scripts: scripts/mycluster        # its scripts and pipelines, a folder or a list, relative to this file
@@ -158,6 +159,8 @@ environment variable. The common ones:
 | `connection_recheck` | `600` | no connection, no sync: the full sync and the book keeping skip a cluster that cannot be reached without a prompt (no open ControlMaster and `ssh -o BatchMode=yes` fails); it is tried again after this many seconds, at once after a Connect login or a Refresh |
 | `task_history_days` | `30` | days of history of the background tasks kept in `state.db` (Janitor page) |
 | `slow_request_seconds` | `1` | requests slower than this go in that history too, `0`: none |
+| `early_sync_source` | none | folder of the compute node the **Early Sync** button of a running job copies to its `output/` (**Auto**, next to it: again and again while the job runs and the page is open, after twice the time the last sync took and at least 5 s, or every 10, 30 or 60 s), e.g. `/tmp/{job_id}/output/` (`{batch_host}`, `{job_id}`, `{jr_job_id}` are replaced); none: no early sync |
+| `early_sync_host` | none | ssh host of the compute node, e.g. `{batch_host}.example.org`; none: through the login node, with `srun --overlap` in the job |
 | `early_sync_timeout` | `300` | seconds the early sync (compute node → this machine) may take |
 | `attachment_max_mb` | `100` | files attached to a submission, in all, `0`: no limit |
 | `experiment_argument` | `EXPERIMENT` | script argument that names the experiment of a job |

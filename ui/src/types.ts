@@ -943,13 +943,18 @@ export interface StatsMetric {
     event: string;
     field: string;
     title?: string;
+    /** comma separated fields: a row per value of them */
+    by?: string;
 }
+
+/** A statistic of a stats block; busy: the total over the time from the first `start` to the last `end` */
+export type StatName = 'total' | 'busy' | 'count' | 'mean' | 'std' | 'min' | 'median' | 'p95' | 'p99' | 'max';
 
 /** A block of the Overview tab: the log view, the media of the artifact folders, or a chart (Vega-Lite) of one or several events */
 export type OverviewBlock =
     | { kind: 'artifacts'; title?: string; files?: string }
     | { kind: 'files'; title?: string }
-    | { kind: 'stats'; title?: string; metrics?: StatsMetric[] }
+    | { kind: 'stats'; title?: string; metrics?: StatsMetric[]; show?: StatName[] }
     | { kind: 'logs'; title?: string; levels?: string[]; files?: string }
     | {
         kind: 'chart';
@@ -972,8 +977,15 @@ export type OverviewBlock =
         zero?: boolean;
     };
 
+/** Blocks side by side, of the same width or of relative widths */
+export interface ColumnsPanel {
+    kind: 'columns';
+    columns: OverviewBlock[][];
+    widths?: number[];
+}
+
 /** A panel of the Overview tab: a block, or columns of blocks side by side */
-export type OverviewPanel = OverviewBlock | { kind: 'columns'; columns: OverviewBlock[][] };
+export type OverviewPanel = OverviewBlock | ColumnsPanel;
 
 export interface OverviewLayout {
     panels: OverviewPanel[];

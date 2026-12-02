@@ -189,9 +189,14 @@ fields. `event` takes several comma separated events; the spec tells their rows 
 folders (`{"kind": "artifacts", "files": "output/samples/*.png"}`, all of them without `files`). A
 `files` panel shows the tree of these folders, each file a download. A `stats` panel is a table of the
 count, mean, std (of a sample, n - 1), min, median, p95, p99 and max of number fields, over all their rows
-(`{"kind": "stats", "metrics": [{"event": "rate", "field": "rate", "title": "items/s"}]}`); its gear picks them. A
-`columns` panel puts up to 6 columns of the same width side by side, each a list of the other panels (one
-above the other on a narrow page).
+(`{"kind": "stats", "metrics": [{"event": "rate", "field": "rate", "title": "items/s"}]}`); its gear picks them.
+`by` of a metric, comma separated fields, makes a row per value of them, the largest total first, and `show`
+picks the statistics, `total` and `busy` too: `{"kind": "stats", "metrics": [{"event": "span", "field": "seconds",
+"by": "task,name,worker"}], "show": ["total", "busy", "mean", "p95"]}` says what each lane of the Gantt chart takes.
+`busy` is the total over the time from the first `start` to the last `end` of these rows. A
+`columns` panel puts up to 6 columns side by side, each a list of the other panels (one above the other on a
+narrow page), of the same width or of the relative `widths` (`"widths": [2, 1]`: two thirds and one third; in
+**Edit**, the width of each column).
 
 The layout of a job is the first of:
 
@@ -206,14 +211,19 @@ The layout of a job is the first of:
 5. the **`overview_layout` setting** ([Configuration](CONFIGURATION.md))
 6. the built-in one, `bujang/defaults/layouts/default.yaml`: the progress bar (for a job with `progress`
    events), the train loss (left axis) and the validation loss (right axis) over the steps next to the
-   samples per second over the epochs, the GPU load and power next to the GPU memory, and the Gantt chart (for a
-   job with the [GPU monitoring and timings](#gpu-monitoring-and-timings)), the log view next to the files
+   samples per second over the epochs, the GPU load and power next to the GPU memory, and the Gantt chart on
+   two thirds of the width next to the time each of its lanes takes (for a job with the [GPU monitoring and timings](#gpu-monitoring-and-timings)), the log view next to the files
 
 The built-in layout finds its fields by name: a `loss` (or `train_loss`) with a `step` (or
 `global_step`, `iteration`, `iter`, else `epoch`), a `val_loss` (or the `loss` of an event `val`,
 `valid`, `eval`, `test`, ...), `samples_per_second` (or `throughput`, ...) with an `epoch` (else a
 step). A validation loss without step is drawn at the last step of its epoch. A job with only one of
 the two charts gets it on the whole width, a job with neither a chart per plotted event.
+
+A job of several processes, each writing its files (`data.<rank>.jsonl`, with a `rank` in their data:
+`setup_events(static={"rank": 0})`), has a **Rank** list above the panels: they show the files of one rank, the
+first by default, or all of them. A file without `rank` is told by its name, `<name>.<rank>.jsonl`; the others are
+always shown. What only one rank writes (the GPUs, the timings) is seen with that rank.
 
 On the job page, the Overview tab shows where the layout comes from, and the list of the layout bar switches
 to the others: those that come after it, and the layout files of other jobs. While the job runs it follows its data
@@ -243,7 +253,7 @@ A layout file is the same layout in YAML, the Vega-Lite specs in it:
 name: MNIST                  # in the list of the page (else the name of the file)
 jobs: mnist_*                # or a list: patterns of scripts or job ids (else the script the file is named after)
 panels:
-  - use: progress            # a panel of the built-in layout: progress, loss, throughput, gpu, gpu_memory, gantt, events, logs, files
+  - use: progress            # a panel of the built-in layout: progress, loss, throughput, gpu, gpu_memory, gantt, span_stats, events, logs, files
   - kind: columns
     columns:
       - - use: loss

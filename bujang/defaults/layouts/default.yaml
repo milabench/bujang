@@ -16,6 +16,9 @@ panels:
       data: {name: rows}
       transform:
         - filter: isValid(datum.global_current_step) && datum.global_total_step > 0
+        # the ranks of a job have the same progress, each in its file: the first one that writes it
+        - joinaggregate: [{op: min, field: rank, as: first_rank}]
+        - filter: "!isValid(datum.rank) || datum.rank === datum.first_rank"
         - aggregate: [{op: argmax, field: time, as: last}]
           groupby: [_file]
         - calculate: min(1, datum.last.global_current_step / datum.last.global_total_step)
@@ -211,38 +214,49 @@ panels:
             height: 320
             autosize: {type: fit-x, contains: padding}
 
-  - id: gantt
-    kind: chart
-    title: Gantt
-    needs: {span: [start, seconds]}
-    event: span
-    # a lane per name and worker
-    spec:
-      $schema: https://vega.github.io/schema/vega-lite/v5.json
-      data: {name: rows}
-      transform:
-        - joinaggregate: [{op: min, field: start, as: first}]
-        - calculate: datum.start - datum.first
-          as: since
-        - calculate: datum.since + datum.seconds
-          as: until
-        - calculate: >-
-            datum.task + ' ' + datum.name + (isValid(datum.worker) ? ' w' + datum.worker : '')
-          as: lane
-      params:
-        - name: zoom
-          select: {type: interval, encodings: [x]}
-          bind: scales
-      mark: {type: bar, clip: true, tooltip: true}
-      encoding:
-        x: {field: since, type: quantitative, title: seconds (scroll to zoom), scale: {zero: false}}
-        x2: {field: until}
-        "y": {field: lane, type: nominal, title: null}
-        color: {field: name, type: nominal, title: null}
-        tooltip: [{field: lane}, {field: batch}, {field: seconds}, {field: since}, {field: items}]
-      width: container
-      height: {step: 24}
-      autosize: {type: fit-x, contains: padding}
+  # the Gantt chart next to what each of its lanes takes
+  - kind: columns
+    widths: [2, 1]
+    columns:
+      - - id: gantt
+          kind: chart
+          title: Gantt
+          needs: {span: [start, seconds]}
+          event: span
+          # a lane per name and worker
+          spec:
+            $schema: https://vega.github.io/schema/vega-lite/v5.json
+            data: {name: rows}
+            transform:
+              - joinaggregate: [{op: min, field: start, as: first}]
+              - calculate: datum.start - datum.first
+                as: since
+              - calculate: datum.since + datum.seconds
+                as: until
+              - calculate: >-
+                  datum.task + ' ' + datum.name + (isValid(datum.worker) ? ' w' + datum.worker : '')
+                as: lane
+            params:
+              - name: zoom
+                select: {type: interval, encodings: [x]}
+                bind: scales
+            mark: {type: bar, clip: true, tooltip: true}
+            encoding:
+              x: {field: since, type: quantitative, title: seconds (scroll to zoom), scale: {zero: false}}
+              x2: {field: until}
+              "y": {field: lane, type: nominal, title: null}
+              color: {field: name, type: nominal, title: null}
+              tooltip: [{field: lane}, {field: batch}, {field: seconds}, {field: since}, {field: items}]
+            width: container
+            height: {step: 24}
+            autosize: {type: fit-x, contains: padding}
+
+      - - id: span_stats
+          kind: stats
+          title: Where the time goes
+          needs: {span: [start, end, seconds, name]}
+          metrics: [{event: span, field: seconds, by: "task,name,worker"}]
+          show: [total, busy, count, mean, p95, max]
 
   - kind: columns
     columns:

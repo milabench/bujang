@@ -1,10 +1,10 @@
 /** The panels of a job's Overview layout: the log view and the charts, and the bar saying where the layout comes from. */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Alert, Badge, Box, Button, Card, Code, Dialog, Flex, HStack, Input, NativeSelect, Spinner, Table, Text, VStack, Wrap } from '@chakra-ui/react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { LuArrowDown, LuArrowLeft, LuArrowRight, LuArrowUp, LuChevronDown, LuChevronRight, LuColumns2, LuDownload, LuExternalLink, LuFile, LuFolder, LuPlus, LuSettings, LuX } from 'react-icons/lu';
 import { getJobArtifacts, getJobDataRows, jobArtifactUrl } from '../api';
-import type { ApiError, JobArtifacts, JobData, JobOverviewLayout, OverviewBlock, OverviewLayout, OverviewPanel, StatsMetric } from '../types';
+import type { ApiError, ColumnsPanel, JobArtifacts, JobData, JobOverviewLayout, OverviewBlock, OverviewLayout, OverviewPanel, StatName, StatsMetric } from '../types';
 import { MonacoEditor } from '../components/MonacoEditor';
 import { formatSize } from './JobArtifacts';
 import {
@@ -28,6 +28,19 @@ const cardProps = { bg: 'var(--color-bg-card)', border: '1px solid', borderColor
 const splitFiles = (files?: string) => {
     const list = (files || '').split(',').map((f) => f.trim()).filter(Boolean);
     return list.length ? list : undefined;
+};
+
+/** The panels read the files of one rank only */
+const OneRank = createContext(false);
+
+/** The files a panel asks the rows of: those of its patterns (all: undefined), of the picked rank when there is one */
+const useQueryFiles = (files: JobData['files'], patterns?: string): string[] | undefined => {
+    const oneRank = useContext(OneRank);
+    return useMemo(() => {
+        if (!oneRank) return splitFiles(patterns);
+        const paths = panelFiles(files, patterns).map((f) => f.path);
+        return paths.length ? paths : ['-']; // no file: not all of them
+    }, [oneRank, files, patterns]);
 };
 
 const levelColor = (level: string) => {
@@ -133,7 +146,8 @@ const eventText = (row: Record<string, unknown>) =>
 
 /** The log view: the rows of role `log` (the `logging` records of the job), and its events when asked */
 export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, files, panel, actions }) => {
-    const query = { roles: ['log' as const], files: splitFiles(panel.files), limit: LOG_LIMIT };
+    const queryFiles = useQueryFiles(files, panel.files);
+    const query = { roles: ['log' as const], files: queryFiles, limit: LOG_LIMIT };
     const { data: rows, isFetching, error: logError } = useQuery<Record<string, unknown>[], ApiError>({
         queryKey: ['bujang-job-data-rows', jrJobId, query],
         queryFn: () => getJobDataRows(jrJobId, query),
@@ -159,7 +173,7 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, files, panel, 
     }, [files, panel.files]);
     const [pickedTypes, setPickedTypes] = useState<string[] | null>(null);
     const activeTypes = pickedTypes ?? types.filter(([, count]) => count <= EVENTS_SHOWN).map(([type]) => type);
-    const eventQuery = { events: activeTypes, files: splitFiles(panel.files), limit: LOG_LIMIT };
+    const eventQuery = { events: activeTypes, files: queryFiles, limit: LOG_LIMIT };
     const eventsOn = withEvents && activeTypes.length > 0;
     const { data: eventRows, isFetching: eventsFetching, error: eventError } = useQuery<Record<string, unknown>[], ApiError>({
         queryKey: ['bujang-job-data-rows', jrJobId, eventQuery],
@@ -487,12 +501,23 @@ const valueOf = (row: Record<string, unknown>, field: string): unknown =>
         ? row[field]
         : field.split('.').reduce<unknown>((v, key) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[key] : undefined), row);
 
-interface Stats { count: number; mean: number; std: number; min: number; median: number; p95: number; p99: number; max: number }
+type Stats = Record<StatName, number>;
 
-const STATS: (keyof Stats)[] = ['count', 'mean', 'std', 'min', 'median', 'p95', 'p99', 'max'];
+/** Every statistic, and those shown by default */
+const ALL_STATS: StatName[] = ['total', 'busy', 'count', 'mean', 'std', 'min', 'median', 'p95', 'p99', 'max'];
+const STATS: StatName[] = ['count', 'mean', 'std', 'min', 'median', 'p95', 'p99', 'max'];
 
-/** The statistics of some numbers (std of a sample, percentiles interpolated); null without any */
-const statsOf = (values: number[]): Stats | null => {
+const STAT_HELP: Partial<Record<StatName, string>> = {
+    total: 'sum of the values',
+    busy: 'total over the time from the first start to the last end of these rows',
+};
+
+const splitBy = (by: string | undefined) => (by ?? '').split(',').map((f) => f.trim()).filter(Boolean);
+
+const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** The statistics of some numbers (std of a sample, percentiles interpolated), `busy` over the window of their rows; null without any */
+const statsOf = (values: number[], window: number): Stats | null => {
     const n = values.length;
     if (!n) return null;
     const sorted = [...values].sort((a, b) => a - b);
@@ -502,10 +527,13 @@ const statsOf = (values: number[]): Stats | null => {
         const high = Math.min(low + 1, n - 1);
         return sorted[low] + (sorted[high] - sorted[low]) * (at - low);
     };
-    const mean = values.reduce((sum, v) => sum + v, 0) / n;
+    const total = values.reduce((sum, v) => sum + v, 0);
+    const mean = total / n;
     const std = n > 1 ? Math.sqrt(values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / (n - 1)) : NaN;
-    return { count: n, mean, std, min: sorted[0], median: quantile(0.5), p95: quantile(0.95), p99: quantile(0.99), max: sorted[n - 1] };
+    return { total, busy: n > 1 && window > 0 ? total / window : NaN, count: n, mean, std, min: sorted[0], median: quantile(0.5), p95: quantile(0.95), p99: quantile(0.99), max: sorted[n - 1] };
 };
+
+const formatShare = (value: number) => (Number.isFinite(value) ? `${(100 * value).toFixed(1)}%` : '—');
 
 const formatStat = (value: number) => {
     if (!Number.isFinite(value)) return '—';
@@ -515,17 +543,50 @@ const formatStat = (value: number) => {
     return size !== 0 && size < 1e-3 ? value.toExponential(3) : String(+value.toPrecision(5));
 };
 
+/** The table rows of a metric: one, or one per value of its `by` fields, the largest total first */
+const metricRows = (m: StatsMetric, rows: Record<string, unknown>[]): { label: string | null; stats: Stats | null }[] => {
+    const by = splitBy(m.by);
+    const groups = new Map<string, Record<string, unknown>[]>();
+    rows.forEach((r) => {
+        if (!isNumber(valueOf(r, m.field))) return;
+        const label = by.map((f) => valueOf(r, f)).filter((v) => v !== undefined && v !== null).join(' ');
+        const group = groups.get(label);
+        if (group) group.push(r); else groups.set(label, [r]);
+    });
+    if (!by.length && !groups.size) return [{ label: null, stats: null }];
+    return [...groups.entries()]
+        .map(([label, group]) => {
+            let first = Infinity;
+            let last = -Infinity;
+            group.forEach((r) => {
+                const start = valueOf(r, 'start');
+                const end = valueOf(r, 'end');
+                if (isNumber(start)) first = Math.min(first, start);
+                if (isNumber(end)) last = Math.max(last, end);
+            });
+            const stats = statsOf(group.map((r) => valueOf(r, m.field) as number), last - first);
+            return { label: by.length ? label || '(none)' : null, stats };
+        })
+        .sort((a, b) => (b.stats?.total ?? 0) - (a.stats?.total ?? 0));
+};
+
 /** A table of the statistics of number fields, picked with its gear */
 export const StatsPanel: React.FC<PanelProps<'stats'>> = ({ jrJobId, files, panel, actions }) => {
     const metrics = useMemo(() => panel.metrics ?? [], [panel.metrics]);
+    const show = panel.show?.length ? panel.show : STATS;
+    const queryFiles = useQueryFiles(files);
     const [open, setOpen] = useEditor(actions.onEditor);
     // a query per event, of the fields it needs
     const events = useMemo(() => [...new Set(metrics.map((m) => m.event))], [metrics]);
     const results = useQueries({
         queries: events.map((event) => {
             const query = {
+                files: queryFiles,
                 events: event ? [event] : undefined,
-                fields: [...new Set(metrics.filter((m) => m.event === event).map((m) => m.field))],
+                fields: [...new Set([
+                    ...metrics.filter((m) => m.event === event).flatMap((m) => [m.field, ...splitBy(m.by)]),
+                    ...(show.includes('busy') ? ['start', 'end'] : []),
+                ])],
                 limit: ROW_LIMIT,
             };
             return {
@@ -566,27 +627,27 @@ export const StatsPanel: React.FC<PanelProps<'stats'>> = ({ jrJobId, files, pane
                         <Table.Header>
                             <Table.Row>
                                 <Table.ColumnHeader>field</Table.ColumnHeader>
-                                {STATS.map((name) => <Table.ColumnHeader key={name} textAlign="end">{name}</Table.ColumnHeader>)}
+                                {show.map((name) => <Table.ColumnHeader key={name} textAlign="end" title={STAT_HELP[name]}>{name}</Table.ColumnHeader>)}
                             </Table.Row>
                         </Table.Header>
                         <Table.Body>
                             {metrics.map((m, i) => {
                                 const rows = rowsOf(m.event);
-                                const stats = rows && statsOf(
-                                    rows.map((r) => valueOf(r, m.field)).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
-                                );
-                                return (
-                                    <Table.Row key={`${i}:${m.event}:${m.field}`}>
-                                        <Table.Cell fontFamily="mono" fontSize="xs" title={`${m.field} of the ${m.event || 'records'} rows`}>
-                                            {m.title || <>{m.field} <Text as="span" color="var(--color-text-muted)">{m.event}</Text></>}
+                                const lines = rows ? metricRows(m, rows) : [{ label: null, stats: null }];
+                                return lines.map(({ label, stats }) => (
+                                    <Table.Row key={`${i}:${m.event}:${m.field}:${label ?? ''}`}>
+                                        <Table.Cell fontFamily="mono" fontSize="xs" whiteSpace="nowrap" title={`${m.field} of the ${m.event || 'records'} rows`}>
+                                            {label !== null
+                                                ? <>{m.title ? `${m.title} ` : ''}{label}</>
+                                                : m.title || <>{m.field} <Text as="span" color="var(--color-text-muted)">{m.event}</Text></>}
                                         </Table.Cell>
-                                        {STATS.map((name) => (
+                                        {show.map((name) => (
                                             <Table.Cell key={name} fontFamily="mono" fontSize="xs" textAlign="end">
-                                                {stats ? formatStat(stats[name]) : rows ? '—' : ''}
+                                                {stats ? (name === 'busy' ? formatShare(stats.busy) : formatStat(stats[name])) : rows ? '—' : ''}
                                             </Table.Cell>
                                         ))}
                                     </Table.Row>
-                                );
+                                ));
                             })}
                         </Table.Body>
                     </Table.Root>
@@ -613,6 +674,7 @@ const StatsEditor: React.FC<{
 }> = ({ files, panel, onClose, onApply }) => {
     const [title, setTitle] = useState(panel.title ?? '');
     const [metrics, setMetrics] = useState<StatsMetric[]>(panel.metrics ?? []);
+    const [show, setShow] = useState<StatName[]>(panel.show?.length ? panel.show : STATS);
     const fields = useMemo(() => {
         const events = [...new Set(files.flatMap((f) => f.events?.map((e) => e.event) || []))];
         return events
@@ -625,9 +687,12 @@ const StatsEditor: React.FC<{
             ? metrics.filter((m) => !same(m, event, field))
             : [...metrics, { event, field }],
     );
-    const rename = (i: number, value: string) => setMetrics(metrics.map((m, k) => (
-        k === i ? { event: m.event, field: m.field, ...(value ? { title: value } : {}) } : m
-    )));
+    const edit = (i: number, key: 'title' | 'by', value: string) => setMetrics(metrics.map((m, k) => {
+        if (k !== i) return m;
+        const next = { ...m, [key]: value };
+        if (!value) delete next[key];
+        return next;
+    }));
 
     return (
         <Dialog.Root open onOpenChange={(d) => { if (!d.open) onClose(); }} size="xl" closeOnInteractOutside={false}>
@@ -660,16 +725,33 @@ const StatsEditor: React.FC<{
                                     </Wrap>
                                 </Box>
                             ))}
+                            <Box>
+                                <Text fontSize="xs" color="var(--color-text-muted)" mb={1}>statistics</Text>
+                                <Wrap gap={1}>
+                                    {ALL_STATS.map((name) => (
+                                        <Button
+                                            key={name}
+                                            size="2xs"
+                                            title={STAT_HELP[name]}
+                                            variant={show.includes(name) ? 'solid' : 'outline'}
+                                            onClick={() => setShow(ALL_STATS.filter((s) => (s === name ? !show.includes(s) : show.includes(s))))}
+                                        >
+                                            {name}
+                                        </Button>
+                                    ))}
+                                </Wrap>
+                            </Box>
                             {metrics.length > 0 && (
                                 <Box>
-                                    <Text fontSize="xs" color="var(--color-text-muted)" mb={1}>rows of the table, and their names</Text>
+                                    <Text fontSize="xs" color="var(--color-text-muted)" mb={1}>rows of the table, their names, and the fields to split them by</Text>
                                     <VStack align="stretch" gap={1}>
                                         {metrics.map((m, i) => (
                                             <HStack key={`${m.event}:${m.field}`} gap={2}>
                                                 <Text fontSize="xs" fontFamily="mono" w="260px" truncate title={`${m.event} ${m.field}`}>
                                                     {m.field} <Text as="span" color="var(--color-text-muted)">{m.event}</Text>
                                                 </Text>
-                                                <Input size="xs" w="220px" placeholder={m.field} value={m.title ?? ''} onChange={(e) => rename(i, e.target.value)} />
+                                                <Input size="xs" w="220px" placeholder={m.field} value={m.title ?? ''} onChange={(e) => edit(i, 'title', e.target.value)} />
+                                                <Input size="xs" w="180px" placeholder="by: name,worker" title="Comma separated fields: a row per value of them" value={m.by ?? ''} onChange={(e) => edit(i, 'by', e.target.value)} />
                                                 <Button size="2xs" variant="ghost" title="Move up" onClick={() => setMetrics(swapped(metrics, i, -1) ?? metrics)}><LuArrowUp /></Button>
                                                 <Button size="2xs" variant="ghost" title="Move down" onClick={() => setMetrics(swapped(metrics, i, 1) ?? metrics)}><LuArrowDown /></Button>
                                                 <Button size="2xs" variant="ghost" title="Remove" onClick={() => setMetrics(without(metrics, i))}><LuX /></Button>
@@ -685,7 +767,12 @@ const StatsEditor: React.FC<{
                         <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
                         <Button
                             size="sm"
-                            onClick={() => onApply({ kind: 'stats', ...(title.trim() ? { title: title.trim() } : {}), metrics })}
+                            onClick={() => onApply({
+                                kind: 'stats',
+                                ...(title.trim() ? { title: title.trim() } : {}),
+                                metrics,
+                                ...(show.length && show.join() !== STATS.join() ? { show } : {}),
+                            })}
                             bg="var(--color-primary)"
                             color="var(--color-primary-text)"
                             _hover={{ bg: 'var(--color-primary-hover)' }}
@@ -714,6 +801,7 @@ const useChart = (jrJobId: string, files: JobData['files'], panel: ChartBlock) =
         return builder ? buildSpec(builder, fieldMap) : null;
     }, [panel.spec, builder, fieldMap]);
 
+    const queryFiles = useQueryFiles(files, panel.files);
     const query = useMemo(() => {
         // a built chart: only its fields, only the rows having its x and y; a spec: whole rows
         const wanted = builder && spec ? [...specFields(spec)].filter((f) => !f.startsWith('_') && fieldMap.has(f)) : [];
@@ -721,13 +809,13 @@ const useChart = (jrJobId: string, files: JobData['files'], panel: ChartBlock) =
             ? [builder.x, builder.yAggregate === 'count' ? '' : builder.y].filter((f) => f && !f.startsWith('_') && fieldMap.has(f))
             : [];
         return {
-            files: splitFiles(panel.files),
+            files: queryFiles,
             events: event ? panelEvents(event) : undefined,
             fields: wanted.length ? wanted : undefined,
             require: required.length ? required : undefined,
             limit: ROW_LIMIT,
         };
-    }, [builder, spec, fieldMap, panel.files, event]);
+    }, [builder, spec, fieldMap, queryFiles, event]);
     const ready = !!spec && fields.length > 0;
     const { data: rows, isFetching, error } = useQuery<Record<string, unknown>[], ApiError>({
         queryKey: ['bujang-job-data-rows', jrJobId, query],
@@ -1072,17 +1160,24 @@ const MAX_COLUMNS = 6;
 /** The panels of a layout */
 export const LayoutPanels: React.FC<{
     jrJobId: string;
+    /** those of the picked rank with `oneRank` */
     files: JobData['files'];
+    oneRank: boolean;
     layout: OverviewLayout;
     /** the charts of the built-in layout */
     available: OverviewBlock[];
     editing: boolean;
     onChange: (layout: OverviewLayout) => void;
     onEditor: (open: boolean) => void;
-}> = ({ jrJobId, files, layout, available, editing, onChange, onEditor }) => {
+}> = ({ jrJobId, files, oneRank, layout, available, editing, onChange, onEditor }) => {
     const { panels } = layout;
     const setPanels = (next: OverviewPanel[] | null) => next && onChange({ panels: next });
-    const setColumns = (i: number, columns: OverviewBlock[][]) => setPanels(replaced(panels, i, { kind: 'columns', columns }));
+    // without widths: the same for all
+    const setColumns = (i: number, columns: OverviewBlock[][], widths?: number[]) => setPanels(replaced(panels, i, {
+        kind: 'columns',
+        columns,
+        ...(widths && widths.some((w) => w !== widths[0]) ? { widths } : {}),
+    }));
 
     const block = (panel: OverviewBlock, key: string, actions: BlockActions) => {
         // a block edited or moved starts again (its filters, its rows)
@@ -1101,7 +1196,9 @@ export const LayoutPanels: React.FC<{
             : <ChartPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
     };
 
-    const columnsPanel = (columns: OverviewBlock[][], i: number) => (
+    const columnsPanel = ({ columns, widths: given }: ColumnsPanel, i: number) => {
+        const widths = given ?? columns.map(() => 1);
+        return (
         <Box
             key={`columns-${i}`}
             {...(editing ? { border: '1px dashed', borderColor: 'var(--color-border)', borderRadius: 'md', p: 2 } : {})}
@@ -1110,7 +1207,7 @@ export const LayoutPanels: React.FC<{
                 <HStack justify="space-between" mb={2}>
                     <HStack gap={2}>
                         <Text fontSize="xs" color="var(--color-text-muted)">{columns.length} column{columns.length > 1 ? 's' : ''}</Text>
-                        <Button size="2xs" variant="outline" disabled={columns.length >= MAX_COLUMNS} onClick={() => setColumns(i, [...columns, []])}>
+                        <Button size="2xs" variant="outline" disabled={columns.length >= MAX_COLUMNS} onClick={() => setColumns(i, [...columns, []], [...widths, 1])}>
                             <LuPlus /> Column
                         </Button>
                     </HStack>
@@ -1126,9 +1223,9 @@ export const LayoutPanels: React.FC<{
             {/* one under the other on a narrow page */}
             <Flex gap={4} direction={{ base: 'column', lg: 'row' }} align="stretch">
                 {columns.map((blocks, c) => {
-                    const setColumn = (next: OverviewBlock[] | null) => next && setColumns(i, replaced(columns, c, next));
+                    const setColumn = (next: OverviewBlock[] | null) => next && setColumns(i, replaced(columns, c, next), widths);
                     return (
-                        <VStack key={c} flex="1" minW={0} align="stretch" gap={4}>
+                        <VStack key={c} flex={{ base: '1', lg: `${widths[c]} 1 0` }} minW={0} align="stretch" gap={4}>
                             {blocks.map((panel, b) => block(panel, `${i}.${c}.${b}`, {
                                 editing,
                                 onEditor,
@@ -1139,7 +1236,7 @@ export const LayoutPanels: React.FC<{
                                     setColumns(i, columns.map((list, k) => {
                                         if (k === c) return without(list, b);
                                         return k === c + by ? [...list, panel] : list;
-                                    }));
+                                    }), widths);
                                 },
                                 onChange: (next) => setColumn(replaced(blocks, b, next)),
                             }))}
@@ -1147,9 +1244,21 @@ export const LayoutPanels: React.FC<{
                                 <HStack justify="space-between">
                                     <AddButtons files={files} blocks={available} onAdd={(added) => setColumn([...blocks, added])} />
                                     {columns.length > 1 && (
-                                        <Button size="2xs" variant="ghost" onClick={() => setColumns(i, without(columns, c))} title="Remove the column and its blocks">
-                                            <LuX /> Column
-                                        </Button>
+                                        <HStack gap={1} flexShrink={0}>
+                                            <NativeSelect.Root size="xs" w="90px" title="Width of the column, relative to the others">
+                                                <NativeSelect.Field
+                                                    value={String(widths[c])}
+                                                    onChange={(e) => setColumns(i, columns, replaced(widths, c, Number(e.target.value)))}
+                                                >
+                                                    {[...new Set([1, 2, 3, 4, widths[c]])].sort((a, b) => a - b).map((w) => (
+                                                        <option key={w} value={w}>width {w}</option>
+                                                    ))}
+                                                </NativeSelect.Field>
+                                            </NativeSelect.Root>
+                                            <Button size="2xs" variant="ghost" onClick={() => setColumns(i, without(columns, c), without(widths, c))} title="Remove the column and its blocks">
+                                                <LuX /> Column
+                                            </Button>
+                                        </HStack>
                                     )}
                                 </HStack>
                             )}
@@ -1158,9 +1267,11 @@ export const LayoutPanels: React.FC<{
                 })}
             </Flex>
         </Box>
-    );
+        );
+    };
 
     return (
+        <OneRank.Provider value={oneRank}>
         <VStack align="stretch" gap={4}>
             {!panels.length && (
                 <Text fontSize="sm" color="var(--color-text-muted)">
@@ -1169,7 +1280,7 @@ export const LayoutPanels: React.FC<{
             )}
             {panels.map((panel, i) => (
                 panel.kind === 'columns'
-                    ? columnsPanel(panel.columns, i)
+                    ? columnsPanel(panel, i)
                     : block(panel, String(i), {
                         editing,
                         onEditor,
@@ -1189,5 +1300,6 @@ export const LayoutPanels: React.FC<{
                 </AddButtons>
             )}
         </VStack>
+        </OneRank.Provider>
     );
 };

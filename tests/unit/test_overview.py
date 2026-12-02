@@ -82,6 +82,13 @@ def test_validate():
         ]
     }
     assert overview.validate(columns) == columns
+    gantt = {
+        "kind": "columns",
+        "columns": [[CHART], [{**stats, "metrics": [{"event": "span", "field": "seconds", "by": "task,name"}]}]],
+        "widths": [2, 1],
+    }
+    gantt["columns"][1][0]["show"] = ["total", "busy"]
+    assert overview.validate({"panels": [gantt]}) == {"panels": [gantt]}
     for bad, message in [
         ([], "expected"),
         ({"panels": [{"kind": "table"}]}, "kind logs or chart or artifacts or files or stats or columns"),
@@ -89,6 +96,10 @@ def test_validate():
         ({"panels": [{"kind": "stats", "metrics": [{"event": "rate"}]}]}, "metrics must be"),
         ({"panels": [{"kind": "stats", "metrics": [{"event": "rate", "field": 3}]}]}, "metrics must be"),
         ({"panels": [{"kind": "artifacts", "files": ["a.png"]}]}, "files must be a string"),
+        ({"panels": [{**stats, "show": ["sum"]}]}, "show must be"),
+        ({"panels": [{"kind": "columns", "columns": [[], []], "widths": [2]}]}, "per column"),
+        ({"panels": [{"kind": "columns", "columns": [[], []], "widths": [2, 0]}]}, "per column"),
+        ({"panels": [{"kind": "columns", "columns": [[], []], "widths": [2, True]}]}, "per column"),
         ({"panels": [{"kind": "columns"}]}, "lists of panels"),
         ({"panels": [{"kind": "columns", "columns": []}]}, "lists of panels"),
         ({"panels": [{"kind": "columns", "columns": [[]] * 7}]}, "lists of panels"),
@@ -168,21 +179,25 @@ def test_default_layout_of_an_instrumented_job():
     instruments = [
         _event("gpu", "sampled", "device", "load", "power", "memory_used", "memory_total", count=240),
         _event("rate", "batch", "batch_size", "elapsed", "start", "end", count=2000),
-        _event("span", "start", "end", "seconds", role="other", count=4000),
+        _event("span", "start", "end", "seconds", "name", role="other", count=4000),
     ]
     train = [_event("train", "step", "loss"), _event("epoch", "epoch", "samples_per_second")]
     panels = _default([*instruments, *train])
     assert [p.get("title") or [c[0]["title"] for c in p["columns"]] for p in panels] == [
         ["Loss", "Throughput"],
         ["GPU", "GPU memory"],
-        "Gantt",
+        ["Gantt", "Where the time goes"],
         "Logs",
     ]
+    assert panels[2]["widths"] == [2, 1]
+    # spans without name: the Gantt chart on the whole width
+    [gantt, _] = _default([_event("span", "start", "seconds", role="other")])
+    assert gantt["title"] == "Gantt"
     for [chart] in panels[1]["columns"]:
         assert chart["event"] == "gpu" and set(chart) == {"kind", "title", "event", "spec"}
     # no loss nor throughput: no second chart of the gpu events
     rate, gpus, gantt, logs = _default(instruments)
-    assert [p["event"] for p in (rate, gpus["columns"][0][0], gantt)] == ["rate", "gpu", "span"]
+    assert [p["event"] for p in (rate, gpus["columns"][0][0], gantt["columns"][0][0])] == ["rate", "gpu", "span"]
     assert logs == LOG_VIEW
     # without the memory: the load and power on the whole width
     [gpu, _] = _default([_event("gpu", "sampled", "load", "power")])

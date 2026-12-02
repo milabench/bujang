@@ -525,6 +525,35 @@ def test_early_sync_is_recorded_with_its_compute_node(tmp_path):
     assert "cn-a001.example.org:/tmp/7/out/" in bujang.runner.calls[-1]
 
 
+def test_early_sync_without_host_runs_rsync_in_the_job(tmp_path):
+    from conftest import make_bujang
+
+    bujang = make_bujang(tmp_path, early_sync_source="/tmp/{job_id}/out/")
+    folder = _job(bujang, "run_e", settled=False)
+    with bujang.use_cluster("alpha"):
+        # no compute node yet, then not a job id (it would go in a shell command)
+        assert "not known yet" in bujang.early_sync("run_e", "7")["error"]
+        with open(os.path.join(folder, "meta", "info.json"), "w") as fp:
+            json.dump({"batch_host": ""}, fp)
+        assert "not known yet" in bujang.early_sync("run_e", "7")["error"]
+        with open(os.path.join(folder, "meta", "info.json"), "w") as fp:
+            json.dump({"batch_host": "cn-a001"}, fp)
+        assert "Not a slurm job id" in bujang.early_sync("run_e", "7; id")["error"]
+
+        assert bujang.early_sync("run_e", "7") == {"status": "ok"}
+        call = bujang.runner.calls[-1]
+        assert (
+            "--rsync-path=srun --jobid=7 --overlap --unbuffered --nodes=1 --ntasks=1 --nodelist=cn-a001 rsync" in call
+        )
+        assert f"{bujang.clusters['alpha'].ssh}:/tmp/7/out/" in call
+
+        # the settings of the cluster win
+        bujang.clusters["alpha"].early_sync_host = "{batch_host}.alpha"
+        bujang.clusters["alpha"].early_sync_source = "/local/{job_id}/"
+        assert bujang.early_sync("run_e", "7") == {"status": "ok"}
+        assert "cn-a001.alpha:/local/7/" in bujang.runner.calls[-1]
+
+
 def test_a_submission_is_one_task_with_its_calls_in_it(bujang):
     files = [{"name": "a.txt", "content": base64.b64encode(b"x" * 1000).decode()}]
     out = bujang.submit_slurm({"cluster": "alpha", "script": "#!/bin/bash\necho hi\n", "files": files})

@@ -145,9 +145,10 @@ class BujangConfig:
     attachment_max_mb: float = 100
 
     # /jobs/<jr>/earlysync/<job_id>: rsync from the compute node while the job runs.
-    # Disabled unless both are set. {batch_host}, {job_id} and {jr_job_id} are substituted, e.g.
-    #   early_sync_host   = "{batch_host}.cluster.example.org"
-    #   early_sync_source = "/tmp/{job_id}/results/"
+    # Disabled unless the source is set. {batch_host}, {job_id} and {jr_job_id} are substituted, e.g.
+    #   early_sync_source = "/tmp/{job_id}/output/"
+    #   early_sync_host   = "{batch_host}.cluster.example.org"  (None: srun in the job, from the login node)
+    # A cluster can have its own (early_sync_host, early_sync_source of its spec).
     early_sync_host: str | None = None
     early_sync_source: str | None = None
     # Sub folder of the job folder receiving the early sync (output/: the results of a job)

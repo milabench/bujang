@@ -13,7 +13,11 @@ panels:
     columns:
       - - use: gpu
       - - use: gpu_memory
-  - use: gantt
+  - kind: columns
+    widths: [2, 1]
+    columns:
+      - - use: gantt
+      - - use: span_stats
   - kind: artifacts
     title: Validation samples
     files: output/samples/*.png

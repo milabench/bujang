@@ -203,6 +203,28 @@ export const filesWithEvent = (files: JobData['files'], event: string): JobData[
     return files.filter((f) => f.events?.some((e) => events.includes(e.event)));
 };
 
+/** The rank of the process that wrote a file: its `rank` field, when all its rows have the same one */
+const rankField = (file: JobData['files'][number]): number | null => {
+    for (const e of file.events || []) {
+        const field = e.fields.find((f) => f.name === 'rank' && f.type === 'number');
+        if (field && field.min !== undefined) return field.min === field.max ? field.min : null;
+    }
+    return null;
+};
+
+/** The rank of each file (null: of none). In a job whose files have a `rank`, the others are told by their name, <name>.<rank>.jsonl */
+export const fileRanks = (files: JobData['files']): Map<string, number | null> => {
+    const ranks = new Map(files.map((f) => [f.path, rankField(f)]));
+    const known = new Set([...ranks.values()].filter((r) => r !== null));
+    files.forEach((f) => {
+        const named = /\.(\d+)\.jsonl$/.exec(f.path);
+        if (ranks.get(f.path) === null && named && known.has(Number(named[1])) && !f.events?.some((e) => e.fields.some((x) => x.name === 'rank'))) {
+            ranks.set(f.path, Number(named[1]));
+        }
+    });
+    return ranks;
+};
+
 /** The fields of `event` (comma separated events) in `files`, merged (counts added, ranges widened, values joined) */
 export const mergeFields = (files: JobData['files'], event: string): JobDataField[] => {
     const merged = new Map<string, JobDataField>();

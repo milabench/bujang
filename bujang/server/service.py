@@ -2518,37 +2518,54 @@ class Bujang:
             return {"error": str(e)}, 500
 
     def early_sync(self, jr_job_id, job_id):
-        """rsync the results of a running job from its compute node (BujangConfig.early_sync_*)"""
-        host_template = self.config.early_sync_host
-        source_template = self.config.early_sync_source
+        """rsync the results of a running job from its compute node (early_sync_source, of its cluster or
+        BujangConfig): over ssh to early_sync_host, else through the login node, with srun in the job"""
+        cluster = self.current_cluster()
+        host_template = cluster.early_sync_host or self.config.early_sync_host
+        source_template = cluster.early_sync_source or self.config.early_sync_source
+        if not source_template or cluster.is_local:
+            return {"status": "notok"}
 
-        squeue_info = self.safe_job_path(jr_job_id, "meta", "info.json")
-        if host_template and source_template and os.path.exists(squeue_info):
-            with open(squeue_info) as fp:
-                info = json.load(fp)
+        # these end up in a command line on the cluster
+        if not re.fullmatch(r"\d+(_\d+)?", str(job_id)):
+            return {"status": "notok", "error": f"Not a slurm job id: {job_id}"}
 
-            host = info.get("batch_host")
-            values = {"batch_host": host, "job_id": job_id, "jr_job_id": jr_job_id}
-            compute_node = host_template.format(**values)
-            source = source_template.format(**values)
+        host = None
+        info_path = self.safe_job_path(jr_job_id, "meta", "info.json")
+        if os.path.exists(info_path):
+            with open(info_path) as fp:
+                host = json.load(fp).get("batch_host")
+        if not host:
+            return {"status": "notok", "error": "The compute node of the job is not known yet: is it running?"}
 
+        values = {"batch_host": host, "job_id": job_id, "jr_job_id": jr_job_id}
+        source = source_template.format(**values)
+        if host_template:
             # straight from the compute node (its local disk), past the login node: results can be big
-            result = self.local_command(
-                "rsync",
-                "-az",
-                f"{compute_node}:{source}",
-                f"{self.local_folder()}/{jr_job_id}/{self.config.early_sync_target}",
-                timeout=self.config.early_sync_timeout,
-                name="rsync early sync",
-                wait=30,
-                detail={"node": compute_node, "jr_job_id": jr_job_id},
-            )
+            node = host_template.format(**values)
+            options, remote = [], node
+        else:
+            # no ssh to the compute nodes: rsync runs in the job, its output goes through the login node
+            node, remote = host, cluster.ssh
+            # (--unbuffered: srun holds back the output by line, rsync would wait for it forever)
+            srun = f"srun --jobid={job_id} --overlap --unbuffered --nodes=1 --ntasks=1 --nodelist={shlex.quote(host)}"
+            options = [f"--rsync-path={srun} rsync"]
 
-            if result["success"]:
-                return {"status": "ok"}
-            return {"status": "notok", "error": (result.get("stderr") or "").strip()[-500:] or None}
+        result = self.local_command(
+            "rsync",
+            "-az",
+            *options,
+            f"{remote}:{source}",
+            os.path.join(self.job_dir(jr_job_id), self.config.early_sync_target),
+            timeout=self.config.early_sync_timeout,
+            name="rsync early sync",
+            wait=30,
+            detail={"node": node, "jr_job_id": jr_job_id},
+        )
 
-        return {"status": "notok"}
+        if result["success"]:
+            return {"status": "ok"}
+        return {"status": "notok", "error": (result.get("stderr") or "").strip()[-500:] or None}
 
     def submit(self, body=None):
         """Submit a new Slurm job"""

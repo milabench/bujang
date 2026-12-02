@@ -1179,8 +1179,9 @@ def save_overview_layout(scope: Literal["experiment", "script"], key: str, layou
     is the named dataset "rows" (`blocks` of get_overview_layout: ready made ones)},
     {"kind": "artifacts", "title"?, "files"?: "output/*.png"} (images, sounds and videos of the artifact
     folders), {"kind": "files", "title"?} (the tree of these folders),
-    {"kind": "stats", "title"?, "metrics": [{"event", "field", "title"?}]} (mean, std, min, median, p95, p99, max),
-    or {"kind": "columns", "columns": [[panel, ...], [panel, ...]]} (those panels side by side).
+    {"kind": "stats", "title"?, "metrics": [{"event", "field", "title"?, "by"?: "name,worker"}], "show"?: ["total",
+    "busy", "count", "mean", "std", "min", "median", "p95", "p99", "max"]} (`by`: a row per value of these fields),
+    or {"kind": "columns", "columns": [[panel, ...], [panel, ...]], "widths"?: [2, 1]} (those panels side by side).
     `event` takes several comma separated events (each row has its own as "type").
     A layout saved for the experiment wins over the script's.
     """

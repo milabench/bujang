@@ -50,6 +50,9 @@ class ClusterContext:
     login: str = None
     # {name: profile | group}, see cluster_profiles
     profiles: dict = None
+    # Early sync of its jobs, instead of the settings of the same name
+    early_sync_host: str = None
+    early_sync_source: str = None
 
     @property
     def is_local(self) -> bool:
@@ -89,6 +92,8 @@ def clusters_from_dict(
             # a local job runs its epilogue here, it has the internet of this machine
             login_host=LOCAL if local else spec.get("login_host"),
             proxy=False if local else bool(spec.get("proxy", False)),
+            early_sync_host=spec.get("early_sync_host"),
+            early_sync_source=spec.get("early_sync_source"),
         )
     return clusters
 

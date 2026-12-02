@@ -12,8 +12,10 @@
 #     of a pipeline, never synced back
 #   - PREPARE=1 does only that setup. Compute nodes without internet: the <cluster>_gpu_example pipeline runs
 #     it on the login node first, then this script again on the GPU finds everything in the workspace
-#   - the results in output/ come back with the job folder: data.jsonl (loss, accuracy, samples/s),
-#     plotted by the Overview tab of the job page. The model stays in the workspace (checkpoints/)
+#   - the results are written on the local disk of the node ($BUJANG_TMP_DIR) and moved to output/ at the end
+#     (also when the training fails), which comes back with the job folder: data.jsonl (loss, accuracy,
+#     samples/s), plotted by the Overview tab of the job page. A job killed by Slurm (time limit, scancel)
+#     loses them. The model stays in the workspace (checkpoints/)
 #
 # Change: the arguments, REPO_URL / PACKAGES for your own code, the last command.
 
@@ -39,6 +41,7 @@ DATA_URL=https://ossci-datasets.s3.amazonaws.com/mnist
 WORK=$BUJANG_WORKSPACE_DIR
 CODE=$WORK/bujang_example
 DATA=$WORK/data
+RESULTS=$BUJANG_TMP_DIR/output   # on the node, moved to $BUJANG_OUTPUT_DIR at the end
 VENV=$WORK/venv
 
 # needs internet: the code, MNIST where torchvision looks for it, the virtualenv
@@ -62,7 +65,7 @@ setup() {
     # shellcheck disable=SC2086  # PACKAGES is a list
     uv pip install --quiet --python "$VENV/bin/python" $PACKAGES
     # bujang.instrumentation uses the standard library only (and voir to monitor the GPUs)
-    uv pip install --quiet --python "$VENV/bin/python" --no-deps "bujang>=0.1.13"
+    uv pip install --quiet --python "$VENV/bin/python" --no-deps "bujang>=0.1.16"
 }
 
 if [ ! -f "$WORK/ready" ]; then
@@ -70,7 +73,9 @@ if [ ! -f "$WORK/ready" ]; then
     setup
     touch "$WORK/ready"
 fi
-git -C "$CODE" log -1 --format="%H %s" | tee "$BUJANG_OUTPUT_DIR/commit.txt"
+mkdir -p "$RESULTS"
+git -C "$CODE" log -1 --format="%H %s" | tee "$RESULTS/commit.txt"
+status=0
 
 if [ "$PREPARE" = 1 ]; then
     echo "PREPARE=1: set up in $WORK, no training"
@@ -78,7 +83,11 @@ else
     nvidia-smi -L || true
     args=(--data "$DATA" --epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --lr "$LEARNING_RATE" --workers 4 --save-model)
     if [ "$DRY_RUN" = 1 ]; then args+=(--dry-run); fi
-    "$VENV/bin/python" "$CODE/mnist/train.py" "${args[@]}"
+    BUJANG_OUTPUT_DIR="$RESULTS" "$VENV/bin/python" "$CODE/mnist/train.py" "${args[@]}" || status=$?
 fi
+
+cp -r "$RESULTS/." "$BUJANG_OUTPUT_DIR/"
+rm -rf "$RESULTS"
+[ "$status" = 0 ] || exit "$status"
 
 # {END}

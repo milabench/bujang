@@ -35,6 +35,7 @@ import {
     MARKS,
     ROLE_ORDER,
     ROW_LIMIT,
+    fileRanks,
     VegaChart,
     buildSpec,
     filesWithEvent,
@@ -124,6 +125,21 @@ export const JobDataOverview: React.FC<{
     }, [data, dataUpdatedAt, version, jrJobId, queryClient]);
 
     const files = useMemo(() => (data?.files || []).filter((f) => !f.error), [data]);
+    // a job of several processes, each with its files: the panels show one of them, the first by default
+    const ranks = useMemo(() => fileRanks(files), [files]);
+    const rankList = useMemo(
+        () => [...new Set([...ranks.values()].filter((r): r is number => r !== null))].sort((a, b) => a - b),
+        [ranks],
+    );
+    const [pickedRank, setPickedRank] = useState<number | 'all' | null>(null);
+    const rank = rankList.length < 2
+        ? 'all'
+        : pickedRank === 'all' || (pickedRank !== null && rankList.includes(pickedRank)) ? pickedRank : rankList[0];
+    const rankFiles = useMemo(
+        // the files of no rank are always there
+        () => (rank === 'all' ? files : files.filter((f) => (ranks.get(f.path) ?? rank) === rank)),
+        [files, ranks, rank],
+    );
     const [selectedFiles, setSelectedFiles] = useState<string[] | null>(null);
     const activeFiles = useMemo(
         () => files.filter((f) => selectedFiles === null || selectedFiles.includes(f.path)),
@@ -318,8 +334,24 @@ export const JobDataOverview: React.FC<{
                             }
                         }}
                     />
+                    {view === 'job' && rankList.length > 1 && (
+                        <HStack gap={2} justify="flex-end">
+                            <Text fontSize="xs" color="var(--color-text-muted)">Rank</Text>
+                            <NativeSelect.Root size="xs" w="110px" title="The process whose data the panels show">
+                                <NativeSelect.Field
+                                    aria-label="Rank"
+                                    value={String(rank)}
+                                    onChange={(e) => setPickedRank(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                                >
+                                    {rankList.map((r) => <option key={r} value={r}>rank {r}</option>)}
+                                    <option value="all">all ranks</option>
+                                </NativeSelect.Field>
+                                <NativeSelect.Indicator />
+                            </NativeSelect.Root>
+                        </HStack>
+                    )}
                     {view === 'job' && (
-                        <LayoutPanels jrJobId={jrJobId} files={files} layout={layout} available={found.blocks ?? []} editing={editing} onChange={setDraft} onEditor={(open) => setFrozen(open ? layout : null)} />
+                        <LayoutPanels jrJobId={jrJobId} files={rankFiles} oneRank={rank !== 'all'} layout={layout} available={found.blocks ?? []} editing={editing} onChange={setDraft} onEditor={(open) => setFrozen(open ? layout : null)} />
                     )}
                 </>
             )}

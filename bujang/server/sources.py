@@ -4,7 +4,7 @@ A user file is one YAML document::
 
     clusters:
       <name>:
-        ssh, remote_folder, local_folder, login, login_host, proxy
+        ssh, remote_folder, local_folder, login, login_host, proxy, early_sync_host, early_sync_source
         profiles: {...} | file  the profiles of the cluster (file: relative to this one), see
                                 bujang.server.slurm.cluster_profiles
         scripts: dir | [dirs]   its scripts (*.sh) and pipelines (pipeline/*.json)

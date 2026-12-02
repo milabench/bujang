@@ -20,9 +20,12 @@ A layout is JSON::
 * ``artifacts``: the images, sounds and videos of the artifact folders (``output/``, ``results/``, ...);
   ``files``: comma separated paths or globs, all when absent.
 * ``files``: the tree of the artifact folders, its files to download.
-* ``stats``: a table of statistics (mean, std, min, median, p95, p99, max) of the number fields in
-  ``metrics``: ``[{"event", "field", "title"?}]``.
-* ``columns``: side by side columns of the same width, each a list of the panels above.
+* ``stats``: a table of statistics of the number fields in ``metrics``: ``[{"event", "field", "title"?,
+  "by"?}]``. ``by``: comma separated fields, a row per value of them, the largest total first. ``show``: the
+  statistics, some of STATS (the default ones when absent). ``busy`` is the total over the time from the
+  first ``start`` to the last ``end`` of the rows (of a ``by`` group): how much of it they take.
+* ``columns``: side by side columns, each a list of the panels above, of the same width or of the relative
+  ``widths`` (``[2, 1]``: two thirds, one third).
 
 The layout of a job is the first of (`resolve`):
 
@@ -61,6 +64,8 @@ BLOCK_KINDS = ("logs", "chart", "artifacts", "files", "stats")
 PANEL_KINDS = (*BLOCK_KINDS, "columns")
 MAX_PANELS = 50
 MAX_COLUMNS = 6
+# what a stats panel can show of a field
+STATS = ("total", "busy", "count", "mean", "std", "min", "median", "p95", "p99", "max")
 # rows of a stats panel
 MAX_METRICS = 50
 MAX_BYTES = 256 * 1024
@@ -71,11 +76,11 @@ TEMPLATE_FILE = "template.txt"
 
 _COMMON = {"kind", "title"}
 _FIELDS = {
-    "columns": {"kind", "columns"},
+    "columns": {"kind", "columns", "widths"},
     "logs": _COMMON | {"levels", "files"},
     "artifacts": _COMMON | {"files"},
     "files": _COMMON,
-    "stats": _COMMON | {"metrics"},
+    "stats": _COMMON | {"metrics", "show"},
     "chart": _COMMON
     | {
         "event",
@@ -116,6 +121,14 @@ def validate(layout) -> dict:
     return layout
 
 
+def _valid_widths(widths, count: int) -> bool:
+    return (
+        isinstance(widths, list)
+        and len(widths) == count
+        and all(isinstance(w, (int, float)) and not isinstance(w, bool) and 0 < w <= 100 for w in widths)
+    )
+
+
 def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
     """Check the panels of a layout or of a column (ValueError); how many there are, those in columns included"""
     count = len(panels)
@@ -144,12 +157,16 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
                 and len(metrics) <= MAX_METRICS
                 and all(
                     isinstance(m, dict)
-                    and {"event", "field"} <= set(m) <= {"event", "field", "title"}
+                    and {"event", "field"} <= set(m) <= {"event", "field", "title", "by"}
                     and all(isinstance(v, str) for v in m.values())
                     for m in metrics
                 )
             ):
-                raise ValueError(f"{where}: metrics must be a list of at most {MAX_METRICS} {{event, field, title}}")
+                keys = "{event, field, title, by}"
+                raise ValueError(f"{where}: metrics must be a list of at most {MAX_METRICS} {keys}")
+            show = panel.get("show", [])
+            if not (isinstance(show, list) and all(name in STATS for name in show)):
+                raise ValueError(f"{where}: show must be a list of {', '.join(STATS)}")
         if panel["kind"] == "columns":
             columns = panel.get("columns")
             if not (
@@ -158,6 +175,8 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
                 and all(isinstance(column, list) for column in columns)
             ):
                 raise ValueError(f"{where}: columns must be a list of 1 to {MAX_COLUMNS} lists of panels")
+            if "widths" in panel and not _valid_widths(panel["widths"], len(columns)):
+                raise ValueError(f"{where}: widths must be a positive number (at most 100) per column")
             for c, column in enumerate(columns):
                 count += _validate_panels(column, f"{where}: column {c}: panel", BLOCK_KINDS)
     return count
@@ -399,11 +418,17 @@ def _expand(panels: list, job: _JobData, named: dict) -> list[dict]:
             if not isinstance(panel.get("columns"), list) or not all(isinstance(c, list) for c in panel["columns"]):
                 raise ValueError("layout: columns must be a list of lists of panels")
             columns = [(column, _expand(column, job, named)) for column in panel["columns"]]
-            left = [expanded for column, expanded in columns if expanded or not column]
+            kept = [i for i, (column, expanded) in enumerate(columns) if expanded or not column]
+            left = [columns[i][1] for i in kept]
             if len(left) == 1 and len(left) < len(columns):
                 out.extend(left[0])  # the only one that has data: the whole width
             elif left:
-                out.append({**panel, "columns": left})
+                panel = {**panel, "columns": left}
+                if "widths" in panel:
+                    if not _valid_widths(panel["widths"], len(columns)):
+                        raise ValueError("layout: widths must be a positive number (at most 100) per column")
+                    panel["widths"] = [panel["widths"][i] for i in kept]
+                out.append(panel)
         else:
             try:
                 panel = _fill(panel, job.values)

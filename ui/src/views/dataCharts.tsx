@@ -1,6 +1,6 @@
 /** Charts of the JSONL data of a job: the chart builder, its Vega-Lite spec, and the chart itself. */
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Box } from '@chakra-ui/react';
+import { Alert, Box, HStack, Input, Text } from '@chakra-ui/react';
 import type { JobData, JobDataField, JobDataRole, OverviewBlock } from '../types';
 import { useColorMode } from '../hooks/useColorMode';
 
@@ -140,21 +140,117 @@ export const isDarkPage = () =>
     typeof document !== 'undefined' &&
     (document.documentElement.classList.contains('dark') || document.documentElement.dataset.theme === 'dark');
 
+type Param = { name?: string; value?: unknown; select?: unknown; bind?: { input?: string; options?: unknown; labels?: string[] } };
+
+/** The params of a spec with an input. The options of a select can be those of a field of the rows
+ * (`options: {field: "epoch"}`), after "all" (null) */
+export const boundParams = (spec: Record<string, unknown>, rows: Record<string, unknown>[], values: Map<string, unknown>): Param[] | undefined => {
+    if (!Array.isArray(spec.params)) return undefined;
+    return (spec.params as Param[]).map((param) => {
+        if (!param.name || !param.bind || typeof param.bind !== 'object' || !param.bind.input) return param;
+        let { bind } = param;
+        const field = (bind.options as { field?: string } | undefined)?.field;
+        let value = values.has(param.name) ? values.get(param.name) : param.value;
+        if (typeof field === 'string') {
+            const found = [...new Set(rows.map((r) => r[field]).filter((v) => v !== undefined && v !== null))] as (number | string)[];
+            found.sort((a, b) => (typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b))));
+            bind = { ...bind, options: [null, ...found], labels: ['all', ...found.map(String)] };
+            if (!found.includes(value as number | string)) value = null;
+        }
+        return { ...param, bind, value };
+    });
+};
+
+/** The fields of the x encodings of a spec, those of its layers included */
+const xFields = (spec: unknown, out = new Set<string>()): Set<string> => {
+    if (Array.isArray(spec)) spec.forEach((item) => xFields(item, out));
+    else if (spec && typeof spec === 'object') {
+        const x = (spec as { encoding?: { x?: { field?: unknown } } }).encoding?.x?.field;
+        if (typeof x === 'string') out.add(x);
+        for (const key of ['layer', 'hconcat', 'vconcat', 'concat', 'spec']) xFields((spec as Record<string, unknown>)[key], out);
+    }
+    return out;
+};
+
+/** The rows without the first `skip` x values of each event of each file. An x the spec computes: their `start`, else their `time` */
+export const skipFirst = <T extends Record<string, unknown>, >(rows: T[], spec: unknown, skip: number): T[] => {
+    if (!(skip > 0)) return rows;
+    const fields = [...xFields(spec), 'start', 'time'];
+    const groups = new Map<string, T[]>();
+    rows.forEach((r) => {
+        const key = `${r._file ?? ''}|${r.type ?? ''}`;
+        const group = groups.get(key);
+        if (group) group.push(r); else groups.set(key, [r]);
+    });
+    const dropped = new Set<T>();
+    groups.forEach((group) => {
+        const field = fields.find((f) => group.some((r) => typeof r[f] === 'number'));
+        if (!field) return;
+        const values = [...new Set(group.map((r) => r[field]).filter((v): v is number => typeof v === 'number'))].sort((a, b) => a - b);
+        const last = values[Math.min(skip, values.length) - 1];
+        group.forEach((r) => { if (typeof r[field] === 'number' && (r[field] as number) <= last) dropped.add(r); });
+    });
+    return rows.filter((r) => !dropped.has(r));
+};
+
+/** The number of first x values a chart leaves out */
+export const SkipInput: React.FC<{ value: number; onChange: (skip: number) => void; onDone?: () => void }> = ({ value, onChange, onDone }) => (
+    <HStack gap={1} as="label" title="Leave out the first x values (of each event of each file)">
+        <Text fontSize="xs" color="var(--color-text-muted)">skip</Text>
+        <Input
+            size="2xs"
+            w="56px"
+            type="number"
+            min={0}
+            step={1}
+            aria-label="First x values left out"
+            value={value || ''}
+            placeholder="0"
+            onChange={(e) => onChange(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+            onBlur={onDone}
+            onKeyDown={(e) => { if (e.key === 'Enter') onDone?.(); }}
+        />
+    </HStack>
+);
+
+/** The signals holding the zoom of a spec: those of its interval params bound to the scales (`<param>_<field>`), null: no zoom */
+export const zoomSignals = (spec: Record<string, unknown>): string[] => {
+    const encoding = (spec.encoding ?? {}) as Record<string, { field?: string } | undefined>;
+    return (Array.isArray(spec.params) ? (spec.params as { name?: string; bind?: unknown; select?: { encodings?: string[] } }[]) : [])
+        .filter((p) => p.name && p.bind === 'scales')
+        .flatMap((p) => (p.select?.encodings ?? ['x', 'y']).flatMap((channel) => {
+            const field = encoding[channel]?.field;
+            return field ? [`${p.name}_${field.replace(/\W/g, '_')}`] : [];
+        }));
+};
+
 /** A Vega-Lite spec rendered with vega-embed (loaded on first use), `rows` as the dataset "rows" */
-export const VegaChart: React.FC<{ spec: Record<string, unknown>; rows: Record<string, unknown>[] }> = ({ spec, rows }) => {
+export const VegaChart: React.FC<{
+    spec: Record<string, unknown>;
+    rows: Record<string, unknown>[];
+    /** where the inputs of the params go, under the chart when absent */
+    controls?: HTMLElement | null;
+}> = ({ spec, rows, controls }) => {
     const ref = useRef<HTMLDivElement>(null);
     const [error, setError] = useState<string | null>(null);
     const { colorMode } = useColorMode();
+    // what is picked in the inputs of the chart, kept when its rows change
+    const picked = useRef(new Map<string, unknown>());
 
     useEffect(() => {
         let cancelled = false;
         let finalize: (() => void) | undefined;
         setError(null);
+        // one per chart made: an embed that ends too late fills one that is gone
+        const inputs = controls ? document.createElement('div') : undefined;
+        if (inputs) controls?.replaceChildren(inputs);
         import('vega-embed')
             .then(async ({ default: embed }) => {
                 if (cancelled || !ref.current) return;
+                const params = boundParams(spec, rows, picked.current);
                 const full = {
                     ...spec,
+                    ...(params ? { params } : {}),
                     datasets: { ...((spec.datasets as object) || {}), rows },
                     background: 'transparent',
                 };
@@ -163,16 +259,37 @@ export const VegaChart: React.FC<{ spec: Record<string, unknown>; rows: Record<s
                     theme: colorMode === 'dark' || isDarkPage() ? 'dark' : undefined,
                     // canvas: the CSS reset of the page (font: inherit) would restyle the SVG texts Vega measured
                     renderer: 'canvas',
+                    ...(inputs ? { bind: inputs } : {}),
                 });
-                if (cancelled) result.finalize();
-                else finalize = result.finalize;
+                if (cancelled) {
+                    result.finalize();
+                    return;
+                }
+                finalize = result.finalize;
+                params?.forEach(({ name, bind }) => {
+                    if (name && bind && typeof bind === 'object' && bind.input) {
+                        result.view.addSignalListener(name, (_, value) => {
+                            picked.current.set(name, value);
+                            // other rows: the zoom on the previous ones would hide them (once the update is over)
+                            const zoomed = zoomSignals(spec);
+                            if (!zoomed.length) return;
+                            window.setTimeout(() => {
+                                if (cancelled) return;
+                                zoomed.forEach((signal) => {
+                                    try { result.view.signal(signal, null); } catch { /* not a signal of this chart */ }
+                                });
+                                void result.view.runAsync();
+                            });
+                        });
+                    }
+                });
             })
             .catch((err: unknown) => !cancelled && setError(err instanceof Error ? err.message : String(err)));
         return () => {
             cancelled = true;
             finalize?.();
         };
-    }, [spec, rows, colorMode]);
+    }, [spec, rows, colorMode, controls]);
 
     return (
         // room for the chart while it loads

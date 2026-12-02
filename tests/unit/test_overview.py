@@ -87,6 +87,7 @@ def test_validate():
         "columns": [[CHART], [{**stats, "metrics": [{"event": "span", "field": "seconds", "by": "task,name"}]}]],
         "widths": [2, 1],
     }
+    assert overview.validate({"panels": [{**CHART, "skip": 5}]}) == {"panels": [{**CHART, "skip": 5}]}
     gantt["columns"][1][0]["show"] = ["total", "busy"]
     assert overview.validate({"panels": [gantt]}) == {"panels": [gantt]}
     for bad, message in [
@@ -112,6 +113,8 @@ def test_validate():
         ),
         ({"panels": [{"kind": "columns", "columns": [[LOGS] * 30, [LOGS] * 20]}]}, "at most 50 panels"),
         ({"panels": [{**CHART, "colour": "x"}]}, "unknown keys ['colour']"),
+        ({"panels": [{**CHART, "skip": -1}]}, "skip must be"),
+        ({"panels": [{**CHART, "skip": True}]}, "skip must be"),
         ({"panels": [{**CHART, "x": 3}]}, "x must be a string"),
         ({"panels": [{**CHART, "spec": "bar"}]}, "Vega-Lite object"),
         ({"panels": [{"kind": "logs", "levels": "error"}]}, "list of strings"),

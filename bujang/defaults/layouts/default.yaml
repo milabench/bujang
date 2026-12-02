@@ -223,20 +223,46 @@ panels:
           title: Gantt
           needs: {span: [start, seconds]}
           event: span
-          # a lane per name and worker
+          # a lane per name and worker, one for the epochs of all the tasks
           spec:
             $schema: https://vega.github.io/schema/vega-lite/v5.json
             data: {name: rows}
             transform:
-              - joinaggregate: [{op: min, field: start, as: first}]
-              - calculate: datum.start - datum.first
+              # the long bars on top, the shorter ones below say what they are made of: the tasks (a lane for their
+              # epochs), then the others by the usual length of their bars, worker after worker; the work last, below
+              # the wait (next)
+              - joinaggregate: [{op: median, field: seconds, as: usual}]
+                groupby: [task, name]
+              - calculate: >-
+                  (datum.name === 'epoch' ? 1e9 : datum.name === 'work' ? -1 : datum.usual)
+                  - (isValid(datum.worker) ? datum.worker : 0) * 1e-9
+                as: level
+              # the picked epoch: what overlaps it, from its start
+              - calculate: "datum.name === 'epoch' && datum.epoch === epoch ? datum.start : null"
+                as: picked_start
+              - calculate: "datum.name === 'epoch' && datum.epoch === epoch ? datum.end : null"
+                as: picked_end
+              - joinaggregate:
+                  - {op: min, field: picked_start, as: from}
+                  - {op: max, field: picked_end, as: to}
+                  - {op: min, field: start, as: first}
+              - filter: epoch === null || (datum.start < datum.to && datum.start + datum.seconds > datum.from)
+              - calculate: "datum.start - (epoch === null ? datum.first : datum.from)"
                 as: since
               - calculate: datum.since + datum.seconds
                 as: until
               - calculate: >-
-                  datum.task + ' ' + datum.name + (isValid(datum.worker) ? ' w' + datum.worker : '')
+                  datum.name === 'epoch' ? 'task'
+                  : datum.task + ' ' + datum.name + (isValid(datum.worker) ? ' w' + datum.worker : '')
                 as: lane
+              # the colors of the task lane: train, validation, ...
+              - calculate: "datum.name === 'epoch' ? datum.task : datum.name"
+                as: what
             params:
+              - name: epoch
+                value: null
+                # the values of the field in the rows
+                bind: {input: select, name: "epoch ", options: {field: epoch}}
               - name: zoom
                 select: {type: interval, encodings: [x]}
                 bind: scales
@@ -244,9 +270,18 @@ panels:
             encoding:
               x: {field: since, type: quantitative, title: seconds (scroll to zoom), scale: {zero: false}}
               x2: {field: until}
-              "y": {field: lane, type: nominal, title: null}
-              color: {field: name, type: nominal, title: null}
-              tooltip: [{field: lane}, {field: batch}, {field: seconds}, {field: since}, {field: items}]
+              "y":
+                field: lane
+                type: nominal
+                title: null
+                sort: {field: level, op: max, order: descending}
+              color:
+                field: what
+                type: nominal
+                title: null
+                # the colors in the order of the lanes: train and validation get the first ones
+                sort: {field: level, op: max, order: descending}
+              tooltip: [{field: lane}, {field: what}, {field: epoch}, {field: batch}, {field: seconds}, {field: since}, {field: items}]
             width: container
             height: {step: 24}
             autosize: {type: fit-x, contains: padding}

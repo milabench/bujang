@@ -10,6 +10,7 @@ import { formatSize } from './JobArtifacts';
 import {
     FILE_FIELDS,
     ROW_LIMIT,
+    SkipInput,
     VegaChart,
     buildSpec,
     builderOfPanel,
@@ -18,6 +19,7 @@ import {
     mergeFields,
     panelEvents,
     panelFiles,
+    skipFirst,
     specFields,
 } from './dataCharts';
 
@@ -828,7 +830,13 @@ const useChart = (jrJobId: string, files: JobData['files'], panel: ChartBlock) =
 };
 
 /** The chart of a block, or why there is none */
-const ChartView: React.FC<{ chart: ReturnType<typeof useChart>; files?: string }> = ({ chart, files }) => (
+const ChartView: React.FC<{
+    chart: ReturnType<typeof useChart>;
+    /** the rows drawn, those of the chart when absent */
+    rows?: Record<string, unknown>[];
+    files?: string;
+    controls?: HTMLElement | null;
+}> = ({ chart, rows = chart.rows, files, controls }) => (
     <>
         {!chart.fields.length && (
             <Text fontSize="sm" color="var(--color-text-muted)">
@@ -838,7 +846,7 @@ const ChartView: React.FC<{ chart: ReturnType<typeof useChart>; files?: string }
         {chart.error && (
             <Alert.Root status="error" mb={2}><Alert.Indicator /><Alert.Description>{chart.error.message}</Alert.Description></Alert.Root>
         )}
-        {chart.ready && chart.spec && chart.rows && <VegaChart spec={chart.spec} rows={chart.rows} />}
+        {chart.ready && chart.spec && rows && <VegaChart spec={chart.spec} rows={rows} controls={controls} />}
     </>
 );
 
@@ -846,7 +854,17 @@ const ChartView: React.FC<{ chart: ReturnType<typeof useChart>; files?: string }
 export const ChartPanel: React.FC<PanelProps<'chart'>> = ({ jrJobId, files, panel, actions }) => {
     const chart = useChart(jrJobId, files, panel);
     const [open, setOpen] = useEditor(actions.onEditor);
+    // the inputs of the chart, on the line of its title
+    const [controls, setControls] = useState<HTMLElement | null>(null);
     const { event, rows, isFetching } = chart;
+    const [skip, setSkip] = useState(panel.skip ?? 0);
+    const shown = useMemo(() => rows && skipFirst(rows, chart.spec, skip), [rows, chart.spec, skip]);
+    // kept in the layout when it is edited
+    const saveSkip = () => {
+        if (!actions.editing || skip === (panel.skip ?? 0)) return;
+        const { skip: _skip, ...rest } = panel;
+        actions.onChange(skip ? { ...rest, skip } : rest);
+    };
     return (
         <PanelFrame
             title={panel.title || event || 'records'}
@@ -856,9 +874,24 @@ export const ChartPanel: React.FC<PanelProps<'chart'>> = ({ jrJobId, files, pane
             info={<>
                 {isFetching && <Spinner size="xs" />}
                 {rows && <Text>{rows.length}{rows.length >= ROW_LIMIT ? '+' : ''} rows</Text>}
+                <SkipInput value={skip} onChange={setSkip} onDone={saveSkip} />
+                <Box
+                    ref={setControls}
+                    css={{
+                        '& > div': { display: 'flex', flexWrap: 'wrap', gap: '8px' },
+                        '& label': { display: 'flex', alignItems: 'center', gap: '4px' },
+                        '& select, & input': {
+                            color: 'var(--color-text)',
+                            background: 'var(--color-bg-card)',
+                            border: '1px solid var(--color-border)',
+                            borderRadius: '4px',
+                            padding: '1px 4px',
+                        },
+                    }}
+                />
             </>}
         >
-            <ChartView chart={chart} files={panel.files} />
+            <ChartView chart={chart} rows={shown} files={panel.files} controls={controls} />
             {open && (
                 <ChartEditor
                     jrJobId={jrJobId}
@@ -927,6 +960,7 @@ const ChartEditor: React.FC<{
         onApply({
             // a spec left as drawn: the builder fields of the panel stay
             ...(text === initialText && !panel.spec ? fields : { kind: 'chart' as const, spec: parsed }),
+            ...(panel.skip ? { skip: panel.skip } : {}),
             ...(title.trim() ? { title: title.trim() } : {}),
             event,
             ...(paths.trim() ? { files: paths.trim() } : {}),

@@ -10,7 +10,6 @@ import {
     VStack,
     HStack,
     Button,
-    NativeSelect,
     Card,
     Spinner,
     Alert,
@@ -22,7 +21,7 @@ import {
     SegmentGroup,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
-import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil } from 'react-icons/lu';
+import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil, LuTimer } from 'react-icons/lu';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles, getSlurmClusters } from '../api';
 import { JobSubmissionForm } from './JobSubmit';
@@ -36,29 +35,8 @@ import type { SlurmJobDetail, ApiError } from '../types';
 type JobLogsViewProps = Record<string, never>;
 type JobLogsTab = 'logs' | 'overview';
 
-// Seconds between two automatic early syncs: 'x2' waits twice the time the last one took
-type AutoSyncEvery = 'x2' | '10' | '30' | '60';
-const AUTO_SYNC_EVERY: { value: AutoSyncEvery; label: string }[] = [
-    { value: 'x2', label: '2× sync time' },
-    { value: '10', label: '10 s' },
-    { value: '30', label: '30 s' },
-    { value: '60', label: '60 s' },
-];
-const AUTO_SYNC_KEY = 'bujang-auto-early-sync';
-/** 'x2' does not go below: each sync starts a step in the job */
-const AUTO_SYNC_MIN = 5;
-
-/** Seconds to the next automatic early sync; `took`: seconds of the last one */
-const autoSyncDelay = (every: AutoSyncEvery, took = 0) => (every === 'x2' ? Math.max(AUTO_SYNC_MIN, 2 * took) : Number(every));
-
-const savedAutoSyncEvery = (): AutoSyncEvery => {
-    try {
-        const saved = localStorage.getItem(AUTO_SYNC_KEY);
-        return AUTO_SYNC_EVERY.find((o) => o.value === saved)?.value ?? 'x2';
-    } catch {
-        return 'x2';
-    }
-};
+// Seconds before a failed automatic early sync is tried again (a failure can be immediate)
+const AUTO_SYNC_RETRY = 5;
 
 const getStatusColor = (status: string) => {
     switch (status?.toLowerCase()) {
@@ -148,11 +126,6 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
     // the job synced automatically: off when the page moves to another job
     const [autoSyncJob, setAutoSyncJob] = useState<string | null>(null);
     const autoSync = !!jrJobId && autoSyncJob === jrJobId;
-    const [autoSyncEvery, setAutoSyncEvery] = useState<AutoSyncEvery>(savedAutoSyncEvery);
-    const changeAutoSyncEvery = (value: AutoSyncEvery) => {
-        try { localStorage.setItem(AUTO_SYNC_KEY, value); } catch { /* this page only */ }
-        setAutoSyncEvery(value);
-    };
 
     // Edit & Resubmit state
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -534,8 +507,8 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         }
     };
 
-    // Automatic early sync, while the job runs. A failed one is tried again at the next turn (the
-    // error is shown on the button)
+    // Automatic early sync, while the job runs: again after twice the time the last one took. A failed
+    // one is tried again (the error is shown on the button)
     const { data: autoSyncResult, error: autoSyncFailure } = useQuery({
         queryKey: ['bujang-auto-early-sync', jrJobId, slurmJobId],
         queryFn: async () => {
@@ -549,7 +522,9 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
             return { ...result, took };
         },
         enabled: autoSync && !!slurmJobId && slurmJobId !== '-' && jobStatus?.toUpperCase() === 'RUNNING',
-        refetchInterval: (query) => 1000 * autoSyncDelay(autoSyncEvery, query.state.data?.took),
+        refetchInterval: ({ state }) => 1000 * (
+            state.data?.status === 'ok' && !state.error ? 2 * state.data.took : AUTO_SYNC_RETRY
+        ),
         refetchOnWindowFocus: false,
         retry: false,
         gcTime: 0,
@@ -739,6 +714,11 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                             </Button>
                             <Button
                                 variant={autoSync && !isJobTerminal ? 'solid' : 'outline'}
+                                {...(autoSync && !isJobTerminal && !autoSyncError ? {
+                                    bg: 'var(--color-primary)',
+                                    color: 'var(--color-primary-text)',
+                                    _hover: { bg: 'var(--color-primary-hover)' },
+                                } : {})}
                                 colorPalette={autoSync && autoSyncError ? 'red' : undefined}
                                 onClick={() => setAutoSyncJob(autoSync ? null : jrJobId ?? null)}
                                 disabled={!slurmJobId || slurmJobId === '-' || isJobTerminal}
@@ -748,22 +728,13 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                 px={2}
                                 title={autoSync && autoSyncError
                                     ? `Automatic early sync failed, trying again: ${autoSyncError}`
-                                    : `Early sync while the job runs (${autoSync ? `on: every ${autoSyncDelay(autoSyncEvery, autoSyncResult?.took).toFixed(0)} s` : 'off'})`}
+                                    : autoSync
+                                        ? `Automatic early sync is on${autoSyncResult ? ` (every ${(2 * autoSyncResult.took).toFixed(1)} s, 2× the last sync)` : ''}: click to stop`
+                                        : 'Early sync again and again while the job runs, every 2× the time a sync takes'}
                             >
+                                <LuTimer />
                                 Auto
                             </Button>
-                            <NativeSelect.Root size="md" w="140px" title="Time between two automatic early syncs">
-                                <NativeSelect.Field
-                                    aria-label="Time between two automatic early syncs"
-                                    value={autoSyncEvery}
-                                    onChange={(e) => changeAutoSyncEvery(e.target.value as AutoSyncEvery)}
-                                    borderLeftRadius={0}
-                                    borderLeft="none"
-                                >
-                                    {AUTO_SYNC_EVERY.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                                </NativeSelect.Field>
-                                <NativeSelect.Indicator />
-                            </NativeSelect.Root>
                         </HStack>
                         {canCancelJob(jobStatus) && (
                             <Button

@@ -16,7 +16,8 @@ A layout is JSON::
   ``files``: comma separated paths or globs relative to the job folder, all when absent), drawn by a
   Vega-Lite ``spec`` (its data is the named dataset ``rows``), or by the fields of the page's chart
   builder (``mark``, ``x``, ``y``, ``aggregate`` of y, ``color``, ``column``, ``row``, ``log_x``,
-  ``log_y``, ``zero``); neither: the page picks the fields as its builder does.
+  ``log_y``, ``zero``); neither: the page picks the fields as its builder does. ``skip``: the number of first x
+  values left out (of each event of each file).
 * ``artifacts``: the images, sounds and videos of the artifact folders (``output/``, ``results/``, ...);
   ``files``: comma separated paths or globs, all when absent.
 * ``files``: the tree of the artifact folders, its files to download.
@@ -93,6 +94,7 @@ _FIELDS = {
         "color",
         "column",
         "row",
+        "skip",
         "log_x",
         "log_y",
         "zero",
@@ -144,6 +146,9 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
                 raise ValueError(f"{where}: {key} must be a string")
             if key in _BOOLS and not isinstance(value, bool):
                 raise ValueError(f"{where}: {key} must be true or false")
+        skip = panel.get("skip", 0)
+        if not isinstance(skip, int) or isinstance(skip, bool) or skip < 0:
+            raise ValueError(f"{where}: skip must be a number of x values, 0 or more")
         if "spec" in panel and not isinstance(panel["spec"], dict):
             raise ValueError(f"{where}: spec must be a Vega-Lite object")
         if "levels" in panel and not (

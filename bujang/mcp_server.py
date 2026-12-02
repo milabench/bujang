@@ -1176,7 +1176,8 @@ def save_overview_layout(scope: Literal["experiment", "script"], key: str, layou
     `layout`: {"panels": [...]}, each panel {"kind": "logs", "title"?, "levels"?: ["info", ...]},
     {"kind": "chart", "title"?, "event", "files"?: "output/*.jsonl", and either "x" / "y" / "color" /
     "mark" / "aggregate" (fields of the rows, dotted for nested values) or a Vega-Lite "spec" whose data
-    is the named dataset "rows" (`blocks` of get_overview_layout: ready made ones)},
+    is the named dataset "rows" (`blocks` of get_overview_layout: ready made ones), "skip"?: 5 (first x values
+    left out)},
     {"kind": "artifacts", "title"?, "files"?: "output/*.png"} (images, sounds and videos of the artifact
     folders), {"kind": "files", "title"?} (the tree of these folders),
     {"kind": "stats", "title"?, "metrics": [{"event", "field", "title"?, "by"?: "name,worker"}], "show"?: ["total",

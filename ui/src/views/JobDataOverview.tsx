@@ -35,7 +35,9 @@ import {
     MARKS,
     ROLE_ORDER,
     ROW_LIMIT,
+    SkipInput,
     fileRanks,
+    skipFirst,
     VegaChart,
     buildSpec,
     filesWithEvent,
@@ -256,10 +258,12 @@ export const JobDataOverview: React.FC<{
     const columnTargets = (layout?.panels || []).flatMap((p, i) => (
         p.kind === 'columns' ? p.columns.map((_, c) => ({ value: `${i}.${c}`, label: `row ${i + 1}, column ${c + 1}` })) : []
     ));
+    const [skip, setSkip] = useState(0);
+    const shownRows = useMemo(() => rows && skipFirst(rows, spec, skip), [rows, spec, skip]);
     const addToLayout = () => {
         const base = layout ?? { panels: [] };
         const chosen = selectedFiles === null ? {} : { files: activeFiles.map((f) => f.path).join(',') };
-        const panel: OverviewBlock = { ...panelOfBuilder(builder, activeEvent), ...chosen };
+        const panel: OverviewBlock = { ...panelOfBuilder(builder, activeEvent), ...chosen, ...(skip ? { skip } : {}) };
         const [row, col] = columnTargets.some((t) => t.value === target) ? target.split('.').map(Number) : [-1, -1];
         changeLayout({
             panels: row < 0
@@ -470,6 +474,7 @@ export const JobDataOverview: React.FC<{
                                 <NativeSelect.Indicator />
                             </NativeSelect.Root>
                         )}
+                        <SkipInput value={skip} onChange={setSkip} />
                         <Button size="2xs" variant="outline" ml={columnTargets.length ? undefined : 'auto'} onClick={addToLayout} disabled={!layout}
                             title="Add this chart to the layout of the job (then save the layout)">
                             <LuPlus /> Add to job layout
@@ -481,7 +486,7 @@ export const JobDataOverview: React.FC<{
                             <Alert.Description>{rowsError.message}</Alert.Description>
                         </Alert.Root>
                     )}
-                    {rows && <VegaChart spec={spec} rows={rows} />}
+                    {shownRows && <VegaChart spec={spec} rows={shownRows} />}
                 </Card.Body>
             </Card.Root>
 

@@ -965,6 +965,8 @@ export type OverviewBlock =
         files?: string;
         /** Vega-Lite, its data the named dataset "rows"; else the builder fields below; neither: guessed */
         spec?: Record<string, unknown>;
+        /** first x values left out, of each event of each file */
+        skip?: number;
         mark?: string;
         x?: string;
         y?: string;

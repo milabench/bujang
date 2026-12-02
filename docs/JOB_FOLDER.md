@@ -184,8 +184,11 @@ The Overview tab shows panels: the log view (the rows of role `log`), charts, an
 A chart draws the rows of its `event` (of its `files`, all when absent) with a Vega-Lite `spec`
 (its data is the named dataset `rows`), or with the fields of the chart builder (`mark`, `x`, `y`,
 `aggregate`, `color`, `column`, `row`, `log_x`, `log_y`, `zero`); with neither, the page picks the
-fields. `event` takes several comma separated events; the spec tells their rows apart by `type`
-(`"filter": "datum.type === 'test'"`). An `artifacts` panel shows the images, sounds and videos of the artifact
+fields. `skip` leaves out the first x values of each event of each file (a warm-up), as the **skip** box next to its
+title does: what is typed there is kept in the layout while it is edited. `event` takes several comma separated events; the spec tells their rows apart by `type`
+(`"filter": "datum.type === 'test'"`). The select of a param can list the values of a field of the rows, after "all"
+(null): `"bind": {"input": "select", "options": {"field": "epoch"}}`; what is picked stays when the rows change. The
+inputs are on the line of the title. The Gantt chart has one, to zoom on an epoch (the `span` events with the name `epoch` and an `epoch`). An `artifacts` panel shows the images, sounds and videos of the artifact
 folders (`{"kind": "artifacts", "files": "output/samples/*.png"}`, all of them without `files`). A
 `files` panel shows the tree of these folders, each file a download. A `stats` panel is a table of the
 count, mean, std (of a sample, n - 1), min, median, p95, p99 and max of number fields, over all their rows

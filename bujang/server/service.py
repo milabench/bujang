@@ -3735,6 +3735,7 @@ class Bujang:
             except Exception as e:
                 traceback.print_exc()
                 progress = {"state": "unknown", "steps": _run_steps(run["definition"]), "log": f"error: {e}"}
+            progress["steps"] = [self._with_job_label(step) for step in progress["steps"]]
             self._pipeline_status_cache[run_id] = (time.time(), progress)
             self._write_run_state(run_id, progress)
             # the run folder keeps a copy of the log of the clusters
@@ -3747,6 +3748,15 @@ class Bujang:
 
         response.update(progress)
         return response
+
+    def _with_job_label(self, step):
+        """A step of a run with the resolved label of its job, `job_label` (`label` is the template of the node)"""
+        try:
+            with open(os.path.join(self.job_dir(step["job_id"]), "meta", LABEL_FILE)) as fp:
+                label = fp.read().strip()
+        except Exception:  # not submitted, no label, or no job folder here
+            label = ""
+        return {**step, "job_label": label} if label else step
 
     def _read_run_state(self, run_id):
         """{"state", "checked"} of run_state.json in the run folder: what the runs list shows"""

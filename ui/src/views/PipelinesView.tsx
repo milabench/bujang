@@ -246,6 +246,9 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                         <Tooltip content={step.step} disabled={name === step.step}>
                                             <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{name}</JobLogsLink>
                                         </Tooltip>
+                                        {step.job_label && (
+                                            <Text as="span" ml={2} fontFamily="body" color="var(--color-text-muted)">{step.job_label}</Text>
+                                        )}
                                     </Table.Cell>
                                     {sweepKeys.length > 0 && (
                                         <Table.Cell fontFamily="mono" fontSize="xs">

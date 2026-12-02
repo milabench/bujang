@@ -139,3 +139,11 @@ def test_pipeline_sweep_labels(bujang, runner):
     assert all(i.startswith("pipe.run_") for i in ids)
     labels = [open(os.path.join(bujang.jobs_folder, jr, "meta", "label.txt")).read().strip() for jr in ids]
     assert labels == ["run lr=0.1", "run lr=0.2"]
+    # the steps of the run have them, next to the template
+    steps = bujang.pipeline_run_status(run_id)["steps"]
+    assert [s["job_label"] for s in steps] == labels
+    # read again from the cache, and a job without a label has none
+    assert [s["job_label"] for s in bujang.pipeline_run_status(run_id)["steps"]] == labels
+    os.remove(os.path.join(bujang.jobs_folder, ids[0], "meta", "label.txt"))
+    bujang._pipeline_status_cache.clear()
+    assert ["job_label" in s for s in bujang.pipeline_run_status(run_id)["steps"]] == [False, True]

@@ -1212,7 +1212,17 @@ def pipeline_status(run_id: str, log_lines: int = 20) -> dict:
         run["steps"] = [
             {
                 k: s.get(k)
-                for k in ("step", "name", "job_id", "slurm_jobid", "cluster", "executor", "profile", "state")
+                for k in (
+                    "step",
+                    "name",
+                    "job_id",
+                    "job_label",
+                    "slurm_jobid",
+                    "cluster",
+                    "executor",
+                    "profile",
+                    "state",
+                )
                 if s.get(k) is not None
             }
             for s in run["steps"]

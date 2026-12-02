@@ -16,7 +16,7 @@ import {
     Textarea,
     VStack,
 } from '@chakra-ui/react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LuPlus, LuTrash2 } from 'react-icons/lu';
 import { getSlurmTemplateContent, saveSlurmProfile, saveSlurmTemplate } from '../api';
 import type { ApiError, PipelineNode, PipelineTemplatePayload, SlurmProfile } from '../types';
@@ -116,6 +116,27 @@ const changeType = (node: PipelineNode, type: NodeType, fallback: { script: stri
     return { ...node, type };
 };
 
+/** The `export NAME=CONSTANT` lines of a script, read as the server does to resolve the labels (script_arguments) */
+const exportedConstants = (script: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [, name, raw] of script.matchAll(/^[ \t]*export[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*([^$\n\r]*?)[ \t]*\r?$/gm)) {
+        const value = raw.trim();
+        const quoted = value.length >= 2 && value[0] === value[value.length - 1] && `"'`.includes(value[0]);
+        out[name] = quoted ? value.slice(1, -1) : value;
+    }
+    return out;
+};
+
+/** The label a job will get (resolve_label of the server): its own, its nearest group's or its script's, `{NAME}` filled */
+const resolvedLabel = (job: Extract<PipelineNode, { type: 'job' }>, inherited: string | undefined, script: string | undefined): string => {
+    const values: Record<string, string> = { ...exportedConstants(script ?? ''), ...(job.env ?? {}) };
+    const template = job.label || inherited || values.BUJANG_JOB_LABEL || values.JR_JOB_LABEL || '';
+    return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (all, name: string) => String(values[name] ?? all)).split(/\s+/).filter(Boolean).join(' ').slice(0, 200);
+};
+
+/** The scripts of the jobs under a node */
+const scriptsOf = (node: PipelineNode): string[] => (node.type === 'job' ? (node.script ? [node.script] : []) : node.jobs.flatMap(scriptsOf));
+
 const TYPE_LABEL: Record<NodeType, string> = { job: 'Job', sequential: 'Sequential', parallel: 'Parallel' };
 export const TYPE_COLOR: Record<NodeType, string> = {
     job: 'var(--color-pipeline-job-border)',
@@ -174,12 +195,17 @@ const TreeRows: React.FC<{
     onHover: (hover: Hover) => void;
     /** the sweep variable of the nearest parallel group above: its value names a job */
     sweepKey?: string;
-}> = ({ node, path, marker, selected, onSelect, onType, onDelete, onAdd, root, hover, onHover, sweepKey }) => {
+    /** the label of the nearest group above that has one */
+    groupLabel?: string;
+    /** the content of the scripts, to resolve the labels */
+    scripts: Record<string, string | undefined>;
+}> = ({ node, path, marker, selected, onSelect, onType, onDelete, onAdd, root, hover, onHover, sweepKey, groupLabel, scripts }) => {
     const depth = path.length;
     const isSelected = samePath(selected, path);
     const swept = node.type === 'job' ? sweepValue(node.env, sweepKey) : undefined;
     const name = swept ?? nodeName(node);
     const childSweep = groupSweepKey(node) || sweepKey;
+    const label = node.type === 'job' ? resolvedLabel(node, groupLabel, scripts[node.script]) : '';
     const tint = hoverTint(hover, path, root);
     const deleting = hover?.mode === 'delete' && !!tint;
     return (
@@ -217,6 +243,7 @@ const TreeRows: React.FC<{
                     {swept && node.type === 'job' && node.script && (
                         <Text as="span" color="var(--color-text-muted)"> · {scriptStem(node.script)}</Text>
                     )}
+                    {label && <Text as="span" color="var(--color-text-muted)" title={label}> · {label}</Text>}
                 </Text>
                 {depth > 0 && (
                     <IconButton
@@ -251,6 +278,8 @@ const TreeRows: React.FC<{
                             hover={hover}
                             onHover={onHover}
                             sweepKey={childSweep}
+                            groupLabel={node.label || groupLabel}
+                            scripts={scripts}
                         />
                     ))}
                     <Box
@@ -487,6 +516,21 @@ const ScriptTab: React.FC<{ script: string; content?: string; usedBy: number }> 
     );
 };
 
+/** `node` with this label, without any when it is empty */
+const withLabel = <T extends PipelineNode, >(node: T, label: string): T => {
+    const { label: _old, ...rest } = node;
+    return (label ? { ...rest, label } : rest) as T;
+};
+
+/** The label of a job, or of the jobs under a group */
+const LabelField: React.FC<{ value?: string; help: string; onChange: (label: string) => void }> = ({ value, help, onChange }) => (
+    <Field.Root>
+        <Field.Label fontSize="xs">Label (optional)</Field.Label>
+        <Input size="sm" placeholder="train lr={LR}" value={value ?? ''} onChange={(e) => onChange(e.target.value)} />
+        <Field.HelperText fontSize="xs">{help}</Field.HelperText>
+    </Field.Root>
+);
+
 /** The selected job: script and resources pickers, then its arguments, its profile and its script */
 const JobPane: React.FC<{
     job: JobNode;
@@ -509,6 +553,11 @@ const JobPane: React.FC<{
 
     return (
         <Flex direction="column" gap={3} h="100%" minH={0}>
+            <LabelField
+                value={job.label}
+                help="Names the job in the job list, {NAME} is the value of its argument NAME. Empty: the label of its group, else the script's BUJANG_JOB_LABEL."
+                onChange={(label) => onChange(withLabel(job, label))}
+            />
             <HStack gap={3} align="flex-end" flexWrap="wrap">
                 <Field.Root flex="1 1 220px">
                     <Field.Label fontSize="xs">Script</Field.Label>
@@ -577,6 +626,11 @@ const GroupPane: React.FC<{
             <Field.Label fontSize="xs">{group.type === 'sequential' ? 'Sequential' : 'Parallel'} group name</Field.Label>
             <Input size="sm" value={group.name} onChange={(e) => onChange({ ...group, name: e.target.value })} />
         </Field.Root>
+        <LabelField
+            value={group.label}
+            help="Names every job under the group in the job list, {NAME} is the value of the argument NAME of each job. The label of a job, or of a closer group, wins."
+            onChange={(label) => onChange(withLabel(group, label))}
+        />
         {group.type === 'parallel' && (
             <Field.Root>
                 <Field.Label fontSize="xs">Sweep variable (optional)</Field.Label>
@@ -637,6 +691,18 @@ export const PipelineBuilder: React.FC<{
         setDescription(loadedTemplateData.description || '');
         if (loadedTemplateData.definition) setRoot(loadedTemplateData.definition);
     }, [loadedTemplateData]);
+
+    // the content of its scripts, to show the labels of its jobs
+    const scriptNames = [...new Set(scriptsOf(root))];
+    const contents = useQueries({
+        queries: scriptNames.map((script) => ({
+            queryKey: ['slurm-template-content', script],
+            queryFn: () => getSlurmTemplateContent(script),
+            retry: false,
+            staleTime: 30_000,
+        })),
+    });
+    const scripts = Object.fromEntries(scriptNames.map((script, i) => [script, contents[i]?.data]));
 
     const selectedNode = selected ? nodeAt(root, selected) : undefined;
     const issue = useMemo(() => problem(root), [root]);
@@ -739,6 +805,7 @@ export const PipelineBuilder: React.FC<{
                                 root={root}
                                 hover={hover}
                                 onHover={setHover}
+                                scripts={scripts}
                             />
                         </Box>
                         <Box flex={1} minW={0} p={4} overflow="auto">

@@ -395,6 +395,8 @@ export interface PipelineRunSummary {
 /** A step of a run with its current state (sacct/squeue state, HELD, or the ssh step state) */
 export interface PipelineRunStep extends PipelineJob {
     step?: string;
+    /** the resolved label of the job (`label` is the template) */
+    job_label?: string;
     /** the value of the sweep variable of its parallel group (what tells it apart from its siblings) */
     sweep?: string;
     /** the env variable `sweep` is the value of */

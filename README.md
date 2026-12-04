@@ -13,6 +13,8 @@ Or as a systemd user service that updates itself:
 
 ```bash
 curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash
+# or with wget
+wget -qO- https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash
 ```
 
 The only requirement: `ssh <cluster>` works without a prompt (keys, an agent, or a
@@ -60,10 +62,35 @@ ControlMaster for clusters with MFA).
 
 ## Install
 
+As a systemd user service that updates itself (installs uv when missing, no sudo):
+
 ```bash
-uv tool install bujang          # the standalone server: API + UI + MCP
-uv add "bujang[mila]"           # + the Mila clusters plugin
+curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash
+wget -qO- https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash   # same, with wget
 ```
+
+With extras (plugins shipped with bujang, comma separated) and other options:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash -s -- --extras mila
+wget -qO- https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash -s -- --extras mila --port 8765
+```
+
+Re-running the script upgrades bujang and keeps the config, the job folder and the secrets;
+`bash -s -- --help` lists the options, `--uninstall` removes the service and the tool.
+
+By hand:
+
+```bash
+uv tool install bujang                     # the standalone server: API + UI + MCP
+uv tool install "bujang[mila]"             # + the Mila clusters plugin
+uv tool install "bujang[mila]" --with my-bujang-plugin   # + a third-party plugin
+uv add "bujang[mila]"                      # as a dependency of your project
+```
+
+A plugin must be installed in bujang's environment: with `uv tool install`, list every extra
+and `--with` package each time (the command replaces the previous list), then restart the
+service (`systemctl --user restart bujang`). `bujang service update` keeps them.
 
 * Browse to `http://127.0.0.1:8765/settings#ssh`
 * Add SSH entries

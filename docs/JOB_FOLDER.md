@@ -83,43 +83,71 @@ bujang starts.
 
 ## Projects: jobs linked into a code repository
 
-The **Projects** page (`/projects`) registers a code repository of this machine as a project: a name, the
-repository path and a folder inside it (`project_folder`, `bujang` by default). bujang makes the folder,
-with a `README.md` (what it is, how to tag jobs: for the people and the coding agents reading the
-repository) and a `.gitignore` that ignores everything, and keeps in it a link to every job of the project:
+The **Projects** section (`/projects`, `/projects/<name>`; opt-in for a host embedding the UI) registers a code
+repository of this machine as a project: a name, the repository path and a folder inside it
+(`project_folder`, `bujang` by default). Everything bujang keeps for the project is in that folder:
 
 ```
-~/work/my-repo/bujang/README.md
-~/work/my-repo/bujang/.gitignore
-~/work/my-repo/bujang/train_ab12   -> <local cache>/jobs/train_ab12      (absolute: two unrelated folders)
-~/work/my-repo/bujang/run_cd34     -> <local cache>/jobs/run_cd34        a pipeline run, its steps inside
+~/work/my-repo/bujang/README.md                    what the folder is, for people and coding agents
+~/work/my-repo/bujang/jobs/train_ab12  -> <local cache>/jobs/train_ab12   (absolute: unrelated folders)
+~/work/my-repo/bujang/jobs/run_cd34    -> <local cache>/jobs/run_cd34     a pipeline run, its steps inside
+~/work/my-repo/bujang/experiments/lr-sweep/train_ab12 -> ../../jobs/train_ab12
+~/work/my-repo/bujang/groups/baselines/train_ab12     -> ../../jobs/train_ab12
+~/work/my-repo/bujang/profiles.yaml                <name>: [sbatch args] | {cluster, args, description}
+~/work/my-repo/bujang/clusters.yaml                <cluster>: {profiles: {...}, scripts: dir | [dirs]}
+~/work/my-repo/bujang/scripts/<cluster>/*.sh       scripts of one cluster, pipeline/*.json its pipelines
+~/work/my-repo/bujang/scripts/common/              the ones of every cluster
 ```
 
-A job belongs to a project when it is submitted with `project=<name>` (`POST /submit`, `/pipeline/run`,
-`/pipeline/run/<name>`, the MCP `submit_job` / `run_pipeline` tools, the project picker of the Submit page),
-or when its script has `export BUJANG_PROJECT=<name>`. An unknown project is refused at submission. A
-pipeline run gives its project to its steps; a rerun keeps it. The links follow the `projects/` organizer
-folder of the local cache: made at submission, refreshed after each sync and book keeping, the stale ones
-removed. Only the links that point into the local cache are touched: what you add to the folder stays.
+What git keeps of it is up to the repository: the `jobs/` links only make sense on this machine, the
+configuration is meant to be versioned with the code.
 
-Coding agents: the MCP server tells them to call `list_projects` (name, repository path, link folder) and,
-when their working directory is inside a project, to pass `project=<name>`.
+**Jobs.** A job belongs to a project when it is submitted with `project=<name>` (`POST /submit`,
+`/pipeline/run`, `/pipeline/run/<name>`, the MCP `submit_job` / `run_pipeline` tools, the project picker of the
+Submit page), when its script has `export BUJANG_PROJECT=<name>`, or when it uses a script or pipeline of the
+project. An unknown project is refused at submission. A pipeline run gives its project to its steps; a rerun
+keeps it. The links follow the `projects/` organizer folder of the local cache: made at submission, refreshed
+after each sync and book keeping, the stale ones removed. Only the links that point into the local cache are
+touched.
+
+**The project comes first.** The experiments and groups of a project's jobs (`project_organizers`) are made
+in the project folder, as links relative to its `jobs/`, and not in the local cache's `experiments/` and
+`groups/` (the jobs page filters still list them). Archiving a project's jobs replaces `jobs/<id>` with the job
+folder itself: the experiment and group links keep working as they are. A project job archived through its
+experiment or group goes into the project's `jobs/` too. Registering a project moves the views of its jobs
+into it, removing it brings them back into the local cache.
+
+**Scripts, pipelines, profiles.** The configuration of the project is read on every use (edit the files, no
+reload). Its items are named `<project>:<name>`: `myrepo:train.sh`, `myrepo:mila/train.sh` (one cluster's),
+`myrepo:sweep` (a pipeline), `myrepo:a100` (a profile, `myrepo:mila/a100` to pick the cluster). They are listed
+with the global ones (`GET /templates`, `/pipeline/template/list`, `/profiles`) and saved into the project
+folder by the usual routes and MCP tools (a `<project>:` name, or `project=` on `save_template` /
+`save_pipeline` / `save_profile`). In a project (a pipeline of the project, or a run tagged for it) a bare name
+is looked up in the project first, then in the global ones: a project pipeline says `"script": "train.sh",
+"profile": "a100"`. `clusters.yaml` adds profiles and script folders to the clusters bujang knows; the clusters
+themselves (ssh, folders) stay in the bujang configuration.
+
+Coding agents: the MCP server tells them to call `list_projects` (name, repository path, folders, its scripts,
+pipelines and profiles) and, when their working directory is inside a project, to pass `project=<name>`.
 
 The registry is `<local cache>/projects.yaml` (not `state.db`: deleting the index keeps it). Registering
 and removing need a server that allows edits (`settings_writable`, on with `bujang serve`):
 `GET /api/slurm/projects`, `POST /api/slurm/projects {"name", "path", "folder"?}` (registering again
 changes the folder, the links move), `DELETE /api/slurm/projects/<name>` (its links leave the
-repository, the jobs keep their tag), `POST /api/slurm/projects/sync {"name"?}` (relink now).
+repository, its configuration stays, the jobs keep their tag), `POST /api/slurm/projects/sync {"name"?}`
+(relink now).
 
 ## Archiving and cleanup (Janitor page)
 
 `jobs/` holds every job, so it grows forever and every full scan (the hourly book keeping, `bujang
 organize`) gets slower. The **Cleanup** card of the Janitor page (`/janitor#cleanup`) shrinks it:
 
-* **Archive an experiment or a group** (`POST /api/slurm/janitor/archive {"organizer": "experiments",
+* **Archive an experiment, a group or a project** (`POST /api/slurm/janitor/archive {"organizer": "experiments",
   "value": "exp1", "dry_run": false}`): the job folders move from `jobs/` to
   `experiments/exp1/<job id>/`, replacing the link that was there, with `meta/archived.json` saying where they
-  came from. The other organizers link to the new place, the pipeline runs that use them as steps follow,
+  came from. A registered project's jobs go into its repository instead, `<repo>/<folder>/jobs/<job id>/`
+  where their link was (the Archive button of the project, or `"organizer": "projects"`): they live there from
+  then on, deleting them deletes the jobs; forgetting the project keeps them. The other organizers link to the new place, the pipeline runs that use them as steps follow,
   and every page still finds them. A pipeline run moves with its steps: the run to `experiments/exp1/<run id>/`,
   its steps inside it (`<run id>/<step id>/`, the run's step links point at them). A job that is not over or
   still on its cluster (the next rsync would bring it back into `jobs/`) stays where it is, and so does a run
@@ -146,10 +174,11 @@ an origin of their own and cannot call the bujang API, so a report cannot submit
 They also cannot `fetch()` files next to them: embed the data (most plotting libraries do), or
 set `artifact_sandbox: false` for reports you trust.
 
-### JSONL data and plots
+### Data files and plots
 
-The JSONL files of these folders (`*.jsonl`, `*.ndjson`, `*.data`) feed the
-**Overview** tab of the job logs page, which plots them with Vega-Lite (what Altair produces):
+The data files of these folders feed the **Overview** tab of the job logs page, which plots them
+with Vega-Lite (what Altair produces). By default they are the JSONL files (`*.jsonl`, `*.ndjson`,
+`*.data`); a plugin reads other formats with a data processor of its own (see below).
 
 * `GET /api/slurm/jobs/<job id>/data`: the files, each with the processor that read it and its
   events (the `type` of the lines), each with its role and its fields (type, count, min / max or
@@ -174,31 +203,65 @@ Each event has a **role**: `metric` (plotted), `log` (the log view) or `other` (
 `logging` record (a `level` and a `message`, or the type `log`) is a log, the events `line`,
 `config`, `meta`, `start`, `end`, `stop` and `error` are `other`, the rest is `metric`.
 
-These are the rules of the generic processor. A plugin reads files of another shape with a
-processor of its own (`Plugin.jsonl_processors()`): the first one whose `match()` takes a file
-reads it, the generic one reads the others.
+These are the generic rules. A file is read by a **data processor** (`bujang.plugin.DataProcessor`):
+`match(path)` says whether it takes the file, `read(path)` gives its rows with their event,
+`role(event, row)` the role of an event. bujang reads the JSONL files with `JsonlProcessor`; a plugin
+gives processors of its own from `data_processors()`, tried before it: the first one whose `match()`
+takes a file reads it. Each file of `GET .../data` says its `processor`.
+
+The file can be anything. A file of records (JSON lines, CSV rows, ...) subclasses
+`RecordProcessor`: a `name`, the `suffixes` of its files and `records(path)`, the generic rules make
+the rows (`unwrap`, to override for records of another shape). `bujang/data/jsonl.py` is the
+template. bujang also ships `CsvProcessor` (`*.csv`, `*.tsv` with a header line, numbers parsed,
+empty cells left out; a `type` or `event` column names the event), off by default.
 
 ```python
-from bujang.plugin import LOG, METRIC, OTHER, JsonlProcessor, Plugin
+import json
+
+from bujang.plugin import LOG, METRIC, CsvProcessor, DataProcessor, JsonlProcessor, Plugin, RecordProcessor
 
 
-class Bench(JsonlProcessor):
+class Bench(JsonlProcessor):  # JSONL files of another shape
     name = "bench"
 
-    def match(self, path, first):  # first: the first JSON object of the file, or None
-        return first is not None and "kind" in first
+    def match(self, path):  # first(): the first object of the file, or None
+        return super().match(path) and "kind" in (self.first(path) or {})
 
-    def unwrap(self, record):  # (event, row) of a line, None to skip it
+    def unwrap(self, record):  # (event, row) of a record, None to skip it
         return record["kind"], record.get("values", {})
 
     def role(self, event, row):  # the schema takes the role of an event's first row
         return LOG if event == "note" else METRIC
 
 
+class KeyValue(RecordProcessor):  # another file of records: step=1 loss=0.5
+    name = "kv"
+    suffixes = (".kv",)  # match() takes these names; stem() removes them for `_name`
+
+    def records(self, path):  # any Python value per record; skip what cannot be read
+        with open(path) as fp:
+            for line in fp:
+                yield dict(item.split("=", 1) for item in line.split() if "=" in item)
+
+
+class Summary(DataProcessor):  # not records: the rows themselves
+    name = "summary"
+
+    def match(self, path):  # called on every file of the artifact folders: keep it cheap
+        return path.endswith(".summary.json")
+
+    def read(self, path):  # (event, row) pairs, lazily
+        with open(path) as fp:
+            yield "summary", json.load(fp)
+
+
 class MyPlugin(Plugin):
-    def jsonl_processors(self):
-        return [Bench]
+    def data_processors(self):
+        return [Bench, KeyValue, Summary, CsvProcessor]
 ```
+
+The job side does not change: `bujang.instrumentation` writes JSONL, and a job writes any format
+a processor of the server reads.
 
 ### Overview layout
 
@@ -279,6 +342,45 @@ setting); **Reset** removes the layout saved for the experiment or the script.
 * `GET /api/slurm/overview/layouts`: the saved ones; `POST /api/slurm/overview/layouts`
   `{"scope": "experiment" | "script", "key": ..., "layout": {...}}` saves one, `"layout": null`
   removes it. They are kept in `state.db` (`overview_layouts`).
+
+### Overview of an experiment, a group, a project
+
+The page of an experiment, a group or a project (`/experiments/<name>`, `/groups/<name>`,
+`/projects/<name>`) has an **Overview | Jobs** switch, on the Overview first (`?view=jobs`: the list of its
+jobs). The Overview is the one of a job, on the data of all
+its jobs (the most recent 200; pipeline runs through their steps): `GET /api/slurm/collections/<organizer>/<value>/data`
+lists their data files as `<job id>/<file>` with `jobs` (id, label, state, script arguments), and
+`.../data/rows` gives every row `_job` (the job id), `_label` and `args` (the script arguments of its job). A
+chart colored by `_job` draws a line per job, by `args.LR` a color per learning rate.
+
+A `compare` panel is a table of the jobs: a row each, with its short id (the `_<8 characters>` suffix of its
+id, a link to the job), its label (`BUJANG_JOB_LABEL`), its state, its pipeline step (`BUJANG_PIPELINE_STEP`,
+when a job has one), the arguments of its script (`args`: their names; absent, the ones that differ between
+the jobs, the `BUJANG_*` ones left out) and a statistic of each metric. A click on a header sorts the rows;
+the inputs under it filter them: a text the cell contains (`!text`: does not), or on numbers `>0.9`, `<=3`,
+`=64`, `!=0`, `1..5`.
+
+A metric has a conditional formatting: `scale` (`higher` or `lower`: the better end) colors the column from
+red to green, the best value in bold; `rules` (`op`: `<` `<=` `>` `>=` `==` `!=`, `color`: `good` `bad`
+`warn` `info`) color a cell, the first rule it matches winning over the scale:
+
+```yaml
+- kind: compare
+  title: Jobs
+  args: [LR, BATCH_SIZE]
+  metrics:
+    - {event: train, field: loss, stat: last}           # last, first, min, max, mean, count
+    - {event: val, field: loss, stat: min, title: best val loss, scale: lower}
+    - event: val
+      field: accuracy
+      rules: [{op: "<", value: 0.5, color: bad}, {op: ">=", value: 0.98, color: good}]
+```
+
+Without a saved layout the page shows the built-in comparison: that table (the last and best train and
+validation loss, the mean throughput) and the loss and throughput charts colored by job. The layout is saved
+for the experiment or the group (`POST /api/slurm/overview/layouts {"scope": "experiments", "key": "<name>",
+"layout": ...}`, in `state.db`), and for a project in its repository: `<project folder>/layouts/overview.yaml`,
+versioned with its code. The MCP tools `get_collection_overview_layout` and `save_overview_layout` do the same.
 
 ### Layout files
 

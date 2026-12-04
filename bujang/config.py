@@ -30,11 +30,12 @@ DEFAULT_MCP_INSTRUCTIONS = (
     "handwritten scripts. Jobs take minutes to hours: `wait_for_jobs` waits a few minutes for any of several "
     "jobs; for longer, run the `bujang wait <ids>` command it gives as a background shell task and end your "
     "turn, you are called back when a job finishes. Read logs with `job_logs(grep=...)` (the whole log) to find "
-    "errors without reading everything; results a job writes as JSONL files are in `job_data`. "
+    "errors without reading everything; results a job writes as data files (JSONL by default) are in `job_data`. "
     "Set the experiment fields at submit time to group jobs together. "
     "When you work inside a code repository registered as a bujang project (`list_projects`: compare its "
     "`path` with your working directory), pass `project=<name>` to `submit_job` / `run_pipeline`: the job "
-    "folders are then linked into that repository"
+    "folders are then linked into that repository. A project has its own scripts, pipelines and profiles, "
+    "named `<project>:<name>`"
 )
 
 
@@ -92,6 +93,9 @@ class BujangConfig:
     project_argument: str = "BUJANG_PROJECT"
     # Folder made inside a registered project repository for its job links (the default of the Projects page)
     project_folder: str = "bujang"
+    # Organizers whose folders of a project's jobs are made in the project folder (<folder>/<organizer>/...,
+    # relative links to its jobs/), not in the local cache: the project comes first
+    project_organizers: list[str] = field(default_factory=lambda: ["experiments", "groups"])
     # Cluster used when a request does not say (job folders without meta/cluster.txt belong to it).
     # None: the first cluster
     default_cluster: str | None = None
@@ -164,7 +168,7 @@ class BujangConfig:
     early_sync_timeout: float = 300
 
     # Folders of a job folder whose files the server delivers (GET /jobs/<jr>/artifacts/<path>): HTML
-    # reports, plots, JSONL data (GET /jobs/<jr>/data) ... The rest of the job folder (its script holds
+    # reports, plots, data files (GET /jobs/<jr>/data) ... The rest of the job folder (its script holds
     # the resolved secrets) is not served. output/ is where a job writes its results; runs/ and results/
     # are read for the job folders written before (the former early sync target)
     artifact_dirs: list[str] = field(default_factory=lambda: ["output", "runs", "results"])
@@ -256,9 +260,11 @@ class BujangConfig:
             config.organizers = [o.strip() for o in organizers.split(",") if o.strip()]
         if (dirs := os.environ.get(f"{prefix}ARTIFACT_DIRS")) is not None:
             config.artifact_dirs = [d.strip() for d in dirs.split(",") if d.strip()]
+        if (names := os.environ.get(f"{prefix}PROJECT_ORGANIZERS")) is not None:
+            config.project_organizers = [n.strip() for n in names.split(",") if n.strip()]
 
         for f in dataclasses.fields(cls):
-            if f.name in ("config_paths", "plugins", "organizers", "artifact_dirs"):
+            if f.name in ("config_paths", "plugins", "organizers", "artifact_dirs", "project_organizers"):
                 continue
             value = os.environ.get(f"{prefix}{f.name.upper()}")
             if value is None:

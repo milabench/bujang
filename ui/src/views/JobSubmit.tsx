@@ -522,6 +522,9 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
 
     const handleTemplateSelect = (templateName: string) => {
         setSelectedTemplate(templateName);
+        // a script of a project ("<project>:<name>"): the job goes with that project
+        const owner = templateName.includes(':') ? templateName.split(':')[0] : '';
+        if (owner && projectNames.includes(owner)) setProject(owner);
         if (templateName && templates?.includes(templateName)) {
             loadTemplateMutation.mutate(templateName);
         }

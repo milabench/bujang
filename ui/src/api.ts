@@ -31,6 +31,7 @@ import type {
     SettingsUpdateResponse,
     UpdateCheck,
     OrganizerGroups,
+    OrganizerValuesPage,
     Project,
     ProjectsInfo,
     ProjectsSyncReport,
@@ -561,9 +562,25 @@ export const jobArtifactUrl = (jrJobId: string, path: string): string =>
 /** The layout of a job's Overview tab and where it comes from. */
 export const getJobOverviewLayout = async (jrJobId: string): Promise<JobOverviewLayout> => {
     try {
-        const response = await api.get(`/jobs/${encodeURIComponent(jrJobId)}/overview/layout`, { timeout: 60000 });
+        const response = await api.get(`${dataBase(jrJobId)}/overview/layout`, { timeout: 60000 });
         return response.data;
     } catch (error) { return handleError(error); }
+};
+
+/**
+ * The id the Overview of a collection goes by: "@<organizer>/<value>" ("@experiments/lr-sweep"). The data and
+ * layout calls below take it in place of a job id: the panels of a job's Overview work on the jobs of the
+ * collection (each file under "<job id>/", each row with `_job`, `_label`, `args`).
+ */
+export const collectionId = (organizer: string, value: string): string => `@${organizer}/${value}`;
+
+/** /jobs/<id>, or /collections/<organizer>/<value> for a collection id */
+const dataBase = (id: string): string => {
+    if (id.startsWith('@')) {
+        const [organizer, ...rest] = id.slice(1).split('/');
+        return `/collections/${encodeURIComponent(organizer)}/${encodeURIComponent(rest.join('/'))}`;
+    }
+    return `/jobs/${encodeURIComponent(id)}`;
 };
 
 /** The Overview layouts saved for an experiment or a script. */
@@ -584,10 +601,10 @@ export const saveOverviewLayout = async (
     } catch (error) { return handleError(error); }
 };
 
-/** The JSONL files of the artifact folders of a job, with their events and fields (cached server side). */
+/** The data files of the artifact folders of a job, with their events and fields (cached server side). */
 export const getJobData = async (jrJobId: string): Promise<JobData> => {
     try {
-        const response = await api.get(`/jobs/${encodeURIComponent(jrJobId)}/data`, { timeout: 60000 });
+        const response = await api.get(`${dataBase(jrJobId)}/data`, { timeout: 60000 });
         return response.data;
     } catch (error) { return handleError(error); }
 };
@@ -615,17 +632,17 @@ const rowsParams = (query: JobDataRowsQuery): URLSearchParams => {
     return params;
 };
 
-/** The rows of the JSONL files of a job (each with `_file` and `_name`), for plots. */
+/** The rows of the data files of a job (each with `_file` and `_name`), for plots. */
 export const getJobDataRows = async (jrJobId: string, query: JobDataRowsQuery): Promise<Record<string, unknown>[]> => {
     try {
-        const response = await api.get(`/jobs/${encodeURIComponent(jrJobId)}/data/rows?${rowsParams(query)}`, { timeout: 120000 });
+        const response = await api.get(`${dataBase(jrJobId)}/data/rows?${rowsParams(query)}`, { timeout: 120000 });
         return response.data;
     } catch (error) { return handleError(error); }
 };
 
 /** URL of the rows of a job: a Vega-Lite / Altair data url (relative to the page when apiBase is). */
 export const jobDataRowsUrl = (jrJobId: string, query: JobDataRowsQuery): string =>
-    `${urlBase()}/jobs/${encodeURIComponent(jrJobId)}/data/rows?${rowsParams(query)}`;
+    `${urlBase()}${dataBase(jrJobId)}/data/rows?${rowsParams(query)}`;
 
 /** When the job index was last synced with the clusters. */
 export const getSyncStatus = async (): Promise<SyncStatus> => {
@@ -647,6 +664,19 @@ export const syncNow = async (): Promise<SyncStatus> => {
 export const getOrganizers = async (): Promise<OrganizerGroups[]> => {
     try {
         const response = await api.get('/organizers');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** A page of the values of an organizer (experiments, groups): job count, last activity; `search` in the name. */
+export const getOrganizerValues = async (
+    name: string,
+    params: { search?: string; sort?: 'last' | 'name' | 'jobs'; offset?: number; limit?: number } = {},
+): Promise<OrganizerValuesPage> => {
+    try {
+        const response = await api.get(`/organizers/${encodeURIComponent(name)}/values`, {
+            params: { ...params, search: params.search || undefined },
+        });
         return response.data;
     } catch (error) { return handleError(error); }
 };

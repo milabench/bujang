@@ -281,13 +281,7 @@ def cluster_profiles(cluster_name: str, ctx: ClusterContext) -> list[dict]:
         description: 4x H100 80GB
         profiles: {1-gpu: [...], full-node: [...]}
     """
-    profiles = []
-    for name, value in (ctx.profiles or {}).items():
-        if _is_group(value):
-            for sub, item in (value.get("profiles") or {}).items():
-                profiles.append(_profile(cluster_name, sub, item, group=name, description=value.get("description")))
-        else:
-            profiles.append(_profile(cluster_name, name, value))
+    profiles = profiles_from_spec(cluster_name, ctx.profiles)
 
     # the former layout: node types, each chunk a profile
     for node in (ctx.config or {}).get("nodes", []):
@@ -298,6 +292,18 @@ def cluster_profiles(cluster_name: str, ctx: ClusterContext) -> list[dict]:
         description = " - ".join(x for x in (node["name"], gpus, node.get("notes")) if x)
         for chunk in node.get("chunks", []):
             profiles.append(_profile(cluster_name, chunk["name"], chunk, group=node["name"], description=description))
+    return profiles
+
+
+def profiles_from_spec(cluster_name: str, spec: dict | None) -> list[dict]:
+    """The profiles of a `profiles` mapping of a cluster (profiles and groups, see cluster_profiles)"""
+    profiles = []
+    for name, value in (spec or {}).items():
+        if _is_group(value):
+            for sub, item in (value.get("profiles") or {}).items():
+                profiles.append(_profile(cluster_name, sub, item, group=name, description=value.get("description")))
+        else:
+            profiles.append(_profile(cluster_name, name, value))
     return profiles
 
 

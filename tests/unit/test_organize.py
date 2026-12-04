@@ -459,3 +459,26 @@ def test_the_steps_of_a_run_link_to_it(bujang, runner):
     jobs = {job["name"]: job for job in bujang.persisted()}
     assert jobs[step]["pipeline"] == {"run_id": run_id, "name": "simple"}
     assert all(job["pipeline"] is None for name, job in jobs.items() if name != step)
+
+
+def test_organizer_values_route_pages_and_searches(bujang, runner):
+    for i in range(7):
+        for _ in range(i % 3 + 1):
+            bujang.submit_slurm({"cluster": "alpha", "script": "x", "experiment": f"exp-{i}"})
+    client = _client(bujang)
+    page = client.get("/api/slurm/organizers/experiments/values", params={"limit": 3}).json()
+    assert page["total"] == 7 and len(page["values"]) == 3
+    # the most recent first
+    assert page["values"][0]["value"] == "exp-6" and page["values"][0]["jobs"] == 1
+    assert page["values"][0]["last"] >= page["values"][1]["last"]
+
+    nxt = client.get("/api/slurm/organizers/experiments/values", params={"limit": 3, "offset": 6}).json()
+    assert [v["value"] for v in nxt["values"]] == ["exp-0"]
+
+    by_jobs = client.get("/api/slurm/organizers/experiments/values", params={"sort": "jobs", "limit": 2}).json()
+    assert [v["jobs"] for v in by_jobs["values"]] == [3, 3]
+
+    found = client.get("/api/slurm/organizers/experiments/values", params={"search": "EXP-4"}).json()
+    assert found["total"] == 1 and found["values"][0]["value"] == "exp-4"
+    assert client.get("/api/slurm/organizers/groups/values").json()["total"] == 0
+    assert client.get("/api/slurm/organizers/nope/values").status_code == 404

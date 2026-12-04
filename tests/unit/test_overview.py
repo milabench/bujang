@@ -92,7 +92,7 @@ def test_validate():
     assert overview.validate({"panels": [gantt]}) == {"panels": [gantt]}
     for bad, message in [
         ([], "expected"),
-        ({"panels": [{"kind": "table"}]}, "kind logs or chart or artifacts or files or stats or columns"),
+        ({"panels": [{"kind": "table"}]}, "kind logs or chart or artifacts or files or stats or compare or columns"),
         ({"panels": [{"kind": "stats", "metrics": "rate"}]}, "metrics must be"),
         ({"panels": [{"kind": "stats", "metrics": [{"event": "rate"}]}]}, "metrics must be"),
         ({"panels": [{"kind": "stats", "metrics": [{"event": "rate", "field": 3}]}]}, "metrics must be"),
@@ -109,7 +109,7 @@ def test_validate():
         ({"panels": [{"kind": "columns", "columns": [[], [{**CHART, "x": 3}]]}]}, "column 1: panel 0: x must"),
         (
             {"panels": [{"kind": "columns", "columns": [[{"kind": "columns", "columns": [[]]}]]}]},
-            "kind logs or chart or artifacts or files or stats",
+            "kind logs or chart or artifacts or files or stats or compare",
         ),
         ({"panels": [{"kind": "columns", "columns": [[LOGS] * 30, [LOGS] * 20]}]}, "at most 50 panels"),
         ({"panels": [{**CHART, "colour": "x"}]}, "unknown keys ['colour']"),
@@ -435,3 +435,129 @@ def test_setting(tmp_path):
         bujang.settings.update({"overview_layout": {"panels": [{"kind": "table"}]}})
     bujang.settings.update({"overview_layout": None})
     assert bujang.config.overview_layout is None
+
+
+#
+# Overview of a collection: the jobs of an experiment, a group, a project compared
+#
+def _collection_job(bujang, jr, experiment, lr, losses):
+    job = _job(bujang, jr, experiment=experiment)
+    (job / "arguments.json").write_text(json.dumps({"LR": lr}))
+    (job / "output" / "data.jsonl").write_text(
+        _lines(*({"time": i, "type": "train", "data": {"step": i, "loss": v}} for i, v in enumerate(losses)))
+    )
+    return job
+
+
+def _client(bujang):
+    app = FastAPI()
+    app.include_router(create_router(bujang))
+    return TestClient(app)
+
+
+def test_collection_data_rows_and_layout(tmp_path):
+    bujang = make_bujang(tmp_path)
+    _collection_job(bujang, "train_aaaaaaaa", "sweep", "0.1", [3.0, 2.0])
+    _collection_job(bujang, "train_bbbbbbbb", "sweep", "0.01", [3.0, 1.0, 0.5])
+    _collection_job(bujang, "other_cccccccc", "elsewhere", "1", [9.0])
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    client = _client(bujang)
+
+    data = client.get("/api/slurm/collections/experiments/sweep/data").json()
+    assert {j["jr_job_id"]: j["args"] for j in data["jobs"]} == {
+        "train_aaaaaaaa": {"LR": "0.1"},
+        "train_bbbbbbbb": {"LR": "0.01"},
+    }
+    paths = {f["path"] for f in data["files"]}
+    assert "train_aaaaaaaa/output/data.jsonl" in paths and not any(p.startswith("other_") for p in paths)
+    train = next(e for f in data["files"] for e in f["events"] if e["event"] == "train")
+    assert {"_job", "_label", "args.LR"} <= {x["name"] for x in train["fields"]}, "offered to the chart builder"
+
+    rows = client.get(
+        "/api/slurm/collections/experiments/sweep/data/rows", params={"event": "train", "fields": "step,loss,args.LR"}
+    ).json()
+    assert len(rows) == 5
+    by_job = {}
+    for row in rows:
+        by_job.setdefault(row["_job"], []).append(row["loss"])
+        assert row["args"]["LR"] in ("0.1", "0.01") and row["_label"] == row["_job"]
+    assert by_job == {"train_aaaaaaaa": [3.0, 2.0], "train_bbbbbbbb": [3.0, 1.0, 0.5]}
+    one = client.get(
+        "/api/slurm/collections/experiments/sweep/data/rows", params={"files": "train_bbbbbbbb/*", "event": "train"}
+    ).json()
+    assert {r["_job"] for r in one} == {"train_bbbbbbbb"}
+
+    # the built-in comparison: a table of the jobs, a line per job
+    found = client.get("/api/slurm/collections/experiments/sweep/overview/layout").json()
+    assert found["source"] == {"kind": "default", "name": None}
+    assert found["keys"]["collection"] == {"scope": "experiments", "key": "sweep"}
+    compare, chart = found["layout"]["panels"][0], found["layout"]["panels"][1]
+    assert compare["kind"] == "compare" and {"field": "loss", "stat": "min"} == {
+        k: compare["metrics"][1][k] for k in ("field", "stat")
+    }
+    assert chart == {"kind": "chart", "title": "Train loss", "event": "train", "mark": "line", "x": "step",
+                     "y": "loss", "color": "_job"}  # fmt: skip
+
+    # saved for the experiment
+    layout = {"panels": [{"kind": "compare", "metrics": [{"event": "train", "field": "loss", "stat": "last"}],
+                          "args": ["LR"]}]}  # fmt: skip
+    reply = client.post("/api/slurm/overview/layouts", json={"scope": "experiments", "key": "sweep", "layout": layout})
+    assert reply.status_code == 200, reply.text
+    found = client.get("/api/slurm/collections/experiments/sweep/overview/layout").json()
+    assert found["layout"] == layout and found["source"] == {"kind": "experiments", "name": "sweep"}
+    assert client.get("/api/slurm/collections/experiments/nope/data").status_code == 404
+    assert client.get("/api/slurm/collections/clusters/alpha/data").status_code == 404
+
+    bad = {"panels": [{"kind": "compare", "metrics": [{"event": "train", "field": "loss", "stat": "p42"}]}]}
+    assert (
+        client.post("/api/slurm/overview/layouts", json={"scope": "groups", "key": "g", "layout": bad}).status_code
+        == 400
+    )
+
+    # conditional formatting of a metric: a color scale and threshold rules
+    rules = [{"op": ">", "value": 2.5, "color": "bad"}, {"op": "<=", "value": 0, "color": "warn"}]
+    formatted = {"event": "train", "field": "loss", "stat": "min", "scale": "lower", "rules": rules}
+    layout = {"panels": [{"kind": "compare", "metrics": [formatted]}]}
+    reply = client.post("/api/slurm/overview/layouts", json={"scope": "groups", "key": "g", "layout": layout})
+    assert reply.status_code == 200, reply.text
+    for wrong in (
+        {"scale": "up"},
+        {"rules": [{"op": "~", "value": 1, "color": "bad"}]},
+        {"rules": [{"op": ">", "value": "1", "color": "bad"}]},
+        {"rules": [{"op": ">", "value": 1, "color": "purple"}]},
+    ):
+        bad = {"panels": [{"kind": "compare", "metrics": [{**formatted, **wrong}]}]}
+        reply = client.post("/api/slurm/overview/layouts", json={"scope": "groups", "key": "g", "layout": bad})
+        assert reply.status_code == 400, wrong
+
+
+def test_a_project_overview_layout_is_saved_in_its_repository(tmp_path):
+    bujang = make_bujang(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    bujang.projects.register("myrepo", str(repo))
+    job = _collection_job(bujang, "train_aaaaaaaa", None, "0.1", [1.0])
+    (job / "meta" / "project.txt").write_text("myrepo")
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    client = _client(bujang)
+
+    layout = {"panels": [{"kind": "chart", "event": "train", "x": "step", "y": "loss", "color": "args.LR"}]}
+    assert client.post(
+        "/api/slurm/overview/layouts", json={"scope": "projects", "key": "myrepo", "layout": layout}
+    ).json()["success"]
+    path = repo / "bujang" / "layouts" / "overview.yaml"
+    assert yaml.safe_load(path.read_text()) == layout
+    found = client.get("/api/slurm/collections/projects/myrepo/overview/layout").json()
+    assert found["layout"] == layout and found["source"] == {"kind": "projects", "name": "myrepo"}
+    assert not any(row["scope"] == "projects" for row in bujang.state.overview_layouts()), "not in state.db"
+
+    client.post("/api/slurm/overview/layouts", json={"scope": "projects", "key": "myrepo", "layout": None})
+    assert not path.exists()
+    assert (
+        client.post(
+            "/api/slurm/overview/layouts", json={"scope": "projects", "key": "nope", "layout": layout}
+        ).status_code
+        == 404
+    )

@@ -1,33 +1,25 @@
-"""JSONL data of a job's artifact folders (output/, legacy runs/ and results/), for plotting.
+"""Reading the data files of a job's artifact folders (output/, legacy runs/ and results/): which
+files, their schema (events and fields, with types and ranges; cached per path, mtime, size and
+processor) and their rows, for the job pages' plots and log view.
 
-A JSONL file holds one JSON object per line (``.jsonl``, ``.ndjson`` or ``.data``), any object.
-The lines are grouped by their ``type`` (the "event" of the schema and of the rows query; ``event``
-is read when there is no ``type``, "" when neither). The values of ``data`` (the format of
-`bujang.instrumentation`: ``{"time": 1764597960.1, "type": "train", "data": {"loss": 0.4}}``) are spread next
-to the other keys of the line, a ``data`` that is not an object becomes ``value``.
-The rows keep their nesting: a Vega-Lite / Altair field ``gpudata.0.power`` reads it directly.
-
-How the lines become rows is the job of a `JsonlProcessor`: the first one of the plugins
-(`Plugin.jsonl_processors()`) whose `match()` takes the file, else `GenericJsonl` (the rules above).
-It also gives each event its role: plotted (`METRIC`), shown in the log view (`LOG`), or neither
-(`OTHER`: a command's output lines, its config).
-
-The schema of a file (its events and fields, with types and ranges) is cached per (path, mtime, size,
-processor).
+Each file is read by the first processor of the plugins that takes it, else `JSONL`; a file none
+takes is not data.
 """
 
 from __future__ import annotations
 
 import fnmatch
-import json
 import logging
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable
+
+from .base import METRIC, ROLES, DataProcessor
+from .jsonl import JSONL
 
 log = logging.getLogger(__name__)
 
-DATA_SUFFIXES = (".jsonl", ".ndjson", ".data")
 # the fields of a schema: nesting depth, a list of scalars is expanded up to this length
 MAX_DEPTH = 5
 MAX_LIST = 16
@@ -40,129 +32,23 @@ MAX_ROWS = 500_000
 # files whose schema is kept
 CACHE_SIZE = 1024
 
-NO_EVENT = ""
 
-# the role of an event (JsonlProcessor.role)
-METRIC, LOG, OTHER = "metric", "log", "other"
-ROLES = (METRIC, LOG, OTHER)
-
-
-def is_data_file(name: str) -> bool:
-    return name.endswith(DATA_SUFFIXES) and not name.startswith(".")
-
-
-def unwrap(record):
-    """(type, row) of a JSON line, ``data`` spread in the row; None when the line is not an object"""
-    if not isinstance(record, dict):
+def processor_for(path: str, processors: Iterable[DataProcessor] = ()) -> DataProcessor | None:
+    """The first of `processors`, then the JSONL one, that takes the file; None when none does (not a
+    data file)"""
+    if os.path.basename(path).startswith("."):
         return None
-    kind = record.get("type")
-    if not isinstance(kind, str):
-        kind = record.get("event")
-    kind = kind if isinstance(kind, str) else NO_EVENT
-    if "data" not in record:
-        row = dict(record)
-    else:
-        row = {k: v for k, v in record.items() if k not in ("data", "event")}
-        data = record["data"]
-        if isinstance(data, dict):
-            row.update(data)
-        else:
-            row["value"] = data
-    if kind:
-        row["type"] = kind
-    return kind, row
-
-
-class JsonlProcessor:
-    """How the lines of the JSONL files it takes become rows, and what each event is for.
-
-    Subclass it and give it from `Plugin.jsonl_processors()` (an object or the class). The defaults
-    are the generic rules: override what differs.
-    """
-
-    # shown on the job page next to the files it read; part of the schema cache key
-    name = "generic"
-
-    def match(self, path: str, first: dict | None) -> bool:
-        """Whether this processor reads the file `path`; `first`: its first JSON object (None when
-        the file has none yet)"""
-        return True
-
-    def unwrap(self, record) -> tuple[str, dict] | None:
-        """(event, row) of a parsed JSON line, None to skip the line"""
-        return unwrap(record)
-
-    def role(self, event: str, row: dict) -> str:
-        """METRIC (plotted), LOG (the log view) or OTHER (neither) for a row of `event`; the schema
-        gives an event the role of its first row"""
-        if event == "log" or (isinstance(row.get("level"), str) and "message" in row):
-            return LOG
-        if event in OTHER_EVENTS:
-            return OTHER
-        return METRIC
-
-    def __repr__(self):
-        return f"{type(self).__name__}({self.name!r})"
-
-
-# events of the generic rules that are neither plotted nor logs: the output of a command, its config, timings
-OTHER_EVENTS = frozenset({"line", "config", "meta", "start", "end", "stop", "error", "span", "lap"})
-
-
-class GenericJsonl(JsonlProcessor):
-    """The rules of the module docstring: any JSON object, `bujang.instrumentation` lines among them"""
-
-
-GENERIC = GenericJsonl()
-
-
-def first_record(path: str, max_lines: int = 20):
-    """The first JSON object of a file (within its first `max_lines` lines), None when there is none"""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fp:
-            for _, line in zip(range(max_lines), fp):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(record, dict):
-                    return record
-    except OSError:
-        pass
+    for processor in (*processors, JSONL):
+        try:
+            if processor.match(path):
+                return processor
+        except Exception as exc:
+            log.warning("data processor %s: match(%s) failed: %s", processor.name, path, exc)
     return None
 
 
-def processor_for(path: str, processors=()) -> JsonlProcessor:
-    """The first of `processors` that takes the file, else the generic one"""
-    if processors:
-        first = first_record(path)
-        for processor in processors:
-            try:
-                if processor.match(path, first):
-                    return processor
-            except Exception as exc:
-                log.warning("jsonl processor %s: match(%s) failed: %s", processor.name, path, exc)
-    return GENERIC
-
-
-def read_rows(path: str, processor: JsonlProcessor = GENERIC):
-    """(event, row) of the lines of a JSONL file, the lines that are not JSON (or that the processor
-    skips) left out"""
-    with open(path, encoding="utf-8", errors="replace") as fp:
-        for line in fp:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            item = processor.unwrap(record)
-            if item is not None:
-                yield item
+def is_data_file(path: str, processors: Iterable[DataProcessor] = ()) -> bool:
+    return processor_for(path, processors) is not None
 
 
 def _kind(value) -> str | None:
@@ -225,11 +111,13 @@ class _Field:
         return out
 
 
-def scan(path: str, processor: JsonlProcessor = GENERIC) -> dict:
-    """Schema of a JSONL file: its events with their role, row count and fields"""
+def scan(path: str, processor: DataProcessor | None = None) -> dict:
+    """Schema of a data file (read by `processor`, else the default one that takes it, else JSONL): its
+    events with their role, row count and fields"""
+    processor = processor or processor_for(path) or JSONL
     groups: dict[str, dict] = {}
     rows = 0
-    for event, row in read_rows(path, processor):
+    for event, row in processor.read(path):
         rows += 1
         group = groups.get(event)
         if group is None:
@@ -269,7 +157,8 @@ class SchemaCache:
         self.entries: OrderedDict[str, tuple] = OrderedDict()
         self.lock = threading.Lock()
 
-    def get(self, path: str, processor: JsonlProcessor = GENERIC) -> dict:
+    def get(self, path: str, processor: DataProcessor | None = None) -> dict:
+        processor = processor or processor_for(path) or JSONL
         stat = os.stat(path)
         key = (stat.st_mtime_ns, stat.st_size, processor.name)
         with self.lock:
@@ -286,8 +175,11 @@ class SchemaCache:
         return schema
 
 
-def list_files(job_dir: str, roots: list[tuple[str, str]], limit: int) -> list[tuple[str, str]]:
-    """(path relative to the job folder, absolute path) of the JSONL files of the artifact folders"""
+def list_files(
+    job_dir: str, roots: list[tuple[str, str]], limit: int, processors: Iterable[DataProcessor] = ()
+) -> list[tuple[str, str]]:
+    """(path relative to the job folder, absolute path) of the data files of the artifact folders:
+    the files one of `processors` or the JSONL one takes"""
     out = []
     for _, root in roots:
         if not os.path.isdir(root):
@@ -297,7 +189,7 @@ def list_files(job_dir: str, roots: list[tuple[str, str]], limit: int) -> list[t
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
             for name in sorted(filenames):
                 path = os.path.join(dirpath, name)
-                if not is_data_file(name) or os.path.islink(path):
+                if os.path.islink(path) or not is_data_file(path, processors):
                     continue
                 if not os.path.realpath(path).startswith(real_root + os.sep):
                     continue
@@ -352,12 +244,19 @@ def _names(value) -> list[str] | None:
 
 
 def rows(
-    files: list[tuple[str, str]], events=None, fields=None, limit=None, require=None, roles=None, processors=()
+    files: list[tuple[str, str]],
+    events=None,
+    fields=None,
+    limit=None,
+    require=None,
+    roles=None,
+    processors=(),
 ) -> list[dict]:
     """The rows of `files`, with `_file` (path relative to the job folder) and `_name` (file name
     without suffix); only the `events`, the `roles` (comma separated) and the `fields` (dotted
     names) when given, only the rows that have every `require` field (the rows that cannot be
-    plotted do not eat the limit). Each file is read by its processor (`processor_for`)."""
+    plotted do not eat the limit). Each file is read by its processor (`processor_for`: `processors`
+    before the JSONL one)."""
     events = set(_names(events) or ()) or None
     roles = set(_names(roles) or ()) or None
     fields = _names(fields)
@@ -365,14 +264,10 @@ def rows(
     limit = max(1, min(int(limit or DEFAULT_ROWS), MAX_ROWS))
     out = []
     for rel, path in files:
-        name = os.path.basename(rel)
-        for suffix in DATA_SUFFIXES:
-            if name.endswith(suffix):
-                name = name[: -len(suffix)]
-                break
-        processor = processor_for(path, processors)
+        processor = processor_for(path, processors) or JSONL
+        name = processor.stem(os.path.basename(rel))
         try:
-            for event, row in read_rows(path, processor):
+            for event, row in processor.read(path):
                 if events is not None and event not in events:
                     continue
                 if roles is not None and processor.role(event, row) not in roles:
@@ -391,7 +286,7 @@ def rows(
                 if len(out) >= limit:
                     return out
         except OSError:
-            log.debug("jsonl rows: cannot read %s", path, exc_info=True)
+            log.debug("data rows: cannot read %s", path, exc_info=True)
         except Exception as exc:  # a processor of a plugin: the other files are still read
-            log.warning("jsonl processor %s failed on %s: %s", processor.name, path, exc)
+            log.warning("data processor %s failed on %s: %s", processor.name, path, exc)
     return out

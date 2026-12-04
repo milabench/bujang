@@ -167,6 +167,7 @@ environment variable. The common ones:
 | `attachment_max_mb` | `100` | files attached to a submission, in all, `0`: no limit |
 | `experiment_argument` | `EXPERIMENT` | script argument that names the experiment of a job |
 | `project_argument` | `BUJANG_PROJECT` | script argument that names the project of a job, see [Projects](JOB_FOLDER.md#projects-jobs-linked-into-a-code-repository) |
+| `project_organizers` | `experiments`, `groups` | organizers whose folders of a project's jobs are made in the project folder (relative links to its `jobs/`), not in the local cache |
 | `project_folder` | `bujang` | folder made inside a registered repository for the links to its jobs (the default of the Projects page) |
 | `organizers` | `clusters`, `experiments`, `groups`, `projects`, then the plugins' | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
 | `artifact_dirs` | `output`, `runs`, `results` | job sub-folders the UI may serve |

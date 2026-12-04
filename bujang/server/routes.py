@@ -80,7 +80,7 @@ ROUTES: list[Route] = [
     # Artifacts: the files of the artifact_dirs of a job folder (output/, runs/, results/): HTML reports, plots
     Route("GET", "/jobs/{jr_job_id}/artifacts", "artifacts_list"),
     Route("GET", "/jobs/{jr_job_id}/artifacts/{path:path}", "artifact_file"),
-    # JSONL data of the artifact folders, for plots: the files with their schema, and their rows
+    # data files of the artifact folders, for plots: the files with their schema, and their rows
     Route("GET", "/jobs/{jr_job_id}/data", "data_list"),
     Route(
         "GET",
@@ -91,6 +91,16 @@ ROUTES: list[Route] = [
     # Layout of the Overview tab: the one of a job (and where it comes from), the saved ones
     Route("GET", "/jobs/{jr_job_id}/overview/layout", "overview_layout"),
     Route("GET", "/overview/layouts", "overview_layouts"),
+    # Overview of a collection (experiments, groups, projects / <value>): the data of its jobs combined
+    # (each file under "<job id>/", each row with _job, _label, args), its layout
+    Route("GET", "/collections/{organizer}/{value}/data", "collection_data"),
+    Route(
+        "GET",
+        "/collections/{organizer}/{value}/data/rows",
+        "collection_rows",
+        query=("files", "event", "fields", "limit", "require", "role"),
+    ),
+    Route("GET", "/collections/{organizer}/{value}/overview/layout", "collection_overview_layout"),
     Route("POST", "/overview/layouts", "overview_layouts_save", body=True),
     # Templates and profiles
     Route("GET", "/templates", "templates_list"),
@@ -134,6 +144,7 @@ ROUTES: list[Route] = [
     Route("POST", "/janitor/prune", "janitor_prune"),
     # Organizers: the views of jobs/ (clusters/, experiments/, ...) and the jobs under each value
     Route("GET", "/organizers", "organizers_list"),
+    Route("GET", "/organizers/{name}/values", "organizer_values", query=("search", "sort", "offset", "limit")),
     # Projects: registered code repositories, their jobs linked into <repo>/<folder>/ (writes: settings_writable)
     Route("GET", "/projects", "projects_list"),
     Route("POST", "/projects/sync", "projects_sync", body=True),

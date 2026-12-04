@@ -197,7 +197,15 @@ def _inside(root: str, rel: str) -> str | None:
 class Organize:
     """Keeps the organizer folders of a local cache in line with its job folders"""
 
-    def __init__(self, local_cache: str, organizers: list[Organizer], job_roots=None, state=None, archive_roots=None):
+    def __init__(
+        self,
+        local_cache: str,
+        organizers: list[Organizer],
+        job_roots=None,
+        state=None,
+        archive_roots=None,
+        claim=None,
+    ):
         self.local_cache = os.path.abspath(local_cache)
         self.jobs_root = os.path.join(self.local_cache, JOBS)
         self.organizers = organizers
@@ -207,6 +215,9 @@ class Organize:
         self.state = state
         # organizer folders holding archived job folders (<organizer>/<value>/<job id>/, the job itself)
         self._archive_roots = archive_roots or (lambda: [])
+        # (organizer, job) -> True: an organizer that comes before took the job (a project), this one's
+        # paths for it are recorded (the filters) but not linked here (the project folder has them)
+        self._claim = claim or (lambda organizer, job: False)
 
     def folder(self, organizer: Organizer) -> str:
         return os.path.join(self.local_cache, organizer.name)
@@ -291,6 +302,10 @@ class Organize:
                     for rel in [p for p in paths if posixpath.dirname(p) == parent]:
                         paths.remove(rel)
                         nested[f"{run_path}/{self._step_link(run, job.id)}"] = job.id
+            if paths and self._claim(organizer, job):
+                for rel in paths:
+                    nested[rel] = job.id
+                continue
             for rel in paths:
                 link = _inside(root, str(rel))
                 if link is None:

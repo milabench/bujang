@@ -69,7 +69,14 @@ def test_rerun_and_edit_drop_hold(bujang, runner):
 
 
 def test_strip_hold():
-    assert S.strip_hold("sbatch --hold --x -H --hold-y -Hz -- s.sh").split() == ["sbatch", "--x", "--hold-y", "-Hz", "--", "s.sh"]
+    assert S.strip_hold("sbatch --hold --x -H --hold-y -Hz -- s.sh").split() == [
+        "sbatch",
+        "--x",
+        "--hold-y",
+        "-Hz",
+        "--",
+        "s.sh",
+    ]
 
 
 def test_ssh_submit(bujang, runner):

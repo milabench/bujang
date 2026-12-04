@@ -10,7 +10,7 @@ A layout is JSON::
         {"kind": "logs", "title": "Logs", "levels": ["info", "warning", "error"]},
     ]}
 
-* ``logs``: the rows of role ``log`` of the JSONL files (`bujang.server.jsonldata`); ``levels``: only
+* ``logs``: the rows of role ``log`` of the data files (`bujang.data`); ``levels``: only
   these levels (all when absent).
 * ``chart``: the rows of ``event`` (comma separated events, their rows have it as ``type``; of the
   ``files``: comma separated paths or globs relative to the job folder, all when absent), drawn by a
@@ -54,19 +54,29 @@ import re
 
 import yaml
 
+from ..data import METRIC
 from ..organizer import JobInfo
 from ..plugin import call_hook
-from .jsonldata import METRIC
 
 log = logging.getLogger("bujang")
 
 SCOPES = ("experiment", "script")
-BLOCK_KINDS = ("logs", "chart", "artifacts", "files", "stats")
+# the Overview of a collection of jobs (an experiment, a group, a project: the jobs compared), saved by
+# its organizer and value; a project's in its repository (<project folder>/layouts/overview.yaml)
+COLLECTIONS = ("experiments", "groups", "projects")
+BLOCK_KINDS = ("logs", "chart", "artifacts", "files", "stats", "compare")
 PANEL_KINDS = (*BLOCK_KINDS, "columns")
 MAX_PANELS = 50
 MAX_COLUMNS = 6
 # what a stats panel can show of a field
 STATS = ("total", "busy", "count", "mean", "std", "min", "median", "p95", "p99", "max")
+# what a `compare` panel shows of a field, per job
+COMPARE_STATS = ("last", "first", "min", "max", "mean", "count")
+# conditional formatting of a `compare` metric column: a color scale (its better end) and threshold rules
+COMPARE_SCALES = ("higher", "lower")
+COMPARE_OPS = ("<", "<=", ">", ">=", "==", "!=")
+COMPARE_COLORS = ("good", "bad", "warn", "info")
+MAX_RULES = 10
 # rows of a stats panel
 MAX_METRICS = 50
 MAX_BYTES = 256 * 1024
@@ -82,6 +92,10 @@ _FIELDS = {
     "artifacts": _COMMON | {"files"},
     "files": _COMMON,
     "stats": _COMMON | {"metrics", "show"},
+    # a row per job (`_job`, else per file): its arguments (`args`: their names, all when absent), its status
+    # and a statistic of the number fields in `metrics`: [{"event", "field", "stat"?, "title"?, "scale"?, "rules"?}]
+    # (scale: the better end of a color scale, higher or lower; rules: [{"op", "value", "color"}], the first match)
+    "compare": _COMMON | {"metrics", "args"},
     "chart": _COMMON
     | {
         "event",
@@ -131,6 +145,23 @@ def _valid_widths(widths, count: int) -> bool:
     )
 
 
+def _valid_rules(rules) -> bool:
+    """The conditional formatting rules of a compare metric: [{"op", "value", "color"}]"""
+    return (
+        isinstance(rules, list)
+        and len(rules) <= MAX_RULES
+        and all(
+            isinstance(r, dict)
+            and set(r) == {"op", "value", "color"}
+            and r["op"] in COMPARE_OPS
+            and isinstance(r["value"], (int, float))
+            and not isinstance(r["value"], bool)
+            and r["color"] in COMPARE_COLORS
+            for r in rules
+        )
+    )
+
+
 def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
     """Check the panels of a layout or of a column (ValueError); how many there are, those in columns included"""
     count = len(panels)
@@ -172,6 +203,30 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
             show = panel.get("show", [])
             if not (isinstance(show, list) and all(name in STATS for name in show)):
                 raise ValueError(f"{where}: show must be a list of {', '.join(STATS)}")
+        if panel["kind"] == "compare":
+            metrics = panel.get("metrics", [])
+            if not (
+                isinstance(metrics, list)
+                and len(metrics) <= MAX_METRICS
+                and all(
+                    isinstance(m, dict)
+                    and {"event", "field"} <= set(m) <= {"event", "field", "stat", "title", "scale", "rules"}
+                    and all(isinstance(m[k], str) for k in ("event", "field", "stat", "title") if k in m)
+                    and m.get("stat", "last") in COMPARE_STATS
+                    and m.get("scale", "higher") in COMPARE_SCALES
+                    and _valid_rules(m.get("rules", []))
+                    for m in metrics
+                )
+            ):
+                raise ValueError(
+                    f"{where}: metrics must be a list of at most {MAX_METRICS} {{event, field, stat, title, scale,"
+                    f" rules}} (stat: one of {', '.join(COMPARE_STATS)}; scale: {' or '.join(COMPARE_SCALES)};"
+                    f" rules: at most {MAX_RULES} {{op, value, color}}, op one of {' '.join(COMPARE_OPS)},"
+                    f" color one of {', '.join(COMPARE_COLORS)})"
+                )
+            args = panel.get("args", [])
+            if not (isinstance(args, list) and all(isinstance(a, str) for a in args)):
+                raise ValueError(f"{where}: args must be a list of argument names")
         if panel["kind"] == "columns":
             columns = panel.get("columns")
             if not (
@@ -188,8 +243,8 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
 
 
 def validate_key(scope, key) -> tuple[str, str]:
-    if scope not in SCOPES:
-        raise ValueError(f"scope: one of {', '.join(SCOPES)}")
+    if scope not in SCOPES + COLLECTIONS:
+        raise ValueError(f"scope: one of {', '.join(SCOPES + COLLECTIONS)}")
     if not isinstance(key, str) or not key.strip() or len(key) > 200 or re.search(r"[\x00-\x1f]", key):
         raise ValueError("key: one line of text, at most 200 characters")
     return scope, key.strip()
@@ -468,7 +523,7 @@ def _layout(content: dict, data: dict) -> dict:
 
 
 def default_layout(data: dict) -> dict:
-    """The built-in layout (DEFAULT_FILE) for the JSONL files of a job (`data`: GET /jobs/<id>/data)"""
+    """The built-in layout (DEFAULT_FILE) for the data files of a job (`data`: GET /jobs/<id>/data)"""
     return _layout(_read_file(DEFAULT_FILE), data)
 
 
@@ -514,7 +569,7 @@ def resolve(job: JobInfo, data: dict, saved, plugins=(), setting=None, folders=(
     file gives itself, or None. `layouts`: every layout the page can show, as {"layout", "source", "label"}:
     the one of the job first, then those that come after it, then the layout files of the other jobs.
 
-    `saved(scope, key)`: the saved layout or None; `data`: the JSONL files of the job and their schema;
+    `saved(scope, key)`: the saved layout or None; `data`: the data files of the job and their schema;
     `folders`: the user's config folders, highest priority first.
     """
     keys = job_keys(job)
@@ -558,6 +613,70 @@ def resolve(job: JobInfo, data: dict, saved, plugins=(), setting=None, folders=(
     built_in = _read_file(DEFAULT_FILE)
     layouts.append(entry(_layout(built_in, data), "default", None, built_in["name"]))
     return {**layouts[0], "keys": keys, "layouts": layouts + others}
+
+
+#
+# Overview of a collection of jobs: the jobs of an experiment, a group, a project compared
+#
+COLLECTION_CHARTS = 4
+
+
+def collection_layout(data: dict) -> dict:
+    """The built-in layout of a collection (`data`: its data files, every job's): a table comparing the jobs
+    (their arguments, the last and best loss, the throughput), the loss and the throughput of each job"""
+    job = _JobData(data)
+    v = job.values
+    charts, metrics = [], []
+
+    def chart(title, event, x, y):
+        return {"kind": "chart", "title": title, "event": event, "mark": "line", "x": x, "y": y, "color": "_job"}
+
+    if "loss.event" in v:
+        charts.append(chart("Train loss", v["loss.event"], v["loss.x"], v["loss.field"]))
+        metrics += [
+            {"event": v["loss.event"], "field": v["loss.field"], "stat": "last", "title": "loss"},
+            {"event": v["loss.event"], "field": v["loss.field"], "stat": "min", "title": "best loss"},
+        ]
+        if "val.event" in v:
+            if v["val.x"] != "_step":
+                charts.append(chart("Validation loss", v["val.event"], v["val.x"], v["val.field"]))
+            metrics += [
+                {"event": v["val.event"], "field": v["val.field"], "stat": "last", "title": "val loss"},
+                {"event": v["val.event"], "field": v["val.field"], "stat": "min", "title": "best val loss"},
+            ]
+    if "throughput.event" in v:
+        charts.append(chart(v["throughput.title"], v["throughput.event"], v["throughput.x"], v["throughput.field"]))
+        event, field = v["throughput.event"], v["throughput.field"]
+        metrics.append({"event": event, "field": field, "stat": "mean", "title": v["throughput.title"]})
+    if not charts:
+        # the plotted events: the page guesses their fields, a line per job
+        charts = [{"kind": "chart", "title": e or "records", "event": e, "color": "_job"} for e in job.by_count]
+    charts = charts[:COLLECTION_CHARTS]
+    panels: list[dict] = [{"kind": "compare", "title": "Jobs", "metrics": metrics}]
+    for i in range(0, len(charts), 2):
+        pair = charts[i : i + 2]
+        panels.append({"kind": "columns", "columns": [[c] for c in pair]} if len(pair) > 1 else pair[0])
+    return validate({"panels": panels})
+
+
+def resolve_collection(organizer: str, value: str, data: dict, saved: dict | None) -> dict:
+    """{"layout", "source", "label", "keys", "layouts", "blocks"} of a collection (the shape of `resolve`):
+    the one saved for it, else the built-in comparison. `keys.collection`: what a layout is saved for"""
+    built_in = collection_layout(data)
+    layouts = []
+    if saved is not None:
+        try:
+            layouts.append({"layout": validate(saved), "source": {"kind": organizer, "name": value}, "label": None})
+        except ValueError as exc:
+            log.warning("bujang: the layout saved for %s %s: %s", organizer, value, exc)
+    layouts.append({"layout": built_in, "source": {"kind": "default", "name": None}, "label": "Comparison"})
+    blocks = [b for p in built_in["panels"] for b in (sum(p["columns"], []) if p["kind"] == "columns" else [p])]
+    return {
+        **layouts[0],
+        "keys": {"experiment": None, "script": "", "collection": {"scope": organizer, "key": value}},
+        "layouts": layouts,
+        "blocks": blocks,
+    }
 
 
 def save_template_name(meta_dir: str, template):

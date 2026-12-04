@@ -923,6 +923,26 @@ export interface OrganizerGroups {
     groups: { value: string; jobs: string[] }[];
 }
 
+/** One value of an organizer (an experiment, a group): its jobs and when they ran */
+export interface OrganizerValue {
+    value: string;
+    /** how many jobs (pipeline runs and their steps count) */
+    jobs: number;
+    /** the oldest job folder (seconds) */
+    first: number | null;
+    /** the last change of one of its job folders (seconds) */
+    last: number | null;
+}
+
+/** GET /organizers/<name>/values: a page of the values */
+export interface OrganizerValuesPage {
+    organizer: string;
+    total: number;
+    offset: number;
+    limit: number;
+    values: OrganizerValue[];
+}
+
 /** A code repository registered as a project: its jobs are linked into `target` (GET /projects) */
 export interface Project {
     name: string;
@@ -930,8 +950,14 @@ export interface Project {
     path: string;
     /** folder inside the repository, relative ("bujang") */
     folder: string;
-    /** path/folder: where the job links are */
+    /** path/folder: the bujang folder of the project (its config, jobs/) */
     target: string;
+    /** target/jobs: where the job links are */
+    jobs_dir: string;
+    /** its own scripts, pipelines and profiles, named "<project>:<name>" */
+    templates: string[];
+    pipelines: string[];
+    profiles: string[];
     created: number | null;
     /** the repository folder exists */
     exists: boolean;
@@ -996,6 +1022,8 @@ export type OverviewBlock =
     | { kind: 'artifacts'; title?: string; files?: string }
     | { kind: 'files'; title?: string }
     | { kind: 'stats'; title?: string; metrics?: StatsMetric[]; show?: StatName[] }
+    /** a row per job: its arguments (`args`: their names; absent: the ones that differ), its state, the `metrics` */
+    | { kind: 'compare'; title?: string; metrics?: CompareMetric[]; args?: string[] }
     | { kind: 'logs'; title?: string; levels?: string[]; files?: string }
     | {
         kind: 'chart';
@@ -1034,7 +1062,48 @@ export interface OverviewLayout {
     panels: OverviewPanel[];
 }
 
-export type OverviewScope = 'experiment' | 'script';
+/** A collection of jobs with an Overview of its own (the jobs compared): its organizer */
+export type CollectionScope = 'experiments' | 'groups' | 'projects';
+
+export type OverviewScope = 'experiment' | 'script' | CollectionScope;
+
+/** A job of a collection (GET /collections/<organizer>/<value>/data) */
+export interface CollectionJob {
+    jr_job_id: string;
+    label: string | null;
+    state: string;
+    settled: boolean;
+    cluster: string | null;
+    created: number | null;
+    /** the arguments of its script (arguments.json) */
+    args: Record<string, unknown>;
+}
+
+/** What a compare block shows of a field, per job */
+export type CompareStat = 'last' | 'first' | 'min' | 'max' | 'mean' | 'count';
+
+/** A column of a compare block: a statistic of a number field of an event */
+export interface CompareMetric {
+    event: string;
+    field: string;
+    stat?: CompareStat;
+    title?: string;
+    /** conditional formatting: a color scale over the column, its better end green */
+    scale?: CompareScale;
+    /** conditional formatting: the first rule a value matches colors its cell (before the scale) */
+    rules?: CompareRule[];
+}
+
+export type CompareScale = 'higher' | 'lower';
+export type CompareRuleOp = '<' | '<=' | '>' | '>=' | '==' | '!=';
+export type CompareRuleColor = 'good' | 'bad' | 'warn' | 'info';
+
+/** A conditional format of a compare column: `value <op> <value>` colors the cell */
+export interface CompareRule {
+    op: CompareRuleOp;
+    value: number;
+    color: CompareRuleColor;
+}
 
 /** GET /jobs/<jr>/overview/layout */
 export interface JobOverviewLayout {
@@ -1047,8 +1116,8 @@ export interface JobOverviewLayout {
     source: { kind: OverviewScope | 'file' | 'plugin' | 'setting' | 'default'; name: string | null };
     /** the charts of the built-in layout, to add to this one */
     blocks: OverviewBlock[];
-    /** what a layout can be saved for */
-    keys: { experiment: string | null; script: string };
+    /** what a layout can be saved for; `collection`: the Overview of an experiment / group / project */
+    keys: { experiment: string | null; script: string; collection?: { scope: CollectionScope; key: string } };
 }
 
 /** GET /overview/layouts */
@@ -1062,16 +1131,18 @@ export interface SavedOverviewLayout {
 /** What an event of a JSONL file is for: plotted, shown in the log view, or neither */
 export type JobDataRole = 'metric' | 'log' | 'other';
 
-/** GET /jobs/<jr>/data: the JSONL files of the artifact folders of a job and their schema */
+/** GET /jobs/<jr>/data: the data files of the artifact folders of a job and their schema */
 export interface JobData {
     jr_job_id: string;
     folders: string[];
+    /** the Overview of a collection: its jobs (their files are under "<job id>/") */
+    jobs?: CollectionJob[];
     files: {
         path: string;
         size?: number;
         mtime?: number;
         rows?: number;
-        /** the JSONL processor that read the file ("generic", or one of a plugin) */
+        /** the data processor that read the file ("jsonl", or one of a plugin: "csv", ...) */
         processor?: string;
         /** per event ("" for the records without an event envelope), its role, row count and fields */
         events?: { event: string; role: JobDataRole; count: number; truncated: boolean; fields: JobDataField[] }[];

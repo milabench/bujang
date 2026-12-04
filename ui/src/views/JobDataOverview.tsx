@@ -46,7 +46,7 @@ import {
     panelOfBuilder,
     specFields,
 } from './dataCharts';
-import { LayoutBar, LayoutPanels, layoutKeyOf, type OverviewView } from './OverviewPanels';
+import { CollectionJobs, LayoutBar, LayoutPanels, layoutKeyOf, type OverviewView } from './OverviewPanels';
 
 const FieldSelect: React.FC<{
     label: string;
@@ -85,15 +85,18 @@ const SETTLE = 100_000;
 
 /**
  * The Overview tab of a job: the panels of its layout (the log view, charts: GET
- * /jobs/<jr>/overview/layout), or the "explore data" layout: the JSONL files of its artifact folders
+ * /jobs/<jr>/overview/layout), or the "explore data" layout: the data files of its artifact folders
  * (output/, runs/, results/) plotted with a chart builder, whose charts can be added to the layout of the job.
  */
 export const JobDataOverview: React.FC<{
     jrJobId: string;
     /** the job is running (or waiting): its data is followed */
     live?: boolean;
-}> = ({ jrJobId, live = false }) => {
+}> = ({ jrJobId, live: liveProp = false }) => {
     const queryClient = useQueryClient();
+    // a collection (experiment, group, project) is followed while one of its jobs is not over
+    const [jobsLive, setJobsLive] = useState(false);
+    const live = liveProp || jobsLive;
     // the last files come back with the syncs after the end of the job: followed a little longer
     const [settling, setSettling] = useState(false);
     const wasLive = useRef(live);
@@ -126,6 +129,7 @@ export const JobDataOverview: React.FC<{
         known.current = version;
     }, [data, dataUpdatedAt, version, jrJobId, queryClient]);
 
+    useEffect(() => setJobsLive(!!data?.jobs?.some((j) => !j.settled)), [data]);
     const files = useMemo(() => (data?.files || []).filter((f) => !f.error), [data]);
     // a job of several processes, each with its files: the panels show one of them, the first by default
     const ranks = useMemo(() => fileRanks(files), [files]);
@@ -237,9 +241,13 @@ export const JobDataOverview: React.FC<{
         setDraft(next);
         setEditing(true);
     };
-    const saveLayout = useMutation<unknown, ApiError, { target: 'experiment' | 'script' | 'default'; layout: OverviewLayout | null }>({
+    const saveLayout = useMutation<unknown, ApiError, { target: 'experiment' | 'script' | 'default' | 'collection'; layout: OverviewLayout | null }>({
         mutationFn: ({ target, layout: value }) => {
             if (target === 'default') return updateSettings({ overview_layout: value });
+            if (target === 'collection') {
+                if (!found?.keys.collection) throw new Error('not the Overview of a collection');
+                return saveOverviewLayout(found.keys.collection.scope, found.keys.collection.key, value);
+            }
             const key = target === 'experiment' ? found?.keys.experiment : found?.keys.script;
             return saveOverviewLayout(target, key || '', value);
         },
@@ -248,7 +256,11 @@ export const JobDataOverview: React.FC<{
             setEditing(false);
             setPicked(null);
             queryClient.invalidateQueries({ queryKey: ['bujang-overview-layout'] });
-            const what = target === 'default' ? 'the default layout' : `the ${target} ${target === 'experiment' ? found?.keys.experiment : found?.keys.script}`;
+            const what = target === 'default'
+                ? 'the default layout'
+                : target === 'collection'
+                    ? `${found?.keys.collection?.scope} ${found?.keys.collection?.key}`
+                    : `the ${target} ${target === 'experiment' ? found?.keys.experiment : found?.keys.script}`;
             toaster.create({ title: value ? `Layout saved for ${what}` : `Layout of ${what} removed`, type: 'success', duration: 3000 });
         },
         onError: (err) => toaster.create({ title: 'Could not save the layout', description: err.message, type: 'error' }),
@@ -296,12 +308,13 @@ export const JobDataOverview: React.FC<{
     const cardProps = { bg: 'var(--color-bg-card)', border: '1px solid', borderColor: 'var(--color-border)' } as const;
 
     return (
+        <CollectionJobs.Provider value={data?.jobs ?? null}>
         <VStack align="stretch" gap={4} pb={6}>
             {!files.length && (
                 <Card.Root {...cardProps}>
                     <Card.Body p={3}>
                         <Text color="var(--color-text-muted)">
-                            No JSONL data (*.jsonl, *.ndjson, *.data) in {(data?.folders || ['output']).map((f) => `${f}/`).join(', ')} of this job.
+                            No data files (*.jsonl, *.ndjson, *.data, or a format of a plugin) in {(data?.folders || ['output']).map((f) => `${f}/`).join(', ')} of this job.
                             A job writes its results in <Code>output/</Code>.
                         </Text>
                         <Button mt={3} size="sm" variant="outline" onClick={() => refetch()} loading={isFetching} alignSelf="start">
@@ -335,6 +348,9 @@ export const JobDataOverview: React.FC<{
                             const { kind, name } = shown.source;
                             if ((kind === 'experiment' || kind === 'script') && window.confirm(`Remove the layout saved for the ${kind} ${name}?`)) {
                                 saveLayout.mutate({ target: kind, layout: null });
+                            } else if (found?.keys.collection && kind === found.keys.collection.scope
+                                && window.confirm(`Remove the layout saved for ${kind} ${name}?`)) {
+                                saveLayout.mutate({ target: 'collection', layout: null });
                             }
                         }}
                     />
@@ -527,5 +543,6 @@ export const JobDataOverview: React.FC<{
             </Card.Root>
             </>)}
         </VStack>
+        </CollectionJobs.Provider>
     );
 };

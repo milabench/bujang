@@ -493,6 +493,49 @@ class StateDB:
                     [{"organizer": organizer, "value": v, "jr_job_id": j, "path": p} for v, j, p in links],
                 )
 
+    def links(self, organizer: str, job_ids: Iterable[str] | None = None) -> list[tuple[str, str, str]]:
+        """(value, jr_job_id, path) of the links of an organizer (of `job_ids` only)"""
+        stmt = select(links_table.c.value, links_table.c.jr_job_id, links_table.c.path).where(
+            links_table.c.organizer == organizer
+        )
+        if job_ids is not None:
+            stmt = stmt.where(links_table.c.jr_job_id.in_(list(job_ids)))
+        with self.read() as conn:
+            return [tuple(r) for r in conn.execute(stmt.order_by(links_table.c.path))]
+
+    def organizer_values(
+        self, organizer: str, search: str | None = None, sort: str = "last", offset: int = 0, limit: int = 25
+    ) -> dict:
+        """The values of an organizer (experiments, groups, ...), a page of them: {"total", "values": [{value,
+        jobs (how many), first (created), last (modified)}]}. `search`: in the value, any case. `sort`: last
+        (most recent first), name, jobs (most first)"""
+        last = func.max(jobs_table.c.modified)
+        count = func.count(func.distinct(links_table.c.jr_job_id))
+        where = [links_table.c.organizer == organizer, links_table.c.value != ""]
+        if search:
+            where.append(func.lower(links_table.c.value).contains(search.lower(), autoescape=True))
+        order = {
+            "name": [links_table.c.value],
+            "jobs": [count.desc(), links_table.c.value],
+        }.get(sort, [last.desc(), links_table.c.value])
+        stmt = (
+            select(links_table.c.value, count, func.min(jobs_table.c.created), last)
+            .select_from(links_table.outerjoin(jobs_table, links_table.c.jr_job_id == jobs_table.c.jr_job_id))
+            .where(*where)
+            .group_by(links_table.c.value)
+            .order_by(*order)
+            .offset(max(0, int(offset)))
+            .limit(max(1, min(int(limit), 500)))
+        )
+        total = select(func.count(func.distinct(links_table.c.value))).where(*where)
+        with self.read() as conn:
+            rows = conn.execute(stmt).all()
+            n = conn.execute(total).scalar() or 0
+        return {
+            "total": n,
+            "values": [{"value": v, "jobs": j, "first": first, "last": last} for v, j, first, last in rows],
+        }
+
     def job_links(self, organizer: str, jr_job_id: str) -> list[str]:
         """The link paths of a job in an organizer folder"""
         stmt = select(links_table.c.path).where(

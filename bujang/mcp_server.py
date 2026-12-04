@@ -433,15 +433,26 @@ def cluster_status(cluster: str) -> dict:
 @tool
 def list_projects() -> list[dict]:
     """Code repositories registered as bujang projects: `name`, `path` (the repository on this machine),
-    `target` (the folder inside it where the jobs of the project are linked), `jobs` (how many).
+    `target` (the bujang folder inside it), `jobs_dir` (where its jobs are linked), `jobs` (how many), and
+    its own `templates`, `pipelines` and `profiles`.
 
     When your working directory is inside one of these paths, pass `project=<name>` to submit_job and
-    run_pipeline: the job folders (logs, output/) then show in the repository, under `target`.
+    run_pipeline: the job folders (logs, output/) then show in the repository, under `jobs_dir`.
+    The project keeps its scripts, pipelines and profiles in `target` (scripts/<cluster>/*.sh,
+    scripts/common/, pipeline/*.json next to the scripts, profiles.yaml, clusters.yaml): they are named
+    "<project>:<name>" ("myrepo:train.sh", "myrepo:sweep", "myrepo:a100"), and using one tags the job
+    with the project. Edit them as files of the repository, or with save_template / save_pipeline /
+    save_profile(project=...). In a pipeline of the project a bare name finds the project's first.
     A person registers a repository on the Projects page of bujang.
     """
     data = _get("/projects", "list_projects")
-    keys = ("name", "path", "target", "exists", "jobs")
+    keys = ("name", "path", "target", "jobs_dir", "exists", "jobs", "templates", "pipelines", "profiles")
     return [{k: p.get(k) for k in keys} for p in data.get("projects", [])]
+
+
+def _scoped(name: str, project: str | None) -> str:
+    """<project>:<name> when a project is given and the name has none"""
+    return f"{project}:{name}" if project and ":" not in name else name
 
 
 @tool
@@ -531,14 +542,16 @@ def _template_exists(name: str) -> bool:
 
 
 @tool
-def save_template(name: str, content: str, reason: str, overwrite: bool = False) -> dict:
+def save_template(name: str, content: str, reason: str, overwrite: bool = False, project: str | None = None) -> dict:
     """Save a script template, usable as `template` in submit_job and in pipelines.
 
     `name`: a file name ending in .sh ("train.sh"), or "<cluster>/train.sh" for a cluster's folder
     (default: the default cluster). `content`: the sbatch script; its arguments are the `export NAME=value`
     lines, the placeholders are checked. Refuses to replace an existing template unless `overwrite`.
+    `project`: save it in that project's folder (list_projects), named "<project>:<name>".
     """
     _require_write(reason)
+    name = _scoped(name, project)
     if not name.endswith((".sh", ".sbatch", ".bash")):
         raise AgentToolError("`name` must end in .sh, .sbatch or .bash")
     _exists(_template_exists(name), "Template", name, overwrite)
@@ -546,14 +559,23 @@ def save_template(name: str, content: str, reason: str, overwrite: bool = False)
 
 
 @tool
-def save_pipeline(name: str, definition: dict, reason: str, description: str = "", overwrite: bool = False) -> dict:
+def save_pipeline(
+    name: str,
+    definition: dict,
+    reason: str,
+    description: str = "",
+    overwrite: bool = False,
+    project: str | None = None,
+) -> dict:
     """Save a pipeline, runnable with run_pipeline(name=...).
 
     `definition`: the root node, as in the `definition` of get_pipeline (a sequential / parallel group of
     jobs). `name`: "<name>" or "<cluster>/<name>", without .json. Refuses to replace an existing pipeline
-    unless `overwrite`.
+    unless `overwrite`. `project`: save it in that project's folder, named "<project>:<name>"; its steps
+    can then use the project's scripts and profiles by their bare names.
     """
     _require_write(reason)
+    name = _scoped(name, project)
     try:
         _get(f"/pipeline/template/load/{quote(name)}", "save_pipeline")
         found = True
@@ -571,15 +593,21 @@ def save_pipeline(name: str, definition: dict, reason: str, description: str = "
 
 @tool
 def save_profile(
-    name: str, sbatch_args: list[str], reason: str, cluster: str | None = None, overwrite: bool = False
+    name: str,
+    sbatch_args: list[str],
+    reason: str,
+    cluster: str | None = None,
+    overwrite: bool = False,
+    project: str | None = None,
 ) -> dict:
     """Save a profile: sbatch arguments usable as `profile` in submit_job and in pipelines.
 
     `sbatch_args`: ["--gres=gpu:1", "--time=2:00:00", ...] (--dependency is dropped). `cluster`: the
     cluster it belongs to (default: the default cluster). Refuses to replace an existing profile unless
-    `overwrite`.
+    `overwrite`. `project`: save it in the profiles.yaml of that project, named "<project>:<name>".
     """
     _require_write(reason)
+    name = _scoped(name, project)
     if cluster:
         _require_cluster(cluster)
     found = any(p.get("name") == name for p in _get("/profiles", "save_profile"))
@@ -1136,7 +1164,7 @@ def job_logs(
 
 
 def _data_files(data) -> list[dict]:
-    """The JSONL files of GET /jobs/<id>/data, their events (role, count) and field names"""
+    """The data files of GET /jobs/<id>/data, their events (role, count) and field names"""
     return [
         {
             "path": f["path"],
@@ -1160,13 +1188,28 @@ def get_overview_layout(jr_job_id: str) -> dict:
 
     `source.kind`: experiment / script (saved with save_overview_layout), file (a layouts/<script>.yaml),
     plugin, setting or default. `blocks`: the charts of the built-in layout, ready to use as panels.
-    `keys`: the experiment and script a layout can be saved for. `data`: the JSONL files of the job,
+    `keys`: the experiment and script a layout can be saved for. `data`: the data files of the job,
     their events (with their role: metric, log, other) and field names, to write chart panels.
     """
     jr = quote(jr_job_id)
     found = _get(f"/jobs/{jr}/overview/layout", "get_overview_layout")
     found.pop("layouts", None)  # what the page can switch to
     found["data"] = _data_files(_get(f"/jobs/{jr}/data", "get_overview_layout"))
+    return found
+
+
+@tool
+def get_collection_overview_layout(organizer: Literal["experiments", "groups", "projects"], value: str) -> dict:
+    """The layout of the Overview of an experiment, a group or a project: its jobs compared (the page's
+    Overview tab). Its charts read the data of every job, each row with `_job` (the job id), `_label` and
+    `args` (the script arguments: color a chart by "_job" or "args.LR"); a "compare" panel is a table of
+    the jobs. `data`: the data files of the jobs (paths "<job id>/<file>"), their events and fields.
+    Save one with save_overview_layout(scope=organizer, key=value); a project's goes in its repository.
+    """
+    base = f"/collections/{quote(organizer)}/{quote(value, safe='')}"
+    found = _get(f"{base}/overview/layout", "get_collection_overview_layout")
+    found.pop("layouts", None)
+    found["data"] = _data_files(_get(f"{base}/data", "get_collection_overview_layout"))
     return found
 
 
@@ -1184,7 +1227,7 @@ def job_data(
     role: str | None = None,
     limit: int = 200,
 ) -> dict:
-    """Structured results of a job: the rows of the JSONL files it wrote in its artifact folders
+    """Structured results of a job: the rows of the data files it wrote in its artifact folders
     (output/, results/, ...), synced from the cluster.
 
     Without `event`, `fields` nor `role`: what there is, {files: [{path, events: [{event, role, count,
@@ -1211,9 +1254,16 @@ def job_data(
 
 
 @tool
-def save_overview_layout(scope: Literal["experiment", "script"], key: str, layout: dict | None, reason: str) -> dict:
+def save_overview_layout(
+    scope: Literal["experiment", "script", "experiments", "groups", "projects"],
+    key: str,
+    layout: dict | None,
+    reason: str,
+) -> dict:
     """Save the Overview layout of every job of an experiment or of a script (`keys` of get_overview_layout);
-    `layout` null removes it.
+    `layout` null removes it. scope "experiments" / "groups" / "projects" (key: its name): the Overview of
+    that collection, its jobs compared (get_collection_overview_layout); a project's is written in its
+    repository (<project folder>/layouts/overview.yaml).
 
     `layout`: {"panels": [...]}, each panel {"kind": "logs", "title"?, "levels"?: ["info", ...]},
     {"kind": "chart", "title"?, "event", "files"?: "output/*.jsonl", and either "x" / "y" / "color" /
@@ -1224,6 +1274,12 @@ def save_overview_layout(scope: Literal["experiment", "script"], key: str, layou
     folders), {"kind": "files", "title"?} (the tree of these folders),
     {"kind": "stats", "title"?, "metrics": [{"event", "field", "title"?, "by"?: "name,worker"}], "show"?: ["total",
     "busy", "count", "mean", "std", "min", "median", "p95", "p99", "max"]} (`by`: a row per value of these fields),
+    {"kind": "compare", "title"?, "metrics": [{"event", "field", "stat"?: "last" | "first" | "min" | "max" | "mean" |
+    "count", "title"?, "scale"?: "higher" | "lower", "rules"?: [{"op": "<" | "<=" | ">" | ">=" | "==" | "!=",
+    "value": 0.5, "color": "good" | "bad" | "warn" | "info"}]}], "args"?: ["LR", ...]} (a row per job: its id, label,
+    state, pipeline
+    step, script arguments and a statistic of each metric; `scale` colors a metric column, its better end green,
+    the first matching rule colors a cell),
     or {"kind": "columns", "columns": [[panel, ...], [panel, ...]], "widths"?: [2, 1]} (those panels side by side).
     `event` takes several comma separated events (each row has its own as "type").
     A layout saved for the experiment wins over the script's.

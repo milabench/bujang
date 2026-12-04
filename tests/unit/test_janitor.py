@@ -622,3 +622,119 @@ def test_submit_writes_the_arguments(bujang, runner):
     with open(os.path.join(bujang.job_dir(out["jr_job_id"]), "arguments.json")) as fp:
         args = json.load(fp)
     assert args == {"LR": "0.001", "SETTINGS": "a b", "TOKEN": "{{ secrets.TOKEN }}"}
+
+
+#
+# Archive a project: the job folders go into its repository, where their links were
+#
+def _tag(folder, project):
+    with open(os.path.join(folder, "meta", "project.txt"), "w") as fp:
+        fp.write(project)
+
+
+def test_archive_a_project_moves_the_jobs_into_the_repository(bujang, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    bujang.projects.register("myrepo", str(repo))
+    folder = _job(bujang, "job_x", experiment="exp1", logs=True)
+    _tag(folder, "myrepo")
+    for step in ("step_1", "step_2"):
+        _tag(_job(bujang, step, logs=True), "myrepo")
+    run = _run(bujang, "run_1", ["step_1", "step_2"], "exp2")
+    _tag(run, "myrepo")
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    jobs_dir = repo / "bujang" / "jobs"
+    assert (jobs_dir / "job_x").is_symlink()
+    # the project comes first: its experiments are in the project folder, relative to its jobs/
+    exp_link = repo / "bujang" / "experiments" / "exp1" / "job_x"
+    assert os.readlink(exp_link) == "../../jobs/job_x"
+    assert os.readlink(repo / "bujang" / "experiments" / "exp2" / "run_1") == "../../jobs/run_1"
+    assert not os.path.lexists(os.path.join(bujang.local_cache, "experiments", "exp1", "job_x"))
+    assert {"value": "exp1", "jobs": ["job_x"]} in bujang.state.groups("experiments"), "the filters still know"
+
+    preview = bujang.janitor.archive("projects", "myrepo", dry_run=True)
+    assert {p["jr_job_id"]: p["to"] for p in preview["would_move"]} == {
+        "job_x": str(jobs_dir / "job_x"),
+        "run_1": str(jobs_dir / "run_1"),
+        "step_1": str(jobs_dir / "run_1" / "step_1"),
+        "step_2": str(jobs_dir / "run_1" / "step_2"),
+    }
+    out = bujang.janitor.archive("projects", "myrepo", dry_run=False)
+    assert len(out["moved"]) == 4, out
+
+    # the link replaced by the job folder itself
+    archived = jobs_dir / "job_x"
+    assert archived.is_dir() and not archived.is_symlink() and J.has_archived(str(archived))
+    assert (archived / "log.stdout").read_text() == "hello\n"
+    assert not os.path.exists(folder), "out of jobs/"
+    assert bujang.job_dir("job_x") == str(archived)
+    assert bujang.job_dir("step_1") == str(jobs_dir / "run_1" / "step_1")
+    assert (jobs_dir / "run_1" / "0-step" / "log.stdout").exists(), "the step links of the run follow"
+    # the other organizers link to where it is now
+    for org in ("clusters/alpha", "projects/myrepo"):
+        assert os.path.realpath(os.path.join(bujang.local_cache, org, "job_x")) == str(archived)
+    # the experiment link did not have to change to follow the job
+    assert os.readlink(exp_link) == "../../jobs/job_x" and (exp_link / "log.stdout").exists()
+    assert (repo / "bujang" / "experiments" / "exp2" / "run_1" / "0-step" / "log.stdout").exists()
+    # nothing for the mirror to do: no link over the folder
+    assert bujang.projects.mirror() == {"myrepo": {"added": [], "removed": []}}
+    assert sorted(os.listdir(jobs_dir)) == ["job_x", "run_1"]
+
+    # found again without state.db's list of archive folders, the organizers leave it alone
+    bujang.state.delete(J.ARCHIVE_ROOTS_KEY)
+    assert {"job_x", "run_1", "step_1", "step_2"} <= set(bujang._job_folders())
+    assert bujang.index_jobs(deep=True) == set()
+    bujang.organize_jobs()
+    assert archived.is_dir() and not archived.is_symlink()
+    assert bujang.janitor.archive("projects", "myrepo", dry_run=True)["would_move"] == []
+
+    # forgetting the project keeps the jobs
+    bujang.projects.remove("myrepo")
+    assert archived.is_dir() and (archived / "log.stdout").exists()
+
+
+def test_archive_an_experiment_puts_a_project_job_in_its_project(bujang, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    bujang.projects.register("myrepo", str(repo))
+    _tag(_job(bujang, "job_x", experiment="exp1", logs=True), "myrepo")
+    _job(bujang, "job_y", experiment="exp1", logs=True)
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    out = bujang.janitor.archive("experiments", "exp1", dry_run=False)
+    assert {m["jr_job_id"]: m["to"] for m in out["moved"]} == {
+        "job_x": str(repo / "bujang" / "jobs" / "job_x"),
+        "job_y": "experiments/exp1/job_y",
+    }
+    assert (repo / "bujang" / "experiments" / "exp1" / "job_x" / "log.stdout").exists()
+
+
+def test_registering_a_project_moves_its_views_into_it(tmp_path):
+    from conftest import make_bujang
+
+    bujang = make_bujang(tmp_path, settings_writable=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _tag(_job(bujang, "job_x", experiment="exp1", groups=["g"], logs=True), "myrepo")
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    cache_link = os.path.join(bujang.local_cache, "experiments", "exp1", "job_x")
+    assert os.path.islink(cache_link), "no registered project: in the local cache"
+
+    bujang.projects_register({"name": "myrepo", "path": str(repo)})
+    assert not os.path.lexists(cache_link)
+    assert os.readlink(repo / "bujang" / "experiments" / "exp1" / "job_x") == "../../jobs/job_x"
+    assert os.readlink(repo / "bujang" / "groups" / "g" / "job_x") == "../../jobs/job_x"
+
+    bujang.projects_remove("myrepo")
+    assert os.path.islink(cache_link), "back into the local cache"
+    assert not (repo / "bujang" / "experiments").exists() and not (repo / "bujang" / "groups").exists()
+
+
+def test_archive_a_project_that_is_not_registered_stays_in_the_cache(bujang):
+    _tag(_job(bujang, "job_x", logs=True), "loose")
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    out = bujang.janitor.archive("projects", "loose", dry_run=False)
+    assert [m["to"] for m in out["moved"]] == ["projects/loose/job_x"]

@@ -64,6 +64,22 @@ import '@milabench/bujang/theme.css'; // default colour tokens (optional, host t
 
 // sidebar entries
 bujangNavItems(createBujangPaths('/slurm')); // [{ view, label, path }, ...]
+bujangNavItems(paths, { setup: false });     // without the Setup Guide entry (a host that sets bujang up itself)
+```
+
+The **Projects** section (local code repositories the jobs are linked into) is opt-in: it only makes sense
+when the bujang server runs on the user's machine. Mount its routes and put its own sidebar section
+(a "Projects" header, a + to register a repository, a quick link per project) where you want it:
+
+```tsx
+{bujangRouteElements({ basePath: '/slurm', projects: true })}   // /projects, /projects/:projectName
+<BujangProjectsNav collapsed={false} onNavigate={closeDrawer} />
+
+// the experiments and groups: pages with a searchable, paginated table, a sidebar section each
+// (the 5 most recent, hidden while there are none)
+{bujangRouteElements({ basePath: '/slurm', organizers: true })}   // /experiments[/:value], /groups[/:value]
+<BujangOrganizerNav organizer="experiments" />
+<BujangOrganizerNav organizer="groups" />
 ```
 
 `bujangRoutes(options)` returns the same routes as plain `{ id, path, element }` objects for

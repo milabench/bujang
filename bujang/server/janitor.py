@@ -9,13 +9,14 @@
   ``cluster_slot()``: a ticket in ``sync_queue`` (state.db, so the CLI commands and the server share
   it). A caller that cannot wait (opening a job's logs) gives up after a few seconds and uses its
   local copy.
-* **Cleanups.** ``archive()`` moves the job folders of an experiment / group out of ``jobs/`` into
-  ``<organizer>/<value>/<job id>`` (the link replaced by the folder): ``jobs/`` keeps the jobs that
-  are still moving. ``remove_stale()`` removes the old job folders with no log and no result (jobs
-  that failed before they started).
+* **Cleanups.** ``archive()`` moves the job folders of an experiment / group / project out of ``jobs/``
+  into ``<organizer>/<value>/<job id>`` (the link replaced by the folder): ``jobs/`` keeps the jobs
+  that are still moving. A registered project's go into its repository instead
+  (``<repo>/<folder>/jobs/<job id>``, where its link was). ``remove_stale()`` removes the old job
+  folders with no log and no result (jobs that failed before they started).
 
-Archived job folders have ``meta/archived.json``; bujang finds them in the organizer folders, so
-deleting state.db loses nothing.
+Archived job folders have ``meta/archived.json``; bujang finds them in the organizer folders and the
+``jobs/`` folders of the projects, so deleting state.db loses nothing.
 """
 
 from __future__ import annotations
@@ -294,13 +295,22 @@ class Janitor:
             roots = self._scan_archive_roots()
             self.state.set(ARCHIVE_ROOTS_KEY, roots)
         base = self.bujang.local_cache
+        # relative to the local cache, absolute outside of it (the jobs/ folder of a project)
         return [os.path.join(base, r) for r in roots if os.path.isdir(os.path.join(base, r))]
+
+    def _root_key(self, folder: str) -> str:
+        """How a root is recorded: relative to the local cache, absolute when outside of it"""
+        base = os.path.abspath(self.bujang.local_cache)
+        folder = os.path.abspath(folder)
+        return os.path.relpath(folder, base) if folder.startswith(base + os.sep) else folder
 
     def _scan_archive_roots(self) -> list[str]:
         base = self.bujang.local_cache
+        folders = [os.path.join(base, organizer.name) for organizer in self.bujang.organizers]
+        # a project's archived jobs are in its repository
+        folders += [self.bujang.projects.jobs_dir(p) for p in self.bujang.projects.load().values()]
         roots = []
-        for organizer in self.bujang.organizers:
-            folder = os.path.join(base, organizer.name)
+        for folder in folders:
             for dirpath, dirnames, _ in os.walk(folder):
                 keep = []
                 for d in dirnames:
@@ -308,17 +318,17 @@ class Janitor:
                     if os.path.islink(path):
                         continue
                     if has_archived(path):
-                        roots.append(os.path.relpath(dirpath, base))
+                        roots.append(self._root_key(dirpath))
                         # an archived pipeline run holds its archived steps
                         if any(has_archived(os.path.join(path, c)) for c in _subfolders(path)):
-                            roots.append(os.path.relpath(path, base))
+                            roots.append(self._root_key(path))
                     else:
                         keep.append(d)
                 dirnames[:] = keep
         return sorted(set(roots))
 
     def _add_archive_root(self, folder: str):
-        rel = os.path.relpath(folder, self.bujang.local_cache)
+        rel = self._root_key(folder)
         roots = set(self.state.get(ARCHIVE_ROOTS_KEY) or [])
         roots.add(rel)
         self.state.set(ARCHIVE_ROOTS_KEY, sorted(roots))
@@ -402,7 +412,7 @@ class Janitor:
 
         units, skipped = [], []
         for group in groups:
-            target_root = os.path.join(self.bujang.local_cache, organizer, group["value"])
+            target_root = self._archive_target(organizer, group["value"])
             members = list(group["jobs"])
             in_runs = {s for j in members for s in steps_of.get(j, [])}
             for head in members:
@@ -420,7 +430,7 @@ class Janitor:
                 if reason:
                     skipped.append({"jr_job_id": head, "value": group["value"], "reason": reason})
                     continue
-                dst = os.path.join(target_root, head)
+                dst = os.path.join(self._job_archive_root(organizer, index.get(head)) or target_root, head)
                 unit = [{"jr_job_id": head, "value": group["value"], "cluster": rows[head].get("cluster"),
                          "from": rows[head]["folder"], "to": dst}]  # fmt: skip
                 for step in steps:
@@ -454,7 +464,7 @@ class Janitor:
             else:
                 ready.append(unit)
 
-        rel = lambda path: os.path.relpath(path, self.bujang.local_cache)  # noqa: E731
+        rel = self._root_key
         if dry_run:
             return {"would_move": [{**p, "from": rel(p["from"]), "to": rel(p["to"])} for unit in ready for p in unit],
                     "skipped": skipped}  # fmt: skip
@@ -480,6 +490,23 @@ class Janitor:
                 self.bujang.organize_jobs()
             task.detail.update(moved=len(moved), skipped=len(skipped))
         return {"moved": moved, "skipped": skipped}
+
+    def _archive_target(self, organizer: str, value: str) -> str:
+        """Where the jobs of <organizer>/<value> are archived: that folder of the local cache; the jobs/
+        folder of a registered project in its repository (the job links are replaced by the jobs)"""
+        if organizer == "projects":
+            project = self.bujang.projects.get(value)
+            if project is not None and os.path.isdir(project["path"]):
+                return self.bujang.projects.jobs_dir(project)
+        return os.path.join(self.bujang.local_cache, organizer, value)
+
+    def _job_archive_root(self, organizer: str, job) -> str | None:
+        """The project comes first: a job of a registered project archived through an experiment or a
+        group (`project_organizers`) goes into the project's jobs/ too, where its links lead"""
+        if job is None or organizer not in self.bujang.config.project_organizers:
+            return None
+        project = self.bujang.project_of(job)
+        return self.bujang.projects.jobs_dir(project) if project else None
 
     def _move(self, p: dict):
         src, dst = p["from"], p["to"]

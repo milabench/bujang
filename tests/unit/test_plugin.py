@@ -1,5 +1,5 @@
-"""bujang.plugin: one Plugin object per package (configuration, organizers, JSONL processors, MCP
-instructions)."""
+"""bujang.plugin: one Plugin object per package (configuration, organizers, data formats, JSONL
+processors, MCP instructions)."""
 
 import json
 import logging
@@ -11,9 +11,10 @@ import yaml
 from conftest import make_bujang
 
 from bujang import Bujang, BujangConfig, BujangPlugin, Plugin
+from bujang import data as D
 from bujang.organizer import Organizer
-from bujang.plugin import LOG, METRIC, OTHER, JsonlProcessor
-from bujang.server import jsonldata, organize, sources
+from bujang.plugin import LOG, METRIC, OTHER, CsvProcessor, DataProcessor, JsonlProcessor, RecordProcessor
+from bujang.server import organize, sources
 from bujang.server.organize import load_organizers
 
 
@@ -35,12 +36,12 @@ class Months(Organizer):
 
 
 class Bench(JsonlProcessor):
-    """Files whose lines are {"kind": ..., "values": {...}}; kind "note" is a log, "env" neither"""
+    """JSONL files whose lines are {"kind": ..., "values": {...}}; kind "note" is a log, "env" neither"""
 
     name = "bench"
 
-    def match(self, path, first):
-        return first is not None and "kind" in first
+    def match(self, path):
+        return super().match(path) and "kind" in (self.first(path) or {})
 
     def unwrap(self, record):
         if record.get("kind") == "bad":
@@ -51,10 +52,39 @@ class Bench(JsonlProcessor):
         return {"note": LOG, "env": OTHER}.get(event, METRIC)
 
 
-class Picky(JsonlProcessor):
+class KeyValue(RecordProcessor):
+    """Lines of ``key=value`` pairs separated by spaces: ``step=1 loss=2.0``"""
+
+    name = "kv"
+    suffixes = (".kv",)
+
+    def records(self, path):
+        with open(path) as fp:
+            for line in fp:
+                pairs = (item.split("=", 1) for item in line.split() if "=" in item)
+                yield {k: float(v) if k != "type" else v for k, v in pairs}
+
+
+class Summary(DataProcessor):
+    """Not records: a whole JSON document (``*.summary.json``) is one row of the event `summary`"""
+
+    name = "summary"
+
+    def match(self, path):
+        return path.endswith(".summary.json")
+
+    def read(self, path):
+        with open(path) as fp:
+            yield "summary", json.load(fp)
+
+    def stem(self, name):
+        return name.removesuffix(".summary.json")
+
+
+class Picky(DataProcessor):
     name = "picky"
 
-    def match(self, path, first):
+    def match(self, path):
         raise RuntimeError("match failed")
 
 
@@ -67,8 +97,8 @@ class Full(Plugin):
     def organizers(self):
         return [ByOwner, Months(), "not an organizer"]
 
-    def jsonl_processors(self):
-        return [Picky(), Bench, "not a processor"]
+    def data_processors(self):
+        return [Picky(), Bench, KeyValue, CsvProcessor(), Summary, "not a processor"]
 
     def mcp_instructions(self):
         return "  Never cancel the jobs of the nightly experiment.  "
@@ -171,20 +201,20 @@ def test_generic_roles(tmp_path):
             {"step": 1, "loss": 2.0},
         )
     )
-    schema = jsonldata.scan(str(path))
-    assert schema["processor"] == "generic"
+    schema = D.scan(str(path))
+    assert schema["processor"] == "jsonl"
     roles = {e["event"]: e["role"] for e in schema["events"]}
     assert roles == {"config": OTHER, "line": OTHER, "data": METRIC, "log": LOG, "checkpoint": LOG, "": METRIC}
 
     files = [("output/mixed.jsonl", str(path))]
-    assert [r["message"] for r in jsonldata.rows(files, roles="log")] == ["start", "saved"]
-    assert len(jsonldata.rows(files, roles="metric,other")) == 4
+    assert [r["message"] for r in D.rows(files, roles="log")] == ["start", "saved"]
+    assert len(D.rows(files, roles="metric,other")) == 4
 
 
 def test_plugin_processors(plugins, tmp_path, caplog):
     bujang = make_bujang(tmp_path, plugins=None)
-    assert [p.name for p in bujang.jsonl_processors] == ["picky", "bench"]
-    assert "is not a JsonlProcessor" in caplog.text
+    assert [p.name for p in bujang.data_processors] == ["picky", "bench", "kv", "csv", "summary"]
+    assert "is not a DataProcessor" in caplog.text
 
     output = Path(bujang.jobs_folder) / "train_a1" / "output"
     output.mkdir(parents=True)
@@ -203,8 +233,8 @@ def test_plugin_processors(plugins, tmp_path, caplog):
     bench = files["output/bench.jsonl"]
     assert bench["processor"] == "bench"
     assert {e["event"]: e["role"] for e in bench["events"]} == {"env": OTHER, "train": METRIC, "note": LOG}
-    # match() failing: the next processor, the generic one when none takes the file
-    assert files["output/data.jsonl"]["processor"] == "generic"
+    # match() failing: the next processor, the JSONL one when none takes the file
+    assert files["output/data.jsonl"]["processor"] == "jsonl"
     assert "picky: match(" in caplog.text
     # unwrap() failing: an error on that file only
     assert "cannot read a bad line" in files["output/broken.jsonl"]["error"]
@@ -216,3 +246,51 @@ def test_plugin_processors(plugins, tmp_path, caplog):
     assert "bench failed on" in caplog.text
     train = bujang.data_rows("train_a1", event="train", fields="loss")
     assert sorted(r["loss"] for r in train) == [1.0, 2.0]
+
+
+def test_plugin_formats(plugins, tmp_path):
+    bujang = make_bujang(tmp_path, plugins=None)
+
+    output = Path(bujang.jobs_folder) / "train_b2" / "output"
+    output.mkdir(parents=True)
+    (output.parent / "meta").mkdir()
+    (output / "data.jsonl").write_text(_lines({"type": "train", "data": {"step": 1, "loss": 3.0}}))
+    (output / "metrics.kv").write_text("type=train step=2 loss=2.0\ntype=train step=3 loss=1.0\n")
+    (output / "eval.csv").write_text("type,step,acc,note\ntest,3,0.9,\ntest,4,0.95,best\n")
+    (output / "final.summary.json").write_text(json.dumps({"best": {"loss": 0.5}, "epochs": 3}))
+    (output / "notes.txt").write_text("not data\n")
+
+    files = {f["path"]: f for f in bujang.data_list("train_b2")["files"]}
+    assert {p: f["processor"] for p, f in files.items()} == {
+        "output/data.jsonl": "jsonl",
+        "output/eval.csv": "csv",
+        "output/final.summary.json": "summary",
+        "output/metrics.kv": "kv",
+    }
+    acc = files["output/eval.csv"]["events"][0]
+    assert acc["event"] == "test" and {f["name"]: f["type"] for f in acc["fields"]}["acc"] == "number"
+
+    train = bujang.data_rows("train_b2", event="train", fields="step,loss")
+    assert sorted((r["_name"], r["step"], r["loss"]) for r in train) == [
+        ("data", 1, 3.0),
+        ("metrics", 2.0, 2.0),
+        ("metrics", 3.0, 1.0),
+    ]
+    # an empty CSV cell is no value
+    test = bujang.data_rows("train_b2", event="test")
+    assert [r.get("note") for r in test] == [None, "best"]
+    assert test[0] == {"type": "test", "step": 3, "acc": 0.9, "_file": "output/eval.csv", "_name": "eval"}
+    # a processor that is not made of records
+    [summary] = bujang.data_rows("train_b2", event="summary", fields="best.loss")
+    assert summary == {"best": {"loss": 0.5}, "type": "summary", "_file": "output/final.summary.json", "_name": "final"}
+
+
+def test_jsonl_is_the_only_default_processor(tmp_path):
+    (tmp_path / "a.jsonl").write_text(_lines({"x": 1}))
+    (tmp_path / "b.csv").write_text("x\n1\n")
+    (tmp_path / ".hidden.jsonl").write_text(_lines({"x": 1}))
+    roots = [("output", str(tmp_path))]
+    assert [rel for rel, _ in D.list_files(str(tmp_path), roots, 10)] == ["a.jsonl"]
+    listed = D.list_files(str(tmp_path), roots, 10, [CsvProcessor()])
+    assert [rel for rel, _ in listed] == ["a.jsonl", "b.csv"]
+    assert D.scan(str(tmp_path / "b.csv"), CsvProcessor())["events"][0]["fields"][0]["max"] == 1

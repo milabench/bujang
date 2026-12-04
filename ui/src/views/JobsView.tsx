@@ -31,7 +31,18 @@ import { SshConnectButton } from '../components/SshConnectDialog';
 import { JobsTable, fromActive, fromPersisted, mergeRows } from './JobsTable';
 import { SETTINGS_KEY } from './SettingsView';
 
-type JobsViewProps = Record<string, never>;
+interface JobsViewProps {
+    /** organizer filters always applied, not shown in the filter bar ({ projects: 'my-repo' }) */
+    filters?: Record<string, string>;
+    /** the heading (default "Jobs") */
+    title?: React.ReactNode;
+    /** the browser tab title (default "Jobs") */
+    pageTitle?: string;
+    /** shown under the heading */
+    header?: React.ReactNode;
+    /** where "Submit New Job" goes (default the Submit page) */
+    submitPath?: string;
+}
 
 const AUTO_REFRESH_KEY = 'bujang-jobs-auto-refresh';
 const AUTO_REFRESH_MS = 30_000;
@@ -103,8 +114,8 @@ const OrganizerFilters: React.FC<{
     );
 };
 
-export const JobsView: React.FC<JobsViewProps> = () => {
-    usePageTitle('Jobs');
+export const JobsView: React.FC<JobsViewProps> = ({ filters, title, pageTitle, header, submitPath }) => {
+    usePageTitle(pageTitle ?? 'Jobs');
 
     const queryClient = useQueryClient();
     const navigate = useNavigate();
@@ -181,7 +192,12 @@ export const JobsView: React.FC<JobsViewProps> = () => {
 
     // ?clusters=mila&experiments=lr-sweep: the jobs under every chosen value
     const [params, setParams] = useSearchParams();
-    const organizerNames = React.useMemo(() => organizers.map((o) => o.name), [organizers]);
+    // the fixed filters are not offered in the filter bar
+    const shownOrganizers = React.useMemo(
+        () => organizers.filter((o) => !filters?.[o.name]),
+        [organizers, filters],
+    );
+    const organizerNames = React.useMemo(() => shownOrganizers.map((o) => o.name), [shownOrganizers]);
     const selected = React.useMemo(() => {
         const out: Record<string, string> = {};
         for (const name of organizerNames) {
@@ -191,14 +207,14 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         return out;
     }, [params, organizerNames]);
     const allowed = React.useMemo(() => {
-        const sets = Object.entries(selected).map(([name, value]) => {
+        const sets = Object.entries({ ...selected, ...filters }).map(([name, value]) => {
             const group = organizers.find((o) => o.name === name)?.groups.find((g) => g.value === value);
             return new Set<string>(group?.jobs ?? []);
         });
         if (sets.length === 0) return null;
         const [first, ...rest] = sets;
         return new Set<string>([...first].filter((id) => rest.every((set) => set.has(id))));
-    }, [selected, organizers]);
+    }, [selected, filters, organizers]);
     const setFilter = (name: string, value: string) => {
         const next = new URLSearchParams(params);
         if (value) next.set(name, value);
@@ -331,7 +347,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
             >
                 <LuStar fill={importantOnly ? 'currentColor' : 'none'} /> Important
             </Button>
-            <OrganizerFilters organizers={organizers} selected={selected} onChange={setFilter} onClear={clearFilters} />
+            <OrganizerFilters organizers={shownOrganizers} selected={selected} onChange={setFilter} onClear={clearFilters} />
         </>
     );
 
@@ -346,14 +362,14 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                     <HStack justify="space-between" align="center">
                         <HStack gap={3} align="center">
                             <Heading size="xl" fontWeight="bold" color="var(--color-text)">
-                                Jobs
+                                {title ?? 'Jobs'}
                             </Heading>
                             <SshConnectButton />
                         </HStack>
 
                         <HStack gap={3}>
                             <Button
-                                onClick={() => navigate(paths.submitJob())}
+                                onClick={() => navigate(submitPath ?? paths.submitJob())}
                                 size="sm"
                                 fontWeight="medium"
                                 bg="var(--color-primary)"
@@ -418,6 +434,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
                         </HStack>
                     </HStack>
                 </Box>
+                {header}
 
 
                 {merged ? (

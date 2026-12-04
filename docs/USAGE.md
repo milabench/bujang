@@ -246,9 +246,9 @@ it gives a `bujang wait <ids> --url ...` command line: an agent runs it as a bac
 task, ends its turn, and is called back when the command exits (a job finished; `--all` for all
 of them). `job_logs(grep=...)` searches the whole log (up to 64 MB).
 
-Results: `job_data(id)` lists the JSONL files a job wrote in its artifact folders (`output/`,
+Results: `job_data(id)` lists the data files a job wrote (JSONL by default) in its artifact folders (`output/`,
 `results/`, ...) with their events and fields, and `job_data(id, event=..., fields=...)` returns
-their rows (the same rows as the job page's charts, read by the plugins' JSONL processors). A job
+their rows (the same rows as the job page's charts, read by the plugins' data formats and row processors). A job
 that writes its results as JSONL needs no log parsing.
 
 ```bash

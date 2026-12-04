@@ -1,4 +1,4 @@
-"""JSONL data of the artifact folders: GET /jobs/<jr>/data (files + schema) and /jobs/<jr>/data/rows."""
+"""Data files of the artifact folders: GET /jobs/<jr>/data (files + schema) and /jobs/<jr>/data/rows."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from flask import Flask
 
+from bujang import data as D
 from bujang.fastapi import create_router
 from bujang.flask import register_flask
-from bujang.server import jsonldata
 
 
 def _lines(*records):
@@ -112,7 +112,7 @@ def test_data_rows_only_artifact_folders(http):
 def test_schema_cache(tmp_path):
     path = tmp_path / "a.jsonl"
     path.write_text(_lines({"x": 1}))
-    cache = jsonldata.SchemaCache()
+    cache = D.SchemaCache()
     first = cache.get(str(path))
     assert cache.get(str(path)) is first
     path.write_text(_lines({"x": 1}, {"x": 2, "y": "z"}))
@@ -140,25 +140,25 @@ def test_bujang_logs_lines(tmp_path):
         writer.event("train", epoch=1, loss=0.5)
         writer.event("train", {"epoch": 2, "loss": float("nan")})
 
-    schema = jsonldata.scan(str(path))
+    schema = D.scan(str(path))
     assert {e["event"]: e["count"] for e in schema["events"]} == {"log": 1, "train": 2}
     train = next(e for e in schema["events"] if e["event"] == "train")
     fields = {f["name"]: f for f in train["fields"]}
     assert fields["epoch"]["min"] == 1 and fields["epoch"]["max"] == 2 and fields["time"]["type"] == "number"
     assert fields["loss"]["type"] == "mixed", "nan is written as a string"
 
-    rows = jsonldata.rows([("output/log.jsonl", str(path))], events="train", fields="epoch,loss")
+    rows = D.rows([("output/log.jsonl", str(path))], events="train", fields="epoch,loss")
     assert rows[0] == {"epoch": 1, "loss": 0.5, "type": "train", "_file": "output/log.jsonl", "_name": "log"}
-    [row] = jsonldata.rows([("output/log.jsonl", str(path))], events="log")
+    [row] = D.rows([("output/log.jsonl", str(path))], events="log")
     assert row["message"] == "starting" and row["level"] == "info" and "data" not in row
 
 
 def test_unwrap_shapes():
-    assert jsonldata.unwrap([1]) is None
-    assert jsonldata.unwrap({"x": 1}) == ("", {"x": 1})
-    assert jsonldata.unwrap({"type": "gpu", "time": 1.5, "data": {"util": 0.9}}) == (
+    assert D.unwrap([1]) is None
+    assert D.unwrap({"x": 1}) == ("", {"x": 1})
+    assert D.unwrap({"type": "gpu", "time": 1.5, "data": {"util": 0.9}}) == (
         "gpu",
         {"type": "gpu", "time": 1.5, "util": 0.9},
     )
     # lines with an `event` and no `type` (files written before), a data that is not an object
-    assert jsonldata.unwrap({"event": "line", "data": "hello"}) == ("line", {"type": "line", "value": "hello"})
+    assert D.unwrap({"event": "line", "data": "hello"}) == ("line", {"type": "line", "value": "hello"})

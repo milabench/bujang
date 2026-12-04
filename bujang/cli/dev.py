@@ -163,7 +163,7 @@ class Dev(Command):
         parser = newparser(subparsers, Dev)
         parser.add_argument("--host", type=str, default="127.0.0.1", help="interface to listen on (127.0.0.1)")
         parser.add_argument("--port", type=int, default=8765, help="API port (8765)")
-        parser.add_argument("--ui-port", type=int, default=5173, help="UI dev server port (5173)")
+        parser.add_argument("--ui-port", type=int, default=5174, help="UI dev server port (5173)")
         parser.add_argument("--config", action="append", default=[], help="YAML file or config directory, repeatable")
         parser.add_argument("--plugins", type=str, default=None, help="comma separated plugins to load (all)")
         parser.add_argument("--no-mcp", action="store_true", help="do not serve the MCP endpoint at /mcp")

@@ -1,17 +1,17 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Badge, Box, Button, Code, Heading, HStack, Input, Spinner, Text, VStack } from '@chakra-ui/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { LuBot, LuFolderGit2, LuLink, LuPlus, LuRefreshCw, LuTrash2 } from 'react-icons/lu';
-import { getProjects, registerProject, removeProject, syncProjects } from '../api';
-import type { ApiError, Project, ProjectsInfo } from '../types';
+import { LuArchive, LuBot, LuFolderGit2, LuLink, LuPlus, LuRefreshCw, LuTrash2 } from 'react-icons/lu';
+import { getProjects, janitorArchive, registerProject, removeProject, syncProjects } from '../api';
+import type { ApiError, JanitorArchiveResult, Project, ProjectsInfo } from '../types';
 import { LinkableCard, useHashScroll } from '../components/LinkableCard';
 import { Tooltip } from '../components/tooltip';
 import { toaster } from '../toast';
 import { useBujangPaths } from '../context';
 import { usePageTitle } from '../hooks/usePageTitle';
 
-const PROJECTS_KEY = ['bujang-projects'];
+export const PROJECTS_KEY = ['bujang-projects'];
 
 const inputStyle = {
     bg: 'var(--color-input-bg)',
@@ -35,6 +35,8 @@ const Label: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 
 const RegisterCard: React.FC<{ info: ProjectsInfo }> = ({ info }) => {
     const queryClient = useQueryClient();
+    const navigate = useNavigate();
+    const paths = useBujangPaths();
     const [path, setPath] = useState('');
     const [name, setName] = useState('');
     const [folder, setFolder] = useState('');
@@ -49,6 +51,7 @@ const RegisterCard: React.FC<{ info: ProjectsInfo }> = ({ info }) => {
             });
             setPath(''); setName(''); setFolder('');
             queryClient.invalidateQueries({ queryKey: PROJECTS_KEY });
+            navigate(paths.projectDetails(out.project.name));
         },
         onError: fail('Registration failed'),
     });
@@ -98,7 +101,7 @@ const RegisterCard: React.FC<{ info: ProjectsInfo }> = ({ info }) => {
     );
 };
 
-const ProjectCard: React.FC<{ project: Project; writable: boolean }> = ({ project, writable }) => {
+export const ProjectCard: React.FC<{ project: Project; writable: boolean; onRemoved?: () => void }> = ({ project, writable, onRemoved }) => {
     const paths = useBujangPaths();
     const queryClient = useQueryClient();
     const [confirm, setConfirm] = useState(false);
@@ -120,10 +123,11 @@ const ProjectCard: React.FC<{ project: Project; writable: boolean }> = ({ projec
         onSuccess: (out) => {
             toaster.create({ title: `Project ${project.name} removed`, description: `${out.removed.length} links removed from the repository`, type: 'success' });
             queryClient.invalidateQueries({ queryKey: PROJECTS_KEY });
+            onRemoved?.();
         },
         onError: fail('Removal failed'),
     });
-    const jobsLink = `${paths.jobs()}?projects=${encodeURIComponent(project.name)}`;
+    const jobsLink = paths.projectDetails(project.name);
 
     return (
         <LinkableCard
@@ -159,14 +163,112 @@ const ProjectCard: React.FC<{ project: Project; writable: boolean }> = ({ projec
                     <Badge variant="subtle"><LuLink /> {project.links} links</Badge>
                 </HStack>
                 <Text color="var(--color-text-muted)">
-                    Jobs are linked in <Code fontSize="xs">{project.target}</Code>
+                    bujang folder <Code fontSize="xs">{project.target}</Code>, jobs linked in <Code fontSize="xs">{project.jobs_dir}</Code>
                 </Text>
+                <ProjectConfig project={project} />
+                <ProjectArchive project={project} />
                 <Text color="var(--color-text-muted)">
                     Tag a job: <Code fontSize="xs">project="{project.name}"</Code> (MCP <Code fontSize="xs">submit_job</Code> /{' '}
                     <Code fontSize="xs">run_pipeline</Code>, the Submit page), or <Code fontSize="xs">export BUJANG_PROJECT={project.name}</Code> in the script.
                 </Text>
             </VStack>
         </LinkableCard>
+    );
+};
+
+/**
+ * Archive the jobs of a project: their folders move out of the local cache into the project's jobs/,
+ * where their links were (a preview first). Jobs not over or still on their cluster stay.
+ */
+export const ProjectArchive: React.FC<{ project: Project }> = ({ project }) => {
+    const queryClient = useQueryClient();
+    const [plan, setPlan] = useState<JanitorArchiveResult | null>(null);
+    const preview = useMutation({
+        mutationFn: () => janitorArchive({ organizer: 'projects', value: project.name, dry_run: true }),
+        onSuccess: setPlan,
+        onError: fail('Preview failed'),
+    });
+    const apply = useMutation({
+        mutationFn: () => janitorArchive({ organizer: 'projects', value: project.name, dry_run: false }),
+        onSuccess: (out) => {
+            setPlan(null);
+            toaster.create({
+                title: `Archived ${out.moved?.length ?? 0} job folders into ${project.jobs_dir}`,
+                description: out.skipped.length ? `${out.skipped.length} left where they are` : undefined,
+                type: 'success',
+            });
+            queryClient.invalidateQueries({ queryKey: PROJECTS_KEY });
+        },
+        onError: fail('Archive failed'),
+    });
+    const moving = plan?.would_move ?? [];
+    return (
+        <Box>
+            <Tooltip content="Move the job folders of the project into its repository, in place of their links" showArrow>
+                <Button size="xs" variant="ghost" loading={preview.isPending} onClick={() => preview.mutate()}>
+                    <LuArchive /> Archive
+                </Button>
+            </Tooltip>
+            {plan && (
+                <VStack align="stretch" gap={2} mt={2} p={3} borderWidth="1px" borderRadius="md" borderColor="var(--color-border)" fontSize="sm">
+                    {moving.length === 0
+                        ? <Text color="var(--color-text-muted)">Nothing to archive.</Text>
+                        : (
+                            <Text color="var(--color-text)">
+                                {moving.length} job folders move into <Code fontSize="xs">{project.jobs_dir}</Code>: they leave the
+                                local cache and live in the repository from then on (deleting them there deletes the jobs).
+                            </Text>
+                        )}
+                    {plan.skipped.length > 0 && (
+                        <Box maxH="120px" overflowY="auto" fontFamily="mono" fontSize="xs" color="var(--color-text-muted)">
+                            {plan.skipped.map(s => <Box key={s.jr_job_id}>{s.jr_job_id}: {s.reason}</Box>)}
+                        </Box>
+                    )}
+                    <HStack gap={2}>
+                        {moving.length > 0 && (
+                            <Button size="xs" colorPalette="blue" loading={apply.isPending} onClick={() => apply.mutate()}>
+                                Move {moving.length} folders
+                            </Button>
+                        )}
+                        <Button size="xs" variant="ghost" onClick={() => setPlan(null)}>Cancel</Button>
+                    </HStack>
+                </VStack>
+            )}
+        </Box>
+    );
+};
+
+/** The scripts, pipelines and profiles of a project (files of its bujang folder) */
+export const ProjectConfig: React.FC<{ project: Project }> = ({ project }) => {
+    const paths = useBujangPaths();
+    const groups: [string, string[], (name: string) => string | null][] = [
+        ['scripts', project.templates ?? [], (name) => `${paths.submitJob()}?template=${encodeURIComponent(name)}&project=${encodeURIComponent(project.name)}`],
+        ['pipelines', project.pipelines ?? [], (name) => paths.pipelineDetails(name)],
+        ['profiles', project.profiles ?? [], () => null],
+    ];
+    const prefix = `${project.name}:`;
+    const empty = groups.every(([, items]) => items.length === 0);
+    return (
+        <VStack align="stretch" gap={1} color="var(--color-text-muted)">
+            {groups.map(([label, items, to]) => items.length > 0 && (
+                <HStack key={label} gap={2} wrap="wrap" align="baseline">
+                    <Text fontSize="xs" fontWeight="semibold" w="70px">{label}</Text>
+                    {items.map((item) => {
+                        const short = item.startsWith(prefix) ? item.slice(prefix.length) : item;
+                        const link = to(item);
+                        const badge = <Badge key={item} variant="subtle" cursor={link ? 'pointer' : undefined} title={item}>{short}</Badge>;
+                        return link ? <Link key={item} to={link}>{badge}</Link> : badge;
+                    })}
+                </HStack>
+            ))}
+            {empty && (
+                <Text fontSize="xs">
+                    No scripts, pipelines or profiles yet: add <Code fontSize="xs">scripts/&lt;cluster&gt;/*.sh</Code>,{' '}
+                    <Code fontSize="xs">scripts/&lt;cluster&gt;/pipeline/*.json</Code>, <Code fontSize="xs">profiles.yaml</Code> or{' '}
+                    <Code fontSize="xs">clusters.yaml</Code> to the bujang folder, they are named <Code fontSize="xs">{prefix}&lt;name&gt;</Code>.
+                </Text>
+            )}
+        </VStack>
     );
 };
 
@@ -178,6 +280,13 @@ const AgentsCard: React.FC<{ argument: string }> = ({ argument }) => (
                 working directory, and pass <Code fontSize="xs">project=&lt;name&gt;</Code> to <Code fontSize="xs">submit_job</Code> and{' '}
                 <Code fontSize="xs">run_pipeline</Code>. The README bujang puts in the repository folder says the same, for an agent that
                 reads the repository first.
+            </Text>
+            <Text>
+                A project keeps its own scripts, pipelines and profiles in its bujang folder, named{' '}
+                <Code fontSize="xs">&lt;project&gt;:&lt;name&gt;</Code>: an agent edits them as files of the repository (or with{' '}
+                <Code fontSize="xs">save_template</Code> / <Code fontSize="xs">save_pipeline</Code> / <Code fontSize="xs">save_profile</Code>{' '}
+                and <Code fontSize="xs">project=</Code>). Using one tags the job with the project; in a project pipeline a bare name finds
+                the project's first.
             </Text>
             <Text>
                 A job script can tag itself with <Code fontSize="xs">export {argument}=&lt;name&gt;</Code>. A pipeline run tagged for a

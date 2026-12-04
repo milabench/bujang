@@ -5,8 +5,9 @@ bringing everything that package adds to bujang. Every part is optional:
   merged after the built-in defaults and before the user files
 * `ssh_config`: the ``~/.ssh/config`` entries of its clusters, installed by ``bujang ssh install``
 * `organizers()`: `Organizer` classes or objects (folders of the local cache, see `bujang.organizer`)
-* `jsonl_processors()`: `JsonlProcessor` classes or objects reading the JSONL files of the jobs (the
-  job page's plots and log view, see `bujang.server.jsonldata`), tried before the generic one
+* `data_processors()`: `DataProcessor` classes or objects reading the data files of the jobs, any
+  format (the job page's plots and log view, see `bujang.data`; `CsvProcessor` is one), tried before
+  the JSONL one
 * `overview_layout(job, data)`: the layout of the Overview tab of a job (its log view and charts, see
   `bujang.server.overview`), None to leave the job to the next plugin / the settings
 * `mcp_instructions()`: a paragraph added to the default instructions of the MCP server (the
@@ -44,7 +45,15 @@ import logging
 from collections.abc import Iterable
 from pathlib import Path
 
-from .server.jsonldata import LOG, METRIC, OTHER, JsonlProcessor  # noqa: F401  (for the plugins)
+from .data import (  # noqa: F401  (for the plugins)
+    LOG,
+    METRIC,
+    OTHER,
+    CsvProcessor,
+    DataProcessor,
+    JsonlProcessor,
+    RecordProcessor,
+)
 
 log = logging.getLogger("bujang")
 
@@ -65,13 +74,14 @@ class Plugin:
         """`Organizer` subclasses or objects; the `organizers` setting picks them by name"""
         return ()
 
-    def jsonl_processors(self) -> Iterable:
-        """`JsonlProcessor` subclasses or objects: the first one whose `match()` takes a file reads it"""
+    def data_processors(self) -> Iterable:
+        """`DataProcessor` subclasses or objects: the first one whose `match()` takes a file reads it,
+        the JSONL one reads the others"""
         return ()
 
     def overview_layout(self, job, data: dict) -> dict | None:
         """The Overview layout of `job` (a `bujang.organizer.JobInfo`: id, path, meta(), argument(),
-        cluster, ...), None when this plugin has none for it. `data`: its JSONL files with their
+        cluster, ...), None when this plugin has none for it. `data`: its data files with their
         events, roles and fields (GET /jobs/<id>/data). A layout saved for the job's experiment or
         script wins over it; it wins over the `overview_layout` setting."""
         return None
@@ -104,22 +114,28 @@ def call_hook(plugins: Iterable, hook: str, *args) -> list[tuple[Plugin, object]
     return results
 
 
-def jsonl_processors(plugins: Iterable) -> list[JsonlProcessor]:
-    """The `jsonl_processors()` of the plugins, in plugin order (the generic one is not in it)"""
+def _instances(plugins: Iterable, hook: str, base: type) -> list:
+    """The objects `hook` of the plugins gives, in plugin order, the classes instantiated; what is not
+    a `base` is left out with a warning"""
     found = []
-    for plugin, items in call_hook(plugins, "jsonl_processors"):
+    for plugin, items in call_hook(plugins, hook):
         for item in items or ():
-            if isinstance(item, type) and issubclass(item, JsonlProcessor):
+            if isinstance(item, type) and issubclass(item, base):
                 try:
                     item = item()
                 except Exception as exc:
                     log.warning("bujang plugin %s: %s() failed: %s", plugin.name, item.__name__, exc)
                     continue
-            if isinstance(item, JsonlProcessor):
+            if isinstance(item, base):
                 found.append(item)
             else:
-                log.warning("bujang plugin %s: %r is not a JsonlProcessor", plugin.name, item)
+                log.warning("bujang plugin %s: %r is not a %s", plugin.name, item, base.__name__)
     return found
+
+
+def data_processors(plugins: Iterable) -> list[DataProcessor]:
+    """The `data_processors()` of the plugins, in plugin order (the JSONL one is not in it)"""
+    return _instances(plugins, "data_processors", DataProcessor)
 
 
 def mcp_paragraphs(plugins: Iterable) -> list[str]:

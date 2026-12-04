@@ -31,16 +31,17 @@ from datetime import datetime
 
 import yaml
 
+from .. import data as D
 from .. import sshcheck
 from ..config import BujangConfig
 from ..errors import BujangError
 from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
 from ..organizer.projects import PROJECT_FILE, ProjectsOrganizer
-from ..plugin import jsonl_processors
+from ..plugin import data_processors
 from ..sshlogin import LoginManager
 from . import janitor as J
-from . import jsonldata, migration, overview
+from . import migration, overview
 from . import periodic as P
 from . import slurm as S
 from .agent import AgentLog, read_tag, write_json
@@ -52,7 +53,7 @@ from .organize import JOBS, PIPELINE_KIND, Organize, load_organizers, migrate, w
 from .paths import safe_path
 from .periodic import Periodic, PeriodicTask
 from .pipeline import JobNode, Pipeline, Scheduler, resolve_label, script_arguments
-from .projects import Projects
+from .projects import Projects, split_scope
 from .routes import ROUTES, Reply, RequestInfo, Route
 from .scheduled import CHECKER_JOB_ID, ScheduledJobs
 from .secrets import SECRET_NAME, SecretStore, create_default_store, mask_value, resolve_secrets
@@ -216,9 +217,16 @@ class Bujang:
             lambda: sorted(self.local_roots()),
             self.state,
             archive_roots=lambda: self.janitor.archive_roots(),
+            claim=self._project_claim,
         )
         # registered code repositories: projects/<name>/ mirrored into <repo>/<project_folder>/
-        self.projects = Projects(self.local_cache, self._projects_source, config.project_folder)
+        self.projects = Projects(
+            self.local_cache,
+            self._projects_source,
+            config.project_folder,
+            views=self._project_views,
+            view_names=lambda: list(self.config.project_organizers),
+        )
         # the background sync (start()) keeps the index fresh, without it the requests scan jobs/
         self._syncing = False
         # sacct of the listed jobs that are not over: the clusters being asked, when each was last asked
@@ -252,14 +260,17 @@ class Bujang:
             lambda: self.config_sources.cluster_script_dirs(),
             show_examples=lambda: self.config.show_examples,
             builtin_root=DEFAULTS_DIR,
+            project_names=self.projects.names,
+            project_root=self.projects.scripts_root,
+            project_dirs=self.projects.cluster_script_dirs,
         )
         self.agent = AgentLog(self.local_cache, self.state)
         # the local cache is in a git repository (POST /job/save), found on first use
         self._in_git: bool | None = None
-        # schema of the JSONL files of the artifact folders (GET /jobs/<jr>/data)
-        self.data_schemas = jsonldata.SchemaCache()
-        # the processors of the plugins, tried before the generic one (Plugin.jsonl_processors)
-        self.jsonl_processors = jsonl_processors(self.config_sources.plugins)
+        # schema of the data files of the artifact folders (GET /jobs/<jr>/data)
+        self.data_schemas = D.SchemaCache()
+        # the data processors of the plugins, tried before the JSONL one (Plugin.data_processors)
+        self.data_processors = data_processors(self.config_sources.plugins)
         self.scheduled = ScheduledJobs(self)
         # the background tasks (sync, book keeping, ...): rows of state.db, run by start()
         self.periodic = Periodic(self)
@@ -333,7 +344,7 @@ class Bujang:
         """Read the cluster configuration again (plugins, user files, explicit config)"""
         sources, plugins = collect_sources(self.config.plugins, self.config.config_paths, self.config.user_config_dir)
         self.config_sources = MergedConfig.merge(sources + self._explicit_sources(), plugins)
-        self.jsonl_processors = jsonl_processors(plugins)
+        self.data_processors = data_processors(plugins)
         self.clusters = S.clusters_from_dict(self.config_sources.clusters, None, self.config.workdir)
         self._setup_local_clusters()
         if self.default_cluster_name not in self.clusters:
@@ -713,6 +724,43 @@ class Bujang:
             if isinstance(organizer, ProjectsOrganizer):
                 return self.organize.folder(organizer)
         return None
+
+    def _projects_organizer(self) -> ProjectsOrganizer | None:
+        return next((o for o in self.organizers if isinstance(o, ProjectsOrganizer)), None)
+
+    def project_of(self, job: JobInfo) -> dict | None:
+        """The registered project a job belongs to (its repository there), None when none"""
+        organizer = self._projects_organizer()
+        if organizer is None:
+            return None
+        registered = self.projects.load()
+        for path in organizer.paths(job):
+            project = registered.get(path.split("/")[0])
+            if project is not None and os.path.isdir(project["path"]):
+                return project
+        return None
+
+    def _project_claim(self, organizer, job) -> bool:
+        """The project comes first: the experiments / groups (`project_organizers`) of a project's jobs
+        are made in the project folder, not in the local cache"""
+        if organizer.name not in self.config.project_organizers or isinstance(organizer, ProjectsOrganizer):
+            return False
+        return self.project_of(job) is not None
+
+    def _project_views(self, name: str) -> list[tuple[str, str, str, str]]:
+        """(organizer, path, job id, job folder) of the `project_organizers` links of the jobs of a project"""
+        ids = next((g["jobs"] for g in self.state.groups("projects") if g["value"] == name), [])
+        if not ids:
+            return []
+        folders = {r["jr_job_id"]: r["folder"] for r in self.state.jobs(kind=None, ids=ids)}
+        loaded = {o.name for o in self.organizers}
+        out = []
+        for organizer in self.config.project_organizers:
+            if organizer not in loaded:
+                continue
+            for _, jr, path in self.state.links(organizer, ids):
+                out.append((organizer, path, jr, folders.get(jr)))
+        return out
 
     def _mirror_projects(self, names=None):
         """The project folders of the repositories in line with projects/ (best effort)"""
@@ -1595,7 +1643,33 @@ class Bujang:
                     "hosts": [],
                 }
             )
-        return profiles
+        return profiles + self.project_profiles()
+
+    def project_profiles(self, names=None) -> list[dict]:
+        """The profiles of the projects (`names`, else all), named <project>:<name>: the profiles of
+        the clusters of their clusters.yaml, then their profiles.yaml (`cluster` or the default cluster)"""
+        out = []
+        for project in names if names is not None else self.projects.names():
+            found = []
+            for cluster, spec in self.projects.clusters_config(project).items():
+                if cluster not in self.clusters:
+                    log.warning("bujang project %s: clusters.yaml names an unknown cluster %s", project, cluster)
+                    continue
+                profiles = spec.get("profiles")
+                found += S.profiles_from_spec(cluster, profiles if isinstance(profiles, dict) else {})
+            for name, value in self.projects.profiles_config(project).items():
+                options = value if isinstance(value, dict) else {}
+                cluster = options.get("cluster") or self.default_cluster_name
+                if cluster not in self.clusters:
+                    log.warning("bujang project %s: profile %s names an unknown cluster %s", project, name, cluster)
+                    continue
+                spec = {k: v for k, v in options.items() if k != "cluster"} or value
+                found += S.profiles_from_spec(cluster, {name: spec})
+            for profile in found:
+                profile["name"] = f"{project}:{profile['name']}"
+                profile["project"] = project
+            out += found
+        return out
 
     #
     # Submission
@@ -2626,7 +2700,10 @@ class Bujang:
             return {"status": "ok"}
         stderr = (result.get("stderr") or "").strip()
         if "change_dir" in stderr and "No such file or directory" in stderr:
-            return {"status": "notok", "error": f"{source} does not exist on {node}: does the job write its results there?"}
+            return {
+                "status": "notok",
+                "error": f"{source} does not exist on {node}: does the job write its results there?",
+            }
         if "pam_slurm_adopt" in stderr:
             return {"status": "notok", "error": f"The job is no longer running on {node}: {stderr[-300:]}"}
         return {"status": "notok", "error": stderr[-500:] or None}
@@ -2640,6 +2717,9 @@ class Bujang:
             try:
                 S.check_placeholders(body.get("script", ""))
                 _check_experiment(body.get("experiment"))
+                # a script of a project (<project>:<name>) tags the job with it
+                if not body.get("project") and split_scope(body.get("template") or "")[0]:
+                    body = {**body, "project": split_scope(body["template"])[0]}
                 self._check_project(body.get("project"))
             except (S.PlaceholderError, ValueError) as e:
                 return {"error": str(e)}, 400
@@ -2959,7 +3039,18 @@ class Bujang:
             if not profile_name:
                 return {"error": "Profile name is required"}, 400
 
-            path = self.config.profiles_path
+            # <project>:<name>: the profiles.yaml of the project
+            project, bare = split_scope(profile_name)
+            if project is not None:
+                folder = self.projects.folder_of(project)
+                if folder is None:
+                    return {"error": f"Unknown project {project!r}"}, 400
+                if not bare:
+                    return {"error": "Profile name is required"}, 400
+                profile_name = bare
+                path = os.path.join(folder, "profiles.yaml")
+            else:
+                path = self.config.profiles_path
 
             # Filter out dependency-related arguments (safety check)
             filtered_args = [arg for arg in sbatch_args if not arg.startswith("--dependency")]
@@ -3267,14 +3358,14 @@ class Bujang:
         return [{"name": name, "jobs": count} for name, count in self.state.job_groups().items()]
 
     #
-    # Routes: JSONL data of the artifact folders, for plots (see jsonldata)
+    # Routes: data files of the artifact folders, for plots (see bujang.data)
     #
     def _data_files(self, jr_job_id):
         job_dir, roots = self._artifact_roots(jr_job_id)
-        return jsonldata.list_files(job_dir, roots, MAX_ARTIFACTS)
+        return D.list_files(job_dir, roots, MAX_ARTIFACTS, self.data_processors)
 
     def data_list(self, jr_job_id):
-        """The JSONL files of the artifact folders of a job, with their schema: events, fields (cached)"""
+        """The data files of the artifact folders of a job, with their schema: events, fields (cached)"""
         if not _SAFE_ID.fullmatch(jr_job_id or ""):
             return {"error": "Invalid job id"}, 400
         self._refresh_artifacts(jr_job_id)
@@ -3285,9 +3376,9 @@ class Bujang:
         for rel, path in self._data_files(jr_job_id):
             try:
                 stat = os.stat(path)
-                schema = self.data_schemas.get(path, jsonldata.processor_for(path, self.jsonl_processors))
+                schema = self.data_schemas.get(path, D.processor_for(path, self.data_processors))
             except Exception as err:
-                log.debug("jsonl schema of %s failed", path, exc_info=True)
+                log.debug("data schema of %s failed", path, exc_info=True)
                 files.append({"path": rel, "error": str(err)})
                 continue
             files.append({"path": rel, "size": stat.st_size, "mtime": stat.st_mtime, **schema})
@@ -3299,7 +3390,7 @@ class Bujang:
         }
 
     def data_rows(self, jr_job_id, files=None, event=None, fields=None, limit=None, require=None, role=None):
-        """The rows of the JSONL files of a job as a JSON array (a Vega-Lite / Altair data url).
+        """The rows of the data files of a job as a JSON array (a Vega-Lite / Altair data url).
 
         `files`: comma separated paths or glob patterns (relative to the job folder, all files when
         absent); `event`: comma separated events to keep; `role`: comma separated roles to keep
@@ -3313,15 +3404,15 @@ class Bujang:
             limit = int(limit) if limit else None
         except ValueError:
             return {"error": "Invalid limit"}, 400
-        selected = jsonldata.select(self._data_files(jr_job_id), files)
-        return jsonldata.rows(
+        selected = D.select(self._data_files(jr_job_id), files)
+        return D.rows(
             selected,
             events=event,
             fields=fields,
             limit=limit,
             require=require,
             roles=role,
-            processors=self.jsonl_processors,
+            processors=self.data_processors,
         )
 
     #
@@ -3371,8 +3462,138 @@ class Bujang:
             layout = None if body.get("layout") is None else overview.validate(body["layout"])
         except ValueError as exc:
             return {"error": str(exc)}, 400
-        self.state.save_overview_layout(scope, key, layout)
+        if scope == "projects":
+            # a project's: in its repository, versioned with its code
+            path = self._project_layout_file(key)
+            if path is None:
+                return {"error": f"Unknown project {key!r}"}, 404
+            if layout is None:
+                if os.path.exists(path):
+                    os.unlink(path)
+            else:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as fp:
+                    yaml.safe_dump(layout, fp, sort_keys=False)
+        else:
+            self.state.save_overview_layout(scope, key, layout)
         return {"success": True, "scope": scope, "key": key, "removed": layout is None}
+
+    #
+    # Overview of a collection: the jobs of an experiment, a group, a project compared
+    #
+    def _project_layout_file(self, name) -> str | None:
+        folder = self.projects.folder_of(name)
+        return os.path.join(folder, overview.LAYOUTS, "overview.yaml") if folder else None
+
+    def _collection_jobs(self, organizer, value) -> list[dict]:
+        """The index rows of the jobs of <organizer>/<value> (not the pipeline runs: their steps), the most
+        recent MAX_COLLECTION_JOBS"""
+        if organizer not in overview.COLLECTIONS or organizer not in {o.name for o in self.organizers}:
+            raise BujangError(404, {"error": f"no collection {organizer}"})
+        self.ensure_index()
+        ids = next((g["jobs"] for g in self.state.groups(organizer) if g["value"] == value), None)
+        if ids is None:
+            raise BujangError(404, {"error": f"no {organizer} {value}"})
+        rows = [r for r in self.state.jobs(kind=None, ids=ids) if r["kind"] != PIPELINE_KIND]
+        rows.sort(key=lambda r: r.get("created") or 0, reverse=True)
+        return rows[:MAX_COLLECTION_JOBS]
+
+    @staticmethod
+    def _job_state(row) -> str:
+        acc = row.get("acc") or {}
+        info = row.get("info") or {}
+        for state in ((acc.get("state") or {}).get("current"), info.get("job_state")):
+            if isinstance(state, list) and state:
+                return str(state[0])
+            if isinstance(state, str) and state:
+                return state
+        return "UNKNOWN"
+
+    @staticmethod
+    def _job_arguments(folder) -> dict:
+        try:
+            with open(os.path.join(folder, ARGUMENTS_FILE)) as fp:
+                args = json.load(fp)
+            return {str(k): v for k, v in args.items()} if isinstance(args, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def collection_data(self, organizer, value):
+        """GET /collections/<organizer>/<value>/data: the data files of its jobs (as GET /jobs/<jr>/data,
+        each under "<job id>/"), and `jobs`: their id, label, state and script arguments"""
+        rows = self._collection_jobs(organizer, value)
+        files, jobs, folders = [], [], set()
+        for row in rows:
+            jr = row["jr_job_id"]
+            args = self._job_arguments(row["folder"])
+            jobs.append({"jr_job_id": jr, "label": row.get("label"), "state": self._job_state(row),
+                         "settled": bool(row.get("settled")), "cluster": row.get("cluster"),
+                         "created": row.get("created"), "args": args})  # fmt: skip
+            schema = self._data_schema(jr)
+            folders.update(schema["folders"])
+            # the fields every row gets: the job, its label, its arguments (to compare the jobs)
+            extra = [{"name": "_job", "type": "string", "count": 0}, {"name": "_label", "type": "string", "count": 0}]
+            extra += [{"name": f"args.{k}", "type": "string", "count": 0} for k in sorted(args)]
+            for f in schema["files"]:
+                events = [{**e, "fields": [*e.get("fields", []), *extra]} for e in f.get("events") or []]
+                files.append({**f, "path": f"{jr}/{f['path']}", "events": events})
+        return {
+            "jr_job_id": f"@{organizer}/{value}",
+            "folders": sorted(folders),
+            "files": files,
+            "jobs": jobs,
+            "truncated": len(rows) >= MAX_COLLECTION_JOBS,
+        }
+
+    def collection_rows(
+        self, organizer, value, files=None, event=None, fields=None, limit=None, require=None, role=None
+    ):
+        """GET /collections/<organizer>/<value>/data/rows: the rows of the data files of its jobs (as GET
+        /jobs/<jr>/data/rows, `files` as "<job id>/<path>"), each with `_job`, `_label` and `args`"""
+        try:
+            limit = int(limit) if limit else None
+        except ValueError:
+            return {"error": "Invalid limit"}, 400
+        rows = self._collection_jobs(organizer, value)
+        info = {r["jr_job_id"]: (r.get("label"), self._job_arguments(r["folder"])) for r in rows}
+        every = [(f"{jr}/{rel}", path) for jr in info for rel, path in self._data_files(jr)]
+
+        # the fields added here are not in the files
+        def of_files(names):
+            kept = [n for n in (names or "").split(",") if n.strip() and not n.startswith(("_job", "_label", "args."))]
+            return ",".join(kept) or None
+
+        out = D.rows(
+            D.select(every, files),
+            events=event,
+            fields=of_files(fields) if fields else None,
+            limit=limit,
+            require=of_files(require),
+            roles=role,
+            processors=self.data_processors,
+        )
+        for row in out:
+            jr = str(row.get("_file") or "").split("/", 1)[0]
+            label, args = info.get(jr, (None, {}))
+            row["_job"], row["_label"], row["args"] = jr, label or jr, args
+        return out
+
+    def collection_overview_layout(self, organizer, value):
+        """GET /collections/<organizer>/<value>/overview/layout: the layout saved for it (a project's: in its
+        repository), else the built-in comparison; the shape of GET /jobs/<jr>/overview/layout"""
+        data = self.collection_data(organizer, value)
+        if organizer == "projects":
+            path = self._project_layout_file(value)
+            saved = None
+            if path and os.path.isfile(path):
+                try:
+                    with open(path) as fp:
+                        saved = yaml.safe_load(fp)
+                except (OSError, yaml.YAMLError) as exc:
+                    log.warning("bujang: cannot read %s: %s", path, exc)
+        else:
+            saved = self.state.overview_layout(organizer, value)
+        return overview.resolve_collection(organizer, value, data, saved)
 
     #
     # Routes: organizers
@@ -3424,8 +3645,16 @@ class Bujang:
         """GET /projects: the registered projects, their folder in the repository, their jobs"""
         self.ensure_index()
         groups = {g["value"]: g["jobs"] for g in self.state.groups("projects")}
+        projects = self.projects.info(groups)
+        templates, pipelines = self.templates.list_templates(), self.templates.list_pipelines()
+        profiles = self.project_profiles([p["name"] for p in projects])
+        for project in projects:
+            prefix = project["name"] + ":"
+            project["templates"] = [t for t in templates if t.startswith(prefix)]
+            project["pipelines"] = [p for p in pipelines if p.startswith(prefix)]
+            project["profiles"] = [p["name"] for p in profiles if p.get("project") == project["name"]]
         return {
-            "projects": self.projects.info(groups),
+            "projects": projects,
             "default_folder": self.projects.default_folder,
             "enabled": self._projects_source() is not None,
             "writable": self.settings_writable,
@@ -3440,6 +3669,8 @@ class Bujang:
             project = self.projects.register(body.get("name"), body.get("path"), body.get("folder"))
         except ValueError as e:
             raise BujangError(400, {"error": str(e)}) from None
+        # its jobs' experiments and groups move into the project folder
+        self.organize_jobs()
         return {"project": project, "sync": self.projects.mirror([project["name"]]).get(project["name"])}
 
     def projects_remove(self, name):
@@ -3447,14 +3678,30 @@ class Bujang:
         sent cross-site without a CORS preflight: no content type check)"""
         self.settings.require_writable()
         try:
-            return self.projects.remove(name)
+            out = self.projects.remove(name)
         except KeyError:
             raise BujangError(404, {"error": f"no project {name}"}) from None
+        # its jobs' experiments and groups come back into the local cache
+        self.organize_jobs()
+        return out
 
     def projects_sync(self, body=None):
         """POST /projects/sync {name?}: relink the jobs into the repositories now"""
         name = (body or {}).get("name")
         return self.projects.mirror([name] if name else None)
+
+    def organizer_values(self, name, search=None, sort=None, offset=None, limit=None):
+        """GET /organizers/<name>/values?search=&sort=last|name|jobs&offset=&limit=: a page of the values
+        of an organizer (experiments, groups) with their job count and last activity"""
+        if name not in {o.name for o in self.organizers}:
+            raise BujangError(404, {"error": f"no organizer {name}"})
+        try:
+            offset, limit = int(offset or 0), int(limit or 25)
+        except ValueError:
+            raise BujangError(400, {"error": "offset and limit: integers"}) from None
+        self.ensure_index()
+        out = self.state.organizer_values(name, search or None, sort or "last", offset, limit)
+        return {"organizer": name, "offset": offset, "limit": limit, **out}
 
     def organizers_list(self):
         """Per organizer, its values (cluster, experiment, ...) and the job ids under each: to filter jobs"""
@@ -3509,8 +3756,9 @@ class Bujang:
         except Exception as e:
             return {"error": f"Failed to save pipeline: {str(e)}"}, 500
 
-    def scheduler_for_pipelines(self) -> Scheduler:
-        return _JobRunnerScheduler(self)
+    def scheduler_for_pipelines(self, scope=None) -> Scheduler:
+        """`scope`: the project whose scripts and profiles a bare name of the pipeline finds first"""
+        return _JobRunnerScheduler(self, scope)
 
     def _persist_pipeline_run(self, pipeline):
         """Write the run file and link every step of the pipeline to its job folder (best effort)"""
@@ -3606,7 +3854,7 @@ class Bujang:
         entry = self._pipeline_submissions[pipeline.job_id]
         try:
             # Submit the jobs, slurm ones first, ssh steps once their held jobs are known
-            pipeline.schedule(self.scheduler_for_pipelines())
+            pipeline.schedule(self.scheduler_for_pipelines(getattr(pipeline, "scope", None) or pipeline.project))
 
             # The jobs are submitted, a failure here must not fail the run
             try:
@@ -3622,13 +3870,14 @@ class Bujang:
             shutil.rmtree(self.run_folder(pipeline.job_id), ignore_errors=True)
 
     def run_pipeline_definition(
-        self, definition, context=None, wait=False, template=None, experiment=None, project=None
+        self, definition, context=None, wait=False, template=None, experiment=None, project=None, scope=None
     ):
         """Start a pipeline run in a thread; returns the response of /pipeline/run
 
         `template`: the name of the saved pipeline it comes from (kept with the run)
         `experiment`: the experiment of the run and of its jobs (experiments/<experiment>/)
         `project`: the registered project of the run and of its jobs (projects/<project>/, its repository)
+        `scope`: the project whose scripts and profiles a bare name finds first (default: `project`)
         """
         try:
             _check_experiment(experiment)
@@ -3645,6 +3894,7 @@ class Bujang:
             pipeline.template = template
             pipeline.experiment = experiment or None
             pipeline.project = project or None
+            pipeline.scope = scope or pipeline.project
         except Exception as e:
             traceback.print_exc()
             return {"error": f"Invalid pipeline: {str(e)}"}, 400
@@ -3653,7 +3903,7 @@ class Bujang:
         root = definition.get("definition", definition) if definition.get("type") == "pipeline" else definition
         for step in _run_steps(root):
             try:
-                text = self.templates.read_template(step.get("script"))
+                text = self.templates.read_template(step.get("script"), scope=pipeline.scope)
             except Exception:
                 continue  # reported by the submission
             try:
@@ -3935,8 +4185,13 @@ class Bujang:
             definition = json.load(fp)
 
         experiment = (body or {}).get("experiment")
-        project = (body or {}).get("project")
-        return self.run_pipeline_definition(definition, context, template=name, experiment=experiment, project=project)
+        # a pipeline of a project (<project>:<name>): its steps find the project's scripts and profiles
+        # first, its jobs are tagged with the project unless another one is given
+        owner = split_scope(name)[0]
+        project = (body or {}).get("project") or owner
+        return self.run_pipeline_definition(
+            definition, context, template=name, experiment=experiment, project=project, scope=owner or project
+        )
 
     def pipeline_run(self, body=None):
         context = body.get("context", {})
@@ -4007,6 +4262,8 @@ def _to_number(value, kind, default=None):
 # an scp / rsync argument on another host: `host:path` (not a local path with a colon in it)
 # <job folder>/arguments.json: the arguments of the script (its `export NAME=value` lines), at submission
 ARGUMENTS_FILE = "arguments.json"
+# the jobs a collection overview (experiment, group, project) reads, the most recent first
+MAX_COLLECTION_JOBS = 200
 
 
 def _arguments_json(script: str) -> str:
@@ -4127,15 +4384,32 @@ def to_reply(result) -> Reply:
 class _JobRunnerScheduler(Scheduler):
     """What a Pipeline needs to submit its jobs"""
 
-    def __init__(self, bujang: Bujang):
+    def __init__(self, bujang: Bujang, scope: str | None = None):
         self.bujang = bujang
         self.profiles = bujang.all_profiles()
+        # the project of the pipeline: its scripts and profiles first for a bare name
+        self.scope = scope
 
     def profile(self, key):
         # "<cluster>/<node>/<name>", "<cluster>/<name>" or "<name>" (first match):
-        # chunk names repeat between clusters and between the node types of a cluster
+        # chunk names repeat between clusters and between the node types of a cluster.
+        # A project's: "<project>:<cluster>/<name>" ("<cluster>/<project>:<name>" too); in the scope of a
+        # project a bare key is looked up there first
+        keys = [key]
+        if self.scope and ":" not in key:
+            keys.insert(0, f"{self.scope}:{key}")
+        for candidate in keys:
+            found = self._profile(candidate)
+            if found is not None:
+                return found
+        raise KeyError(f"Unknown profile: {key}")
+
+    def _profile(self, key):
+        project = None
+        if ":" in key and "/" not in key.partition(":")[0]:
+            project, _, key = key.partition(":")
         parts = key.split("/")
-        name = parts[-1]
+        name = f"{project}:{parts[-1]}" if project else parts[-1]
         cluster = parts[0] if len(parts) > 1 else None
         node = parts[1] if len(parts) > 2 else None
         for profile in self.profiles:
@@ -4145,10 +4419,10 @@ class _JobRunnerScheduler(Scheduler):
                 and (node is None or profile.get("node") == node)
             ):
                 return profile
-        raise KeyError(f"Unknown profile: {key}")
+        return None
 
     def script(self, name):
-        return self.bujang.templates.read_template(name)
+        return self.bujang.templates.read_template(name, scope=self.scope)
 
     def reserve(self, cluster, job_name):
         jr_job_id = S.generate_unique_job_name({"job_name": job_name})

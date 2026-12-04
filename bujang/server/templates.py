@@ -15,6 +15,11 @@ the same way wherever they are. ``<cluster>/<name>`` picks the script of one clu
 Saved scripts / pipelines go to the save root (searched first): ``<save root>/<cluster>/``,
 ``<save root>/<default cluster>/`` without a cluster.
 Other folders of the roots and their top level scripts are not picked up.
+
+Projects (bujang.server.projects) have their own folders, ``<project folder>/scripts/<cluster>/`` and
+``common/``: their scripts and pipelines are named ``<project>:<name>`` (``myrepo:train.sh``,
+``myrepo:mila/train.sh``) and saved there. ``scope`` (the project of a pipeline or a job) looks a bare
+name up in that project first, then in the global folders.
 """
 
 from __future__ import annotations
@@ -53,6 +58,9 @@ class Templates:
         cluster_dirs: Callable[[], list[tuple[str, str]]] | None = None,
         show_examples: Callable[[], bool] | None = None,
         builtin_root: str | None = None,
+        project_names: Callable[[], list[str]] | None = None,
+        project_root: Callable[[str], str | None] | None = None,
+        project_dirs: Callable[[str], list[tuple[str, str]]] | None = None,
     ):
         self._roots = roots
         # (cluster or "common", folder) given by the config, highest priority first
@@ -64,6 +72,10 @@ class Templates:
         self._show_examples = show_examples or (lambda: True)
         # the scripts under it are all examples (bujang's built-in ones)
         self.builtin_root = builtin_root
+        # projects: their names, <project folder>/scripts, the `scripts` of their clusters.yaml
+        self._project_names = project_names or (lambda: [])
+        self._project_root = project_root or (lambda name: None)
+        self._project_dirs = project_dirs or (lambda name: [])
 
     def is_example(self, folder: str, filename: str) -> bool:
         """An example: built-in, or named *_example*. The saved ones (save root) never are"""
@@ -86,8 +98,35 @@ class Templates:
                 roots.append(root)
         return roots
 
-    def _cluster_dirs(self, cluster=None):
+    def _scope(self, name) -> tuple[str | None, str]:
+        """'<project>:<rest>' -> (project, rest), the project must be registered; '<rest>' -> (None, rest)"""
+        if ":" not in name:
+            return None, name
+        project, _, rest = name.partition(":")
+        if project not in self._project_names():
+            raise ValueError(f"Unknown project {project!r} in {name!r}")
+        return project, rest
+
+    def _project_cluster_dirs(self, project, cluster=None):
+        root = self._project_root(project)
+        if root is None:
+            return []
+        names = [cluster] if cluster else [*self.cluster_names(), COMMON]
+        candidates = [(name, os.path.join(root, name)) for name in names if name != COMMON]
+        candidates += [(name, path) for name, path in self._project_dirs(project) if name in names]
+        if COMMON in names:
+            candidates.append((COMMON, os.path.join(root, COMMON)))
+        dirs, seen = [], set()
+        for name, path in candidates:
+            if path not in seen and os.path.isdir(path):
+                seen.add(path)
+                dirs.append((name, path))
+        return dirs
+
+    def _cluster_dirs(self, cluster=None, project=None):
         """(cluster, folder) of the folders that exist, in search order"""
+        if project:
+            return self._project_cluster_dirs(project, cluster)
         names = [cluster] if cluster else [*self.cluster_names(), COMMON]
         explicit = [(name, path) for name, path in self._explicit() if name in names]
         candidates = [(name, os.path.join(self.save_root, name)) for name in names]
@@ -120,10 +159,18 @@ class Templates:
         return [path for _, path in self._cluster_dirs()]
 
     def list_templates(self) -> list[str]:
-        """Bare names of every script, the first folder wins on duplicates"""
+        """Bare names of every script, the first folder wins on duplicates; then the scripts of the
+        projects, <project>:<name>"""
+        names = self._list_templates([path for _, path in self._cluster_dirs()])
+        for project in sorted(self._project_names()):
+            dirs = [path for _, path in self._cluster_dirs(project=project)]
+            names += [f"{project}:{n}" for n in self._list_templates(dirs)]
+        return names
+
+    def _list_templates(self, dirs) -> list[str]:
         names = []
         seen = set()
-        for folder in self.template_dirs():
+        for folder in dirs:
             try:
                 files = sorted(os.listdir(folder))
             except OSError:
@@ -143,31 +190,55 @@ class Templates:
 
     def _find(self, name, sub="", ext="") -> tuple[str | None, str | None]:
         """(cluster, path) of the first match, (None, None) if not found"""
-        cluster, file = self._split(name)
-        for owner, folder in self._cluster_dirs(cluster):
+        try:
+            project, rest = self._scope(name)
+        except ValueError:
+            # not a registered project: nothing to find
+            return None, None
+        cluster, file = self._split(rest)
+        for owner, folder in self._cluster_dirs(cluster, project):
             path = _inside(os.path.join(folder, sub) if sub else folder, file + ext)
             if path is not None and os.path.isfile(path):
                 return owner, path
         return None, None
 
-    def find_template(self, name) -> str | None:
-        """Path of a script, None if not found"""
-        return self._find(name)[1]
+    def _scoped(self, name, scope, sub="", ext=""):
+        """_find in the project `scope` first for a bare name, then as given"""
+        if scope and ":" not in name:
+            try:
+                found = self._find(f"{scope}:{name}", sub, ext)
+            except ValueError:
+                # "<cluster>/<name>" of a cluster the project has no folder for
+                found = (None, None)
+            if found[1] is not None:
+                return found
+        return self._find(name, sub, ext)
+
+    def find_template(self, name, scope=None) -> str | None:
+        """Path of a script, None if not found; `scope`: a project searched first"""
+        return self._scoped(name, scope)[1]
+
+    def _save_folder(self, name, sub, ext) -> tuple[str, str]:
+        """(folder, file name) a script / pipeline is saved to: <save root or project scripts>/<cluster>/"""
+        project, rest = self._scope(name)
+        cluster, file = self._split(rest)
+        if cluster is None:
+            cluster = self._find(name, sub, ext)[0]
+        root = self._project_root(project) if project else self.save_root
+        return os.path.join(root, cluster or self._default_cluster(), sub), file
 
     def template_save_path(self, name) -> str:
-        """Where a saved script goes: <save root>/<cluster or the cluster it was found in or the default>/"""
-        cluster, file = self._split(name)
-        if cluster is None:
-            cluster = self._find(name)[0]
-        folder = os.path.join(self.save_root, cluster or self._default_cluster())
+        """Where a saved script goes: <save root>/<cluster or the cluster it was found in or the default>/
+        (a project's: <project folder>/scripts/<cluster>/)"""
+        folder, file = self._save_folder(name, "", "")
         path = _inside(folder, file)
         if path is None:
             raise ValueError(f"Invalid script name: {name}")
         os.makedirs(folder, exist_ok=True)
         return path
 
-    def read_template(self, name) -> str:
-        path = self.find_template(name)
+    def read_template(self, name, scope=None) -> str:
+        path = self.find_template(name, scope)
         if path is None:
             raise FileNotFoundError(f"Template {name} not found")
         with open(path) as fp:
@@ -180,9 +251,17 @@ class Templates:
         return [os.path.join(path, "pipeline") for _, path in self._cluster_dirs()]
 
     def list_pipelines(self) -> list[str]:
+        """Names of every pipeline, then the ones of the projects (<project>:<name>)"""
+        names = self._list_pipelines(self.pipeline_dirs())
+        for project in sorted(self._project_names()):
+            dirs = [os.path.join(path, "pipeline") for _, path in self._cluster_dirs(project=project)]
+            names += [f"{project}:{n}" for n in self._list_pipelines(dirs)]
+        return names
+
+    def _list_pipelines(self, dirs) -> list[str]:
         names = []
         seen = set()
-        for folder in self.pipeline_dirs():
+        for folder in dirs:
             try:
                 files = sorted(os.listdir(folder))
             except OSError:
@@ -197,15 +276,12 @@ class Templates:
                         names.append(name)
         return names
 
-    def find_pipeline(self, name) -> str | None:
+    def find_pipeline(self, name, scope=None) -> str | None:
         """Path of <name>.json, None if not found"""
-        return self._find(name, "pipeline", ".json")[1]
+        return self._scoped(name, scope, "pipeline", ".json")[1]
 
     def pipeline_save_path(self, name) -> str:
-        cluster, file = self._split(name)
-        if cluster is None:
-            cluster = self._find(name, "pipeline", ".json")[0]
-        folder = os.path.join(self.save_root, cluster or self._default_cluster(), "pipeline")
+        folder, file = self._save_folder(name, "pipeline", ".json")
         path = _inside(folder, file + ".json")
         if path is None:
             raise ValueError(f"Invalid pipeline name: {name}")

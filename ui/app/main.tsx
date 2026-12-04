@@ -5,7 +5,7 @@ import { ChakraProvider, createSystem, defaultConfig, Box, Button, Drawer, Flex,
 import { LuCircleArrowUp, LuMenu, LuMoon, LuPanelLeftClose, LuPanelLeftOpen, LuSun } from 'react-icons/lu';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
-import { BujangProvider, Tooltip, bujangNavItems, bujangRouteElements, createBujangPaths, getSettings, getUpdateCheck, installUpdate } from '../src';
+import { BujangOrganizerNav, BujangProjectsNav, BujangProvider, Tooltip, bujangNavItems, bujangRouteElements, createBujangPaths, getSettings, getUpdateCheck, installUpdate } from '../src';
 import type { SettingsInfo, UpdateCheck } from '../src';
 import { toaster } from '../src/toast';
 import '../src/theme.css';
@@ -235,6 +235,12 @@ function Panel({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onTogg
             </HStack>
             <Box as="nav" flex={1} overflowY="auto">
                 <NavItems collapsed={collapsed} onNavigate={onNavigate} />
+                <VStack align="stretch" gap={4} mt={4}>
+                    <BujangProjectsNav collapsed={collapsed} onNavigate={onNavigate} />
+                    {/* only shown when there are some */}
+                    <BujangOrganizerNav organizer="experiments" collapsed={collapsed} onNavigate={onNavigate} />
+                    <BujangOrganizerNav organizer="groups" collapsed={collapsed} onNavigate={onNavigate} />
+                </VStack>
             </Box>
             <HStack justify={collapsed ? 'center' : 'flex-start'}>
                 <ColorModeToggle />
@@ -322,7 +328,7 @@ function App() {
                         <Layout>
                             <Routes>
                                 <Route path="/" element={<Navigate to={paths.jobs()} replace />} />
-                                {bujangRouteElements()}
+                                {bujangRouteElements({ projects: true, organizers: true })}
                             </Routes>
                         </Layout>
                     </BujangProvider>

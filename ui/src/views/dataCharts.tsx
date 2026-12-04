@@ -1,4 +1,4 @@
-/** Charts of the JSONL data of a job: the chart builder, its Vega-Lite spec, and the chart itself. */
+/** Charts of the data files of a job: the chart builder, its Vega-Lite spec, and the chart itself. */
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Box, HStack, Input, Text } from '@chakra-ui/react';
 import type { JobData, JobDataField, JobDataRole, OverviewBlock } from '../types';

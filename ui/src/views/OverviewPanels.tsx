@@ -2,9 +2,12 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Alert, Badge, Box, Button, Card, Code, Dialog, Flex, HStack, Input, NativeSelect, Spinner, Table, Text, VStack, Wrap } from '@chakra-ui/react';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { LuArrowDown, LuArrowLeft, LuArrowRight, LuArrowUp, LuChevronDown, LuChevronRight, LuColumns2, LuDownload, LuExternalLink, LuFile, LuFolder, LuPlus, LuSettings, LuX } from 'react-icons/lu';
+import { LuArrowDown, LuArrowLeft, LuArrowRight, LuArrowUp, LuChevronDown, LuChevronRight, LuColumns2, LuDownload, LuExternalLink, LuFile, LuFilter, LuFilterX, LuFolder, LuPlus, LuSettings, LuX } from 'react-icons/lu';
 import { getJobArtifacts, getJobDataRows, jobArtifactUrl } from '../api';
-import type { ApiError, ColumnsPanel, JobArtifacts, JobData, JobOverviewLayout, OverviewBlock, OverviewLayout, OverviewPanel, StatName, StatsMetric } from '../types';
+import type { ApiError, CollectionJob, ColumnsPanel, CompareMetric, CompareRuleColor, CompareRuleOp, CompareScale, CompareStat, JobArtifacts, JobData, JobOverviewLayout, OverviewBlock, OverviewLayout, OverviewPanel, StatName, StatsMetric } from '../types';
+import { Link } from 'react-router-dom';
+import { useBujangPaths } from '../context';
+import { NO_JOB_ID } from '../constants';
 import { MonacoEditor } from '../components/MonacoEditor';
 import { formatSize } from './JobArtifacts';
 import {
@@ -1049,7 +1052,13 @@ const SOURCE_TEXT: Record<JobOverviewLayout['source']['kind'], string> = {
     plugin: 'from the plugin',
     setting: 'the default layout (settings)',
     default: 'the built-in layout',
+    experiments: 'saved for the experiment',
+    groups: 'saved for the group',
+    projects: 'saved in the project folder',
 };
+
+/** The singular of a collection scope, for the buttons */
+const SCOPE_NAME: Record<string, string> = { experiments: 'experiment', groups: 'group', projects: 'project' };
 
 /** The layout shown: the one of the job, or the built-in explorer of its data */
 export type OverviewView = 'job' | 'explore';
@@ -1078,12 +1087,13 @@ export const LayoutBar: React.FC<{
     editing: boolean;
     saving: boolean;
     onEdit: (on: boolean) => void;
-    onSave: (target: 'experiment' | 'script' | 'default') => void;
+    onSave: (target: 'experiment' | 'script' | 'default' | 'collection') => void;
     onDiscard: () => void;
     onReset: () => void;
 }> = ({ found, source, view, onView, dirty, editing, saving, onEdit, onSave, onDiscard, onReset }) => {
     const { keys } = found;
-    const saved = source.kind === 'experiment' || source.kind === 'script';
+    const collection = keys.collection;
+    const saved = source.kind !== 'file' && source.kind !== 'plugin' && source.kind !== 'setting' && source.kind !== 'default';
     return (
         <Card.Root {...cardProps}>
             <Card.Body py={2}>
@@ -1098,7 +1108,7 @@ export const LayoutBar: React.FC<{
                             >
                                 {found.layouts.map((entry, i) => (
                                     <option key={layoutKeyOf(entry.source)} value={layoutKeyOf(entry.source)}>
-                                        {entry.label ?? layoutLabel(entry.source)}{i === 0 ? ' (this job)' : ''}
+                                        {entry.label ?? layoutLabel(entry.source)}{i === 0 && !collection ? ' (this job)' : ''}
                                     </option>
                                 ))}
                                 <option value="explore">Explore data</option>
@@ -1108,7 +1118,9 @@ export const LayoutBar: React.FC<{
                         <Text color="var(--color-text-muted)">
                             {view === 'job'
                                 ? <>{SOURCE_TEXT[source.kind]} {source.name && <Code>{source.name}</Code>}</>
-                                : 'plot the data of the job, and add the charts to its layout'}
+                                : collection
+                                    ? 'plot the data of the jobs, and add the charts to the layout'
+                                    : 'plot the data of the job, and add the charts to its layout'}
                         </Text>
                         {dirty && <Badge size="xs" colorPalette="orange">not saved</Badge>}
                     </HStack>
@@ -1118,7 +1130,18 @@ export const LayoutBar: React.FC<{
                                 {editing ? 'Done' : 'Edit'}
                             </Button>
                         )}
-                        {dirty && (
+                        {dirty && collection && (
+                            <>
+                                <Button size="xs" variant="outline" loading={saving} onClick={() => onSave('collection')}
+                                    title={collection.scope === 'projects'
+                                        ? 'Saved in the project folder: layouts/overview.yaml, versioned with the code'
+                                        : `The Overview of this ${SCOPE_NAME[collection.scope]}`}>
+                                    Save for {SCOPE_NAME[collection.scope]} <Code ml={1}>{collection.key}</Code>
+                                </Button>
+                                <Button size="xs" variant="ghost" onClick={onDiscard}>Discard</Button>
+                            </>
+                        )}
+                        {dirty && !collection && (
                             <>
                                 {keys.experiment && (
                                     <Button size="xs" variant="outline" loading={saving} onClick={() => onSave('experiment')}
@@ -1183,6 +1206,7 @@ const AddButtons: React.FC<{ files: JobData['files']; blocks: OverviewBlock[]; o
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'artifacts', title: 'Artifacts' })}><LuPlus /> Artifacts</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'files', title: 'Files' })}><LuPlus /> Files</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'stats', title: 'Stats' })}><LuPlus /> Stats</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'compare', title: 'Jobs' })}><LuPlus /> Compare</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'logs', title: 'Logs' })}><LuPlus /> Logs</Button>
         {children}
     </Wrap>
@@ -1221,6 +1245,9 @@ export const LayoutPanels: React.FC<{
         }
         if (panel.kind === 'stats') {
             return <StatsPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
+        }
+        if (panel.kind === 'compare') {
+            return <ComparePanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
         }
         if (panel.kind === 'files') {
             return <FilesPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
@@ -1335,5 +1362,502 @@ export const LayoutPanels: React.FC<{
             )}
         </VStack>
         </OneRank.Provider>
+    );
+};
+
+
+/** The jobs of a collection Overview (experiment, group, project), given by its page to the compare blocks */
+export const CollectionJobs = createContext<CollectionJob[] | null>(null);
+
+export const COMPARE_STATS: CompareStat[] = ['last', 'first', 'min', 'max', 'mean', 'count'];
+
+/** The statistic of the values of a field, in the order of the rows */
+const compareStat = (values: number[], stat: CompareStat): number | null => {
+    if (!values.length) return stat === 'count' ? 0 : null;
+    switch (stat) {
+        case 'first': return values[0];
+        case 'min': return Math.min(...values);
+        case 'max': return Math.max(...values);
+        case 'mean': return values.reduce((a, b) => a + b, 0) / values.length;
+        case 'count': return values.length;
+        default: return values[values.length - 1];
+    }
+};
+
+const argText = (value: unknown) => (value === undefined || value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value));
+
+const STATE_COLORS: Record<string, string> = { COMPLETED: 'green', RUNNING: 'blue', PENDING: 'yellow', FAILED: 'red', CANCELLED: 'gray', TIMEOUT: 'orange' };
+
+/** The arguments bujang sets itself (label, pipeline, project): not the script's, left out of the argument columns */
+const isBujangArg = (name: string) => name.startsWith('BUJANG_') || name.startsWith('JR_');
+const STEP_ARG = 'BUJANG_PIPELINE_STEP';
+
+/** The short unique part of a job id: its `_<8 characters>` suffix */
+const shortId = (id: string) => /_([0-9a-z]{8})$/i.exec(id)?.[1] ?? id;
+
+/** A column filter: `>0.9`, `<=3`, `!=0`, `=64`, `1..5` (on numbers), `!text` (does not contain), else contains */
+const matchesFilter = (filter: string, text: string, num: number | null): boolean => {
+    const f = filter.trim();
+    if (!f) return true;
+    const range = /^(-?[\d.e+-]+)\s*\.\.\s*(-?[\d.e+-]+)$/i.exec(f);
+    if (range && Number.isFinite(Number(range[1])) && Number.isFinite(Number(range[2]))) {
+        return num !== null && num >= Number(range[1]) && num <= Number(range[2]);
+    }
+    const cmp = /^(>=|<=|!=|==|=|>|<)\s*(.+)$/.exec(f);
+    if (cmp) {
+        const ref = Number(cmp[2]);
+        if (Number.isFinite(ref) && num !== null) return ruleMatches(cmp[1] === '=' ? '==' : (cmp[1] as CompareRuleOp), ref, num);
+        if (cmp[1] === '=' || cmp[1] === '==') return text.toLowerCase() === cmp[2].trim().toLowerCase();
+        if (cmp[1] === '!=') return text.toLowerCase() !== cmp[2].trim().toLowerCase();
+        return false;
+    }
+    if (f.startsWith('!')) return !text.toLowerCase().includes(f.slice(1).toLowerCase());
+    return text.toLowerCase().includes(f.toLowerCase());
+};
+
+export const COMPARE_OPS: CompareRuleOp[] = ['<', '<=', '>', '>=', '==', '!='];
+export const COMPARE_COLORS: CompareRuleColor[] = ['good', 'bad', 'warn', 'info'];
+
+const ruleMatches = (op: CompareRuleOp, ref: number, v: number) => {
+    switch (op) {
+        case '<': return v < ref;
+        case '<=': return v <= ref;
+        case '>': return v > ref;
+        case '>=': return v >= ref;
+        case '==': return v === ref;
+        default: return v !== ref;
+    }
+};
+
+const RULE_COLORS: Record<CompareRuleColor, string> = {
+    good: 'var(--color-status-completed)',
+    bad: 'var(--color-status-failed)',
+    warn: 'var(--color-status-pending)',
+    info: 'var(--color-status-running)',
+};
+const tint = (color: string, percent = 30) => `color-mix(in srgb, ${color} ${percent}%, transparent)`;
+
+/** The background of a metric cell: the first rule it matches, else its place on the column's color scale */
+const cellFormat = (m: CompareMetric, v: number | null, range: { min: number; max: number } | null): { bg?: string; best?: boolean } => {
+    if (v === null) return {};
+    const rule = (m.rules ?? []).find((r) => ruleMatches(r.op, r.value, v));
+    if (rule) return { bg: tint(RULE_COLORS[rule.color]) };
+    if (!m.scale || !range) return {};
+    const best = m.scale === 'higher' ? v === range.max : v === range.min;
+    if (range.max === range.min) return { best };
+    const t = (v - range.min) / (range.max - range.min);
+    const good = Math.round(100 * (m.scale === 'higher' ? t : 1 - t));
+    return { bg: tint(`color-mix(in srgb, ${RULE_COLORS.good} ${good}%, ${RULE_COLORS.bad})`, 35), best };
+};
+
+interface CompareRow {
+    key: string;
+    job: CollectionJob | null;
+    stats: (number | null)[];
+}
+
+/** A column of the compare table: its text (filter, sort), its number (filter, sort), its cell */
+interface CompareColumn {
+    key: string;
+    label: React.ReactNode;
+    help: string;
+    end?: boolean;
+    text: (r: CompareRow) => string;
+    num: (r: CompareRow) => number | null;
+    cell: (r: CompareRow) => React.ReactNode;
+    cellProps?: (r: CompareRow) => Record<string, unknown>;
+}
+
+const numberOf = (text: string): number | null => {
+    const n = Number(text);
+    return text !== '' && Number.isFinite(n) ? n : null;
+};
+
+/**
+ * A row per job (`_job` of the rows; per file in a job's Overview): its short id, label, state and pipeline
+ * step, the arguments of its script, then a statistic of each metric (the last loss, the best one, ...)
+ * with its conditional formatting. Sorted by a click on a column, filtered by the inputs under the header.
+ */
+export const ComparePanel: React.FC<PanelProps<'compare'>> = ({ jrJobId, files, panel, actions }) => {
+    const paths = useBujangPaths();
+    const jobs = useContext(CollectionJobs);
+    const metrics = useMemo(() => panel.metrics ?? [], [panel.metrics]);
+    const queryFiles = useQueryFiles(files);
+    const [open, setOpen] = useEditor(actions.onEditor);
+    const events = useMemo(() => [...new Set(metrics.map((m) => m.event))], [metrics]);
+    const results = useQueries({
+        queries: events.map((event) => {
+            const query = {
+                files: queryFiles,
+                events: event ? [event] : undefined,
+                fields: [...new Set(metrics.filter((m) => m.event === event).map((m) => m.field))],
+                limit: ROW_LIMIT,
+            };
+            return {
+                queryKey: ['bujang-job-data-rows', jrJobId, query],
+                queryFn: () => getJobDataRows(jrJobId, query),
+                staleTime: 30_000,
+            };
+        }),
+    });
+    const error = results.find((r) => r.error)?.error as ApiError | undefined;
+    const truncated = results.some((r) => (r.data?.length ?? 0) >= ROW_LIMIT);
+
+    // per job (or file), per metric: the values in the order of the rows
+    const keyOf = (row: Record<string, unknown>) => String(row._job ?? row._file ?? '');
+    const values = useMemo(() => {
+        const out = new Map<string, number[][]>();
+        metrics.forEach((m, i) => {
+            const rows = results[events.indexOf(m.event)]?.data ?? [];
+            for (const row of rows) {
+                const v = row[m.field];
+                if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+                const key = keyOf(row);
+                if (!out.has(key)) out.set(key, metrics.map(() => []));
+                out.get(key)![i].push(v);
+            }
+        });
+        return out;
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [metrics, events, ...results.map((r) => r.data)]);
+
+    // the rows: the jobs of the collection, else what the data has
+    const rows = useMemo((): CompareRow[] => {
+        const list: { key: string; job: CollectionJob | null }[] = jobs
+            ? jobs.map((j) => ({ key: j.jr_job_id, job: j }))
+            : [...values.keys()].sort().map((key) => ({ key, job: null }));
+        return list.map(({ key, job }) => ({
+            key,
+            job,
+            stats: metrics.map((m, i) => compareStat(values.get(key)?.[i] ?? [], m.stat ?? 'last')),
+        }));
+    }, [jobs, values, metrics]);
+
+    // the arguments shown: the panel's, else the script's ones that differ between the jobs
+    const argNames = useMemo(() => {
+        if (panel.args?.length) return panel.args;
+        if (!jobs?.length) return [];
+        const names = [...new Set(jobs.flatMap((j) => Object.keys(j.args || {})))].filter((n) => !isBujangArg(n)).sort();
+        const differ = names.filter((n) => new Set(jobs.map((j) => argText(j.args?.[n]))).size > 1);
+        return jobs.length > 1 ? differ : names;
+    }, [panel.args, jobs]);
+    const hasSteps = useMemo(() => !!jobs?.some((j) => j.args?.[STEP_ARG] !== undefined), [jobs]);
+
+    // the color scale of each metric: its range over the rows
+    const ranges = useMemo(() => metrics.map((m, i) => {
+        if (!m.scale) return null;
+        const vs = rows.map((r) => r.stats[i]).filter((v): v is number => v !== null);
+        return vs.length ? { min: Math.min(...vs), max: Math.max(...vs) } : null;
+    }), [metrics, rows]);
+
+    const columns = useMemo((): CompareColumn[] => {
+        const id = (r: CompareRow) => (r.job ? shortId(r.job.jr_job_id) : r.key);
+        const cols: CompareColumn[] = [{
+            key: 'id',
+            label: jobs ? 'id' : 'file',
+            help: jobs ? 'the unique part of the job id' : 'the data file',
+            text: id,
+            num: () => null,
+            cell: (r) => (r.job
+                ? <Link to={paths.jobLogs(NO_JOB_ID, r.job.jr_job_id)} title={r.job.jr_job_id}><Text as="span" fontFamily="mono">{id(r)}</Text></Link>
+                : <Text as="span" fontFamily="mono">{r.key}</Text>),
+        }];
+        if (jobs) {
+            cols.push({
+                key: 'job',
+                label: 'job',
+                help: 'its label (BUJANG_JOB_LABEL), else its id',
+                text: (r) => r.job?.label || r.key,
+                num: () => null,
+                cell: (r) => <Text as="span" title={r.job?.jr_job_id}>{r.job?.label || r.key}</Text>,
+            }, {
+                key: 'state',
+                label: 'state',
+                help: 'its Slurm state',
+                text: (r) => r.job?.state ?? '',
+                num: () => null,
+                cell: (r) => <Badge size="xs" colorPalette={STATE_COLORS[r.job?.state ?? ''] ?? 'gray'}>{r.job?.state}</Badge>,
+            });
+        }
+        if (hasSteps) {
+            const step = (r: CompareRow) => argText(r.job?.args?.[STEP_ARG]);
+            cols.push({
+                key: 'step',
+                label: 'step',
+                help: `its pipeline step (${STEP_ARG})`,
+                text: step,
+                num: () => null,
+                cell: (r) => <Text as="span" fontFamily="mono">{step(r)}</Text>,
+            });
+        }
+        for (const n of argNames) {
+            const text = (r: CompareRow) => argText(r.job?.args?.[n]);
+            cols.push({
+                key: `a:${n}`,
+                label: <Text as="span" fontFamily="mono">{n}</Text>,
+                help: `argument ${n}`,
+                text,
+                num: (r) => numberOf(text(r)),
+                cell: (r) => <Text as="span" fontFamily="mono">{text(r)}</Text>,
+            });
+        }
+        metrics.forEach((m, i) => {
+            const value = (r: CompareRow) => r.stats[i];
+            cols.push({
+                key: `m:${i}`,
+                label: m.title || `${m.stat ?? 'last'} ${m.field}`,
+                help: `${m.stat ?? 'last'} ${m.field} of the ${m.event || 'records'} rows`,
+                end: true,
+                text: (r) => (value(r) === null ? '' : formatStat(value(r)!)),
+                num: value,
+                cell: (r) => {
+                    const v = value(r);
+                    const { best } = cellFormat(m, v, ranges[i]);
+                    return <Text as="span" fontWeight={best ? 'bold' : undefined}>{v === null ? '—' : formatStat(v)}</Text>;
+                },
+                cellProps: (r) => {
+                    const { bg } = cellFormat(m, value(r), ranges[i]);
+                    return bg ? { style: { background: bg } } : {};
+                },
+            });
+        });
+        return cols;
+    }, [jobs, hasSteps, argNames, metrics, ranges, paths]);
+
+    const [filters, setFilters] = useState<Record<string, string>>({});
+    const [showFilters, setShowFilters] = useState(true);
+    const filtering = Object.values(filters).some((f) => f.trim());
+    const filtered = useMemo(() => rows.filter((r) => columns.every((c) => matchesFilter(filters[c.key] ?? '', c.text(r), c.num(r)))), [rows, columns, filters]);
+
+    const [sort, setSort] = useState<{ col: string; desc: boolean } | null>(null);
+    const sorted = useMemo(() => {
+        const col = sort && columns.find((c) => c.key === sort.col);
+        if (!sort || !col) return filtered;
+        const value = (r: CompareRow): string | number => col.num(r) ?? col.text(r);
+        return [...filtered].sort((a, b) => {
+            const x = value(a);
+            const y = value(b);
+            if (x === '') return 1;
+            if (y === '') return -1;
+            const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
+            return sort.desc ? -c : c;
+        });
+    }, [filtered, sort, columns]);
+
+    return (
+        <PanelFrame
+            title={panel.title || 'Jobs'}
+            kind="compare"
+            actions={actions}
+            onSettings={() => setOpen(true)}
+            settingsTitle="Pick the metrics, the arguments and their formatting"
+            info={<>
+                {results.some((r) => r.isFetching) && <Spinner size="xs" />}
+                <Text>{filtering ? `${filtered.length} of ` : ''}{rows.length} {jobs ? 'jobs' : 'files'}</Text>
+                {truncated && <Text>first {ROW_LIMIT} rows only</Text>}
+                <Button size="2xs" variant={showFilters ? 'subtle' : 'ghost'} onClick={() => setShowFilters((s) => !s)}
+                    title={showFilters ? 'Hide the filters' : 'Filter the rows'} aria-pressed={showFilters}>
+                    <LuFilter />
+                </Button>
+                {filtering && (
+                    <Button size="2xs" variant="ghost" onClick={() => setFilters({})} title="Clear the filters"><LuFilterX /></Button>
+                )}
+            </>}
+        >
+            {error && (
+                <Alert.Root status="error" mb={2}><Alert.Indicator /><Alert.Description>{error.message}</Alert.Description></Alert.Root>
+            )}
+            <Box overflowX="auto" maxH="560px" overflowY="auto">
+                <Table.Root size="sm" variant="line" stickyHeader>
+                    <Table.Header>
+                        <Table.Row>
+                            {columns.map((c) => (
+                                <Table.ColumnHeader
+                                    key={c.key}
+                                    textAlign={c.end ? 'end' : undefined}
+                                    cursor="pointer"
+                                    title={`${c.help}: click to sort`}
+                                    onClick={() => setSort((s) => (s?.col === c.key ? (s.desc ? null : { col: c.key, desc: true }) : { col: c.key, desc: false }))}
+                                    whiteSpace="nowrap"
+                                >
+                                    {c.label}{sort?.col === c.key ? (sort.desc ? ' ↓' : ' ↑') : ''}
+                                </Table.ColumnHeader>
+                            ))}
+                        </Table.Row>
+                        {showFilters && (
+                            <Table.Row>
+                                {columns.map((c) => (
+                                    <Table.ColumnHeader key={c.key} py={1} px={1} fontWeight="normal">
+                                        <Input
+                                            size="2xs"
+                                            minW="60px"
+                                            fontFamily="mono"
+                                            textAlign={c.end ? 'end' : undefined}
+                                            value={filters[c.key] ?? ''}
+                                            placeholder={c.end || c.key.startsWith('a:') ? '>0, 1..5' : 'filter'}
+                                            title="contains a text (!text: does not); on numbers: >0.9, <=3, =64, !=0, 1..5"
+                                            onChange={(e) => setFilters((f) => ({ ...f, [c.key]: e.target.value }))}
+                                        />
+                                    </Table.ColumnHeader>
+                                ))}
+                            </Table.Row>
+                        )}
+                    </Table.Header>
+                    <Table.Body>
+                        {sorted.map((r) => (
+                            <Table.Row key={r.key}>
+                                {columns.map((c) => (
+                                    <Table.Cell
+                                        key={c.key}
+                                        fontSize="xs"
+                                        whiteSpace="nowrap"
+                                        textAlign={c.end ? 'end' : undefined}
+                                        fontFamily={c.end ? 'mono' : undefined}
+                                        {...(c.cellProps?.(r) ?? {})}
+                                    >
+                                        {c.cell(r)}
+                                    </Table.Cell>
+                                ))}
+                            </Table.Row>
+                        ))}
+                    </Table.Body>
+                </Table.Root>
+            </Box>
+            {!metrics.length && (
+                <HStack gap={3} mt={2}>
+                    <Text fontSize="sm" color="var(--color-text-muted)">No metric picked.</Text>
+                    <Button size="xs" variant="outline" onClick={() => setOpen(true)}><LuSettings /> Configure</Button>
+                </HStack>
+            )}
+            {open && (
+                <CompareEditor
+                    files={files}
+                    panel={panel}
+                    onClose={() => setOpen(false)}
+                    onApply={(next) => { setOpen(false); actions.onChange(next); }}
+                />
+            )}
+        </PanelFrame>
+    );
+};
+
+/** A metric of the editor: its rules' values are the text typed */
+type EditMetric = Omit<CompareMetric, 'rules'> & { rules: { op: CompareRuleOp; value: string; color: CompareRuleColor }[] };
+
+/** The metrics, arguments and conditional formatting of a compare block (its gear) */
+const CompareEditor: React.FC<{
+    files: JobData['files'];
+    panel: Extract<OverviewBlock, { kind: 'compare' }>;
+    onClose: () => void;
+    onApply: (panel: OverviewBlock) => void;
+}> = ({ files, panel, onClose, onApply }) => {
+    const [title, setTitle] = useState(panel.title ?? '');
+    const [metrics, setMetrics] = useState<EditMetric[]>(
+        (panel.metrics ?? []).map((m) => ({ ...m, rules: (m.rules ?? []).map((r) => ({ ...r, value: String(r.value) })) })),
+    );
+    const [args, setArgs] = useState((panel.args ?? []).join(', '));
+    const events = useMemo(
+        () => [...new Set(files.flatMap((f) => (f.events || []).filter((e) => e.role === 'metric').map((e) => e.event)))],
+        [files],
+    );
+    const numberFields = (event: string) => mergeFields(files, event).filter((f) => f.type === 'number').map((f) => f.name);
+    const set = (i: number, patch: Partial<EditMetric>) => setMetrics((list) => list.map((m, k) => (k === i ? { ...m, ...patch } : m)));
+    const setRule = (i: number, j: number, patch: Partial<EditMetric['rules'][number]>) =>
+        set(i, { rules: metrics[i].rules.map((r, k) => (k === j ? { ...r, ...patch } : r)) });
+    const add = () => {
+        const event = events[0] ?? '';
+        setMetrics((list) => [...list, { event, field: numberFields(event)[0] ?? '', stat: 'last', rules: [] }]);
+    };
+    const apply = () => {
+        const names = args.split(',').map((a) => a.trim()).filter(Boolean);
+        onApply({
+            kind: 'compare',
+            ...(title ? { title } : {}),
+            metrics: metrics.filter((m) => m.field).map(({ title: t, scale, rules, ...rest }): CompareMetric => {
+                const kept = rules
+                    .filter((r) => r.value.trim() !== '' && Number.isFinite(Number(r.value)))
+                    .map((r) => ({ ...r, value: Number(r.value) }));
+                return { ...rest, ...(t ? { title: t } : {}), ...(scale ? { scale } : {}), ...(kept.length ? { rules: kept } : {}) };
+            }),
+            ...(names.length ? { args: names } : {}),
+        });
+    };
+    const select = (value: string, options: string[], onChange: (v: string) => void, w = '150px', label?: (o: string) => string) => (
+        <NativeSelect.Root size="xs" w={w}>
+            <NativeSelect.Field value={value} onChange={(e) => onChange(e.target.value)}>
+                {[...new Set([value, ...options])].map((o) => <option key={o} value={o}>{label ? label(o) : o || '(records)'}</option>)}
+            </NativeSelect.Field>
+        </NativeSelect.Root>
+    );
+    const scaleLabel = (o: string) => (o === 'higher' ? 'scale: higher is better' : o === 'lower' ? 'scale: lower is better' : 'no color scale');
+    return (
+        <Dialog.Root open onOpenChange={(e) => !e.open && onClose()} size="xl">
+            <Dialog.Backdrop />
+            <Dialog.Positioner>
+                <Dialog.Content bg="var(--color-bg-card)" color="var(--color-text)">
+                    <Dialog.Header><Dialog.Title>Compare the jobs</Dialog.Title></Dialog.Header>
+                    <Dialog.Body>
+                        <VStack align="stretch" gap={3} fontSize="sm">
+                            <HStack gap={2}>
+                                <Text w="90px">Title</Text>
+                                <Input size="xs" value={title} placeholder="Jobs" onChange={(e) => setTitle(e.target.value)} />
+                            </HStack>
+                            <HStack gap={2} align="start">
+                                <Text w="90px">Arguments</Text>
+                                <VStack align="stretch" flex={1} gap={1}>
+                                    <Input size="xs" fontFamily="mono" value={args} placeholder="the ones that differ between the jobs"
+                                        onChange={(e) => setArgs(e.target.value)} />
+                                    <Text fontSize="xs" color="var(--color-text-muted)">
+                                        comma separated names (LR, BATCH_SIZE); empty: the script's ones that differ (the BUJANG_* ones are
+                                        the id, job and step columns)
+                                    </Text>
+                                </VStack>
+                            </HStack>
+                            <Text fontWeight="semibold">Metrics</Text>
+                            {metrics.map((m, i) => (
+                                <VStack key={i} align="stretch" gap={1} p={2} border="1px solid" borderColor="var(--color-border)" borderRadius="md">
+                                    <HStack gap={2} wrap="wrap">
+                                        {select(m.stat ?? 'last', COMPARE_STATS, (v) => set(i, { stat: v as CompareStat }), '90px')}
+                                        {select(m.field, numberFields(m.event), (v) => set(i, { field: v }))}
+                                        <Text color="var(--color-text-muted)">of</Text>
+                                        {select(m.event, events, (v) => set(i, { event: v, field: numberFields(v)[0] ?? '' }))}
+                                        <Input size="xs" w="130px" placeholder="column title" value={m.title ?? ''} onChange={(e) => set(i, { title: e.target.value })} />
+                                        <Button size="2xs" variant="ghost" onClick={() => setMetrics((list) => without(list, i))} title="Remove"><LuX /></Button>
+                                    </HStack>
+                                    <HStack gap={2} wrap="wrap">
+                                        <Text fontSize="xs" color="var(--color-text-muted)" w="70px">Format</Text>
+                                        {select(m.scale ?? '', ['', 'higher', 'lower'], (v) => set(i, { scale: (v || undefined) as CompareScale | undefined }), '190px', scaleLabel)}
+                                        <Button size="2xs" variant="outline" disabled={m.rules.length >= 10}
+                                            onClick={() => set(i, { rules: [...m.rules, { op: '>', value: '', color: 'good' }] })}>
+                                            <LuPlus /> Rule
+                                        </Button>
+                                    </HStack>
+                                    {m.rules.map((r, j) => (
+                                        <HStack key={j} gap={2} pl="78px">
+                                            <Text fontSize="xs" color="var(--color-text-muted)">value</Text>
+                                            {select(r.op, COMPARE_OPS, (v) => setRule(i, j, { op: v as CompareRuleOp }), '70px')}
+                                            <Input size="xs" w="100px" fontFamily="mono" value={r.value} placeholder="number"
+                                                onChange={(e) => setRule(i, j, { value: e.target.value })} />
+                                            {select(r.color, COMPARE_COLORS, (v) => setRule(i, j, { color: v as CompareRuleColor }), '90px')}
+                                            <Box w="14px" h="14px" borderRadius="sm" style={{ background: tint(RULE_COLORS[r.color], 60) }} />
+                                            <Button size="2xs" variant="ghost" title="Remove the rule"
+                                                onClick={() => set(i, { rules: without(m.rules, j) })}><LuX /></Button>
+                                        </HStack>
+                                    ))}
+                                </VStack>
+                            ))}
+                            <Button size="xs" variant="outline" alignSelf="start" onClick={add} disabled={!events.length}><LuPlus /> Metric</Button>
+                            <Text fontSize="xs" color="var(--color-text-muted)">
+                                The first rule a value matches colors its cell; else the color scale does, from red to green (the best value in bold).
+                            </Text>
+                        </VStack>
+                    </Dialog.Body>
+                    <Dialog.Footer>
+                        <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
+                        <Button size="sm" colorPalette="blue" onClick={apply}>Apply</Button>
+                    </Dialog.Footer>
+                </Dialog.Content>
+            </Dialog.Positioner>
+        </Dialog.Root>
     );
 };

@@ -183,8 +183,8 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   `clusters.yaml`, `profiles.yaml`, `scripts/<cluster>/...`), `ssh_config` (the `~/.ssh/config`
   entries of its clusters, installed by `bujang ssh install`), and hooks: `organizers()`
   (organizer classes or objects, picked by name in the `organizers` setting),
-  `jsonl_processors()` (read the JSONL files of the jobs and give each event a role: metric, log,
-  other; tried in plugin order before the generic one, see `bujang.server.jsonldata`),
+  `data_processors()` (read the data files of the jobs, any format: which files, their rows, the role
+  of each event: metric, log, other; tried in plugin order before the JSONL one, see `bujang.data`),
   `overview_layout(job, data)` (the Overview tab of a job, None to pass; see
   `bujang.server.overview`) and `mcp_instructions()` (a paragraph added to the default MCP instructions; the
   `mcp_instructions` setting replaces them all). A configuration-only plugin can still be a dict

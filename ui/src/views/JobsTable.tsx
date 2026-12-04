@@ -245,10 +245,25 @@ interface Column {
     label: string;
     /** 'values': tick any of the values in the rows; 'text': a substring */
     filter: 'text' | 'values' | null;
+    /** 'values' filter: a fixed list of choices, in this order, shown even when no row has them */
+    choices?: string[];
     /** what the filter looks at */
     text: (r: JobRow) => string;
     sort: (r: JobRow) => string | number | null;
 }
+
+/**
+ * every state a job can show: slurm's job states (squeue/sacct), plus HELD (a PENDING job on hold),
+ * the most common first so they are found without scrolling
+ */
+const JOB_STATES = [
+    // common
+    'RUNNING', 'PENDING', 'COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'HELD', 'OUT_OF_MEMORY',
+    // occasional
+    'COMPLETING', 'CONFIGURING', 'PREEMPTED', 'NODE_FAIL', 'REQUEUED', 'SUSPENDED',
+    // rare
+    'BOOT_FAIL', 'DEADLINE', 'STOPPED', 'SIGNALING', 'STAGE_OUT', 'RESIZING', 'REVOKED', 'SPECIAL_EXIT',
+];
 
 const COLUMNS: Column[] = [
     { id: 'jobId', label: 'Job ID', filter: 'text', text: (r) => r.jobId, sort: (r) => (Number.isFinite(+r.jobId) ? +r.jobId : r.jobId) },
@@ -268,7 +283,14 @@ const COLUMNS: Column[] = [
         // the jobs outside a pipeline last
         sort: (r) => r.pipeline?.run_id ?? null,
     },
-    { id: 'status', label: 'Status', filter: 'values', text: (r) => r.status, sort: (r) => r.status },
+    {
+        id: 'status',
+        label: 'Status',
+        filter: 'values',
+        choices: JOB_STATES,
+        text: (r) => r.status,
+        sort: (r) => r.status,
+    },
     { id: 'cluster', label: 'Cluster', filter: 'values', text: (r) => r.cluster, sort: (r) => r.cluster },
     { id: 'partition', label: 'Partition', filter: 'values', text: (r) => r.partition, sort: (r) => r.partition },
     { id: 'user', label: 'User', filter: 'text', text: (r) => r.user, sort: (r) => r.user },
@@ -454,10 +476,16 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
     const options = React.useMemo(() => {
         const out: Partial<Record<ColumnId, string[]>> = {};
         for (const c of COLUMNS) {
-            if (c.filter === 'values') out[c.id] = [...new Set(rows.map(c.text))].sort(compare);
+            if (c.filter !== 'values') continue;
+            // the ticked values too: a filter from the URL that matches no row can still be unticked
+            const ticked = filters[c.id];
+            const seen = [...new Set([...rows.map(c.text), ...(Array.isArray(ticked) ? ticked : [])])];
+            const fixed = c.choices ?? [];
+            // a value outside the fixed list (a state slurm added, '-') still shows, after it
+            out[c.id] = [...fixed, ...seen.filter((v) => !fixed.includes(v)).sort(compare)];
         }
         return out;
-    }, [rows]);
+    }, [rows, filters]);
 
     const shown = React.useMemo(() => {
         const active = COLUMNS.filter((c) => isSet(filters[c.id]));
@@ -671,14 +699,24 @@ const JobRowView: React.FC<{
                         />
                     </Tooltip>
                 )}
+                {/* the slot is kept without an agent: the job ids stay aligned */}
+                <Box as="span" display="inline-flex" w="1em" flexShrink={0}>
+                    <AgentBadge tag={row.agent} />
+                </Box>
                 <Text fontWeight="semibold" color="var(--color-text)">
                     {row.jobId}
                 </Text>
-                <AgentBadge tag={row.agent} />
             </HStack>
         </Table.Cell>
-        <Table.Cell>
-            <Text fontFamily="mono" fontSize="sm" color="var(--color-text-muted)">
+        {/* the id shrinks with the window, then is clipped (the full id in the tooltip) */}
+        <Table.Cell maxW="clamp(6ch, 14vw, 36ch)">
+            <Text
+                fontFamily="mono"
+                fontSize="clamp(0.65rem, 0.8vw, 0.875rem)"
+                color="var(--color-text-muted)"
+                truncate
+                title={row.jrJobId ?? undefined}
+            >
                 {row.jrJobId}
             </Text>
         </Table.Cell>

@@ -595,12 +595,13 @@ const ArchiveTool: React.FC = () => {
 
     return (
         <Box>
-            <HStack gap={2} mb={1}><LuArchive /><SubHeading>Archive an experiment or a group</SubHeading></HStack>
+            <HStack gap={2} mb={1}><LuArchive /><SubHeading>Archive an experiment, a group or a project</SubHeading></HStack>
             <Text fontSize="sm" color="var(--color-text-muted)" mb={3}>
                 Moves the job folders out of <Code fontSize="xs">jobs/</Code> into <Code fontSize="xs">&lt;organizer&gt;/&lt;value&gt;/</Code>:
                 the link there becomes the folder itself, so <Code fontSize="xs">jobs/</Code> keeps only what is still moving.
                 The jobs stay on every page. A pipeline run moves with its steps: the run folder, its steps inside it.
                 Jobs not over or still on their cluster are left where they are (a run with such a step too).
+                A registered project's jobs go into its repository (<Code fontSize="xs">&lt;repo&gt;/&lt;folder&gt;/jobs/</Code>).
             </Text>
             <HStack gap={2} wrap="wrap">
                 <Select value={organizer} onChange={(v) => { setOrganizer(v); setValue(''); setPlan(null); }}

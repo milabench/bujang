@@ -19,6 +19,8 @@ interface LogDisplayProps {
     formatFileSize: (bytes: number) => string;
     fetchLogData: (jrJobId: string, start?: number, end?: number) => Promise<string>;
     getSlurmJobLogSize: (jrJobId: string) => Promise<number>;
+    /** Milliseconds between two refreshes while the job runs */
+    refreshInterval?: number;
 }
 
 export const LogDisplay: React.FC<LogDisplayProps> = ({
@@ -27,7 +29,8 @@ export const LogDisplay: React.FC<LogDisplayProps> = ({
     isJobFinished,
     formatFileSize,
     fetchLogData,
-    getSlurmJobLogSize
+    getSlurmJobLogSize,
+    refreshInterval = 30000,
 }) => {
     // Internal state for truncation and log size
     const [isTruncated, setIsTruncated] = useState(false);
@@ -73,7 +76,7 @@ export const LogDisplay: React.FC<LogDisplayProps> = ({
         queryKey: [`slurm-job-${logType}-full`, jrJobId],
         queryFn: () => loadLogsChunked(jrJobId),
         enabled: !!jrJobId,
-        refetchInterval: isJobFinished ? false : 30000, // Disable refresh if job is finished
+        refetchInterval: isJobFinished ? false : refreshInterval, // Disable refresh if job is finished
         refetchIntervalInBackground: true,
     });
 

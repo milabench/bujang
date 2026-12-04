@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from flask import jsonify, request, send_file
+from flask import Response, jsonify, request, send_file
 
 from .server.routes import Headers, Reply, RequestInfo, Route
 from .server.service import Bujang
 
 
 def to_response(reply: Reply):
-    if reply.file is not None:
+    if reply.content is not None:
+        response = Response(reply.content, status=reply.status, mimetype=reply.media_type)
+    elif reply.file is not None:
         # keeps its own status: 206 for a part of the file (seeking in a video), 304
         response = send_file(reply.file, mimetype=reply.media_type)
     else:

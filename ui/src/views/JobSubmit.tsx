@@ -15,6 +15,8 @@ import {
     Card,
     Spinner,
     Icon,
+    Dialog,
+    Code,
 } from '@chakra-ui/react';
 import { LuCheck, LuX, LuLock, LuCalendar, LuPaperclip, LuChevronDown, LuChevronUp, LuBookOpen, LuWorkflow } from 'react-icons/lu';
 import { toaster } from '../toast';
@@ -338,6 +340,9 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
     // Sweep dialog: the arguments of the form when it was opened (null: closed)
     const [sweepArgs, setSweepArgs] = useState<Record<string, string> | null>(null);
 
+    // Script arguments edited but not applied to the script when Submit was clicked (null: no question)
+    const [unappliedArgs, setUnappliedArgs] = useState<string[] | null>(null);
+
     // Schedule dialog (name and cron expression)
     const [scheduleOpen, setScheduleOpen] = useState(false);
 
@@ -658,7 +663,25 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
         return result;
     };
 
+    // the script arguments whose input differs from the value the script exports: only the script is
+    // submitted, so these edits would be lost
+    const _unappliedScriptArgs = (): string[] => {
+        const inScript = parseExportVariables(editorRef.current?.getValue() || '', true);
+        return Object.entries(_collectScriptArgs())
+            .filter(([name, value]) => name in inScript && inScript[name] !== value)
+            .map(([name]) => name);
+    };
+
     const handleSubmitJob = async () => {
+        const unapplied = _unappliedScriptArgs();
+        if (unapplied.length > 0) {
+            setUnappliedArgs(unapplied);
+            return;
+        }
+        await doSubmitJob();
+    };
+
+    const doSubmitJob = async () => {
         let files;
         try {
             files = attachments.length
@@ -1481,6 +1504,48 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                     attachmentCount={attachments.length}
                     ensureConnected={sshGate.ensure}
                 />
+            )}
+            {unappliedArgs && (
+                <Dialog.Root open onOpenChange={(details) => { if (!details.open) setUnappliedArgs(null); }} size="sm">
+                    <Dialog.Backdrop />
+                    <Dialog.Positioner>
+                        <Dialog.Content className="bujang-dialog">
+                            <Dialog.Header py={3} px={4} borderBottom="1px solid" borderColor="var(--color-border)">
+                                <Dialog.Title fontSize="md" color="var(--color-text)">Apply the script arguments?</Dialog.Title>
+                            </Dialog.Header>
+                            <Dialog.Body px={4} py={4}>
+                                <VStack align="stretch" gap={2}>
+                                    <Text fontSize="sm" color="var(--color-text)">
+                                        These arguments were changed but not applied to the script: the job runs the
+                                        script as it is in the editor.
+                                    </Text>
+                                    <HStack gap={2} wrap="wrap">
+                                        {unappliedArgs.map(name => <Code key={name} fontSize="xs">{name}</Code>)}
+                                    </HStack>
+                                </VStack>
+                            </Dialog.Body>
+                            <Dialog.Footer px={4} py={3} borderTop="1px solid" borderColor="var(--color-border)" gap={2}>
+                                <Button size="sm" variant="ghost" onClick={() => setUnappliedArgs(null)}>Cancel</Button>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => { setUnappliedArgs(null); void doSubmitJob(); }}
+                                >
+                                    Submit without them
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    bg="var(--color-primary)"
+                                    color="var(--color-primary-text)"
+                                    _hover={{ bg: 'var(--color-primary-hover)' }}
+                                    onClick={() => { applyScriptArgs(); setUnappliedArgs(null); void doSubmitJob(); }}
+                                >
+                                    Apply and submit
+                                </Button>
+                            </Dialog.Footer>
+                        </Dialog.Content>
+                    </Dialog.Positioner>
+                </Dialog.Root>
             )}
             {sshGate.dialog}
         </Box>

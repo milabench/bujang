@@ -31,6 +31,8 @@ export LEARNING_RATE=1.0
 export DRY_RUN=0
 # 1: the setup only, no training
 export PREPARE=0
+# the name of the job in the job list, {NAME} is the value of the argument NAME
+export BUJANG_JOB_LABEL="MNIST epochs={EPOCHS} bs={BATCH_SIZE} lr={LEARNING_RATE}"
 
 # {START}
 set -euo pipefail
@@ -69,11 +71,26 @@ setup() {
     uv pip install --quiet --python "$VENV/bin/python" --no-deps "bujang>=0.1.16"
 }
 
+# the jobs of a sweep share the workspace and can start together: one does the setup, the others wait for it
+# (mkdir is atomic on every filesystem, flock is not on all the network ones)
+mkdir -p "$WORK"
+lock=$WORK/.setup.lock
+until mkdir "$lock" 2>/dev/null; do
+    # left by a setup killed halfway (time limit, scancel): take it over
+    if [ -n "$(find "$lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; continue; fi
+    echo "waiting for the setup of another job in $WORK"
+    sleep 15
+done
+setup_status=0
 if [ ! -f "$WORK/ready" ]; then
     rm -rf "$CODE"   # of a setup that failed halfway
-    setup
-    touch "$WORK/ready"
+    # in the background so that set -e still stops it at the first error, and the lock is released after
+    setup &
+    wait $! || setup_status=$?
+    [ "$setup_status" = 0 ] && touch "$WORK/ready"
 fi
+rmdir "$lock"
+[ "$setup_status" = 0 ] || exit "$setup_status"
 mkdir -p "$RESULTS"
 git -C "$CODE" log -1 --format="%H %s" | tee "$RESULTS/commit.txt"
 status=0

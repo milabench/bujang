@@ -167,3 +167,61 @@ cpu:
     - --gpus-per-task=0
     - --ntasks-per-node=1
     - --export=ALL
+
+# Debug: small, short jobs to iterate fast. unkillable is the highest priority partition (never
+# preempted, starts first); main for 2 GPUs, long for the multi node one.
+debug:
+  description: debug - small, short jobs to iterate fast (30 min)
+  profiles:
+    debug-cpu:
+    - --job-name=debug-cpu
+    - --partition=unkillable-cpu
+    - --gres=none   # clears a GPU request of the script (#SBATCH --gres)
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=2
+    - --mem=8G
+    - --time=0:30:00
+    - --export=ALL
+    debug-gpu:
+    - --job-name=debug-gpu
+    - --partition=unkillable
+    - --nodes=1
+    - --ntasks=1
+    - --gpus-per-task=1
+    - --cpus-per-task=4
+    - --mem=16G
+    - --time=0:30:00
+    - --export=ALL
+    debug-l40s:
+    - --job-name=debug-l40s
+    - --partition=unkillable
+    - --nodes=1
+    - --ntasks=1
+    - --gpus-per-task=l40s:1
+    - --cpus-per-task=4
+    - --mem=16G
+    - --time=0:30:00
+    - --export=ALL
+    debug-2-gpu:
+    - --job-name=debug-2-gpu
+    - --partition=main
+    - --nodes=1
+    - --ntasks=1
+    - --gpus-per-task=2
+    - --cpus-per-task=8
+    - --mem=32G
+    - --time=0:30:00
+    - --export=ALL
+    # 2 nodes x 1 GPU: multi node code paths without a big allocation
+    debug-2x1-gpu:
+    - --job-name=debug-2x1-gpu
+    - --partition=long
+    - --nodes=2
+    - --ntasks=2
+    - --ntasks-per-node=1
+    - --gpus-per-task=1
+    - --cpus-per-task=4
+    - --mem=16G
+    - --time=0:30:00
+    - --export=ALL

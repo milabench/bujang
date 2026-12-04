@@ -276,6 +276,80 @@ rtx:
     - --exclusive
     - --export=ALL
 
+# Debug: small, short jobs to iterate fast. B200 nodes are allocated whole (bynode), so a debug B200
+# job still holds a node, just for 30 min. RTX debug jobs use gpubase_interac_rtx (4 nodes, 6h max).
+debug:
+  description: debug - small, short jobs to iterate fast (30 min)
+  profiles:
+    debug-cpu:
+    - --job-name=debug-cpu
+    - --partition=cpubase_bycore_b3
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=4
+    - --mem=16G
+    - --time=0:30:00
+    - --export=ALL
+    debug-1xB200:
+    - --job-name=debug-1xB200
+    - --partition=gpubase_bynode_b0
+    - --nodes=1
+    - --ntasks=1
+    - --ntasks-per-node=1
+    - --cpus-per-task=14
+    - --mem=240G
+    - --gpus-per-task=b200:1
+    - --time=0:30:00
+    - --exclusive
+    - --export=ALL
+    debug-8xB200:
+    - --job-name=debug-8xB200
+    - --partition=gpubase_bynode_b0
+    - --nodes=1
+    - --ntasks=1
+    - --ntasks-per-node=1
+    - --cpus-per-task=112
+    - --mem=0
+    - --gpus-per-task=b200:8
+    - --time=0:30:00
+    - --exclusive
+    - --export=ALL
+    # 2 nodes x 1 GPU: multi node code paths (NCCL over IB) without a full 16 GPU job
+    debug-2x1xB200:
+    - --job-name=debug-2x1xB200
+    - --partition=gpubase_bynode_b0
+    - --nodes=2
+    - --ntasks=2
+    - --ntasks-per-node=1
+    - --cpus-per-task=14
+    - --mem=240G
+    - --gpus-per-task=b200:1
+    - --time=0:30:00
+    - --exclusive
+    - --export=ALL
+    debug-1xRTXPRO6000:
+    - --job-name=debug-1xRTXPRO6000
+    - --partition=gpubase_interac_rtx
+    - --nodes=1
+    - --ntasks=1
+    - --ntasks-per-node=1
+    - --cpus-per-task=32
+    - --mem=180G
+    - --gpus-per-task=rtx:1
+    - --time=0:30:00
+    - --export=ALL
+    debug-2xRTXPRO6000:
+    - --job-name=debug-2xRTXPRO6000
+    - --partition=gpubase_interac_rtx
+    - --nodes=1
+    - --ntasks=1
+    - --ntasks-per-node=1
+    - --cpus-per-task=64
+    - --mem=360G
+    - --gpus-per-task=rtx:2
+    - --time=0:30:00
+    - --export=ALL
+
 # Fake data mover: the login node, under its own ssh alias (lynx-dm, see ssh_config: same host,
 # same ControlMaster connection). Lynx has no data mover node and its compute nodes no
 # internet, so the steps that download (git clone, pip install, dataset fetch) run here, as an ssh

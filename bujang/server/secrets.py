@@ -12,13 +12,18 @@ Template syntax in scripts: {{ secrets.KEY_NAME }}
 
 from __future__ import annotations
 
+import base64
+import contextvars
+import json
 import os
 import re
 import shutil
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+from urllib.parse import quote
 
 SECRET_PATTERN = re.compile(r"\{\{\s*secrets\.(\w+)\s*\}\}")
 # a name usable as {{ secrets.NAME }}
@@ -284,6 +289,10 @@ class SecretStore:
     providers: list = field(default_factory=list)
     _cache: dict = field(default_factory=dict, init=False)
 
+    # names resolved at least once by this process (env / Bitwarden / command secrets are not listed
+    # anywhere else): their values are redacted from what an agent reads, even after clear_cache
+    _resolved: set = field(default_factory=set, init=False)
+
     def get(self, key: str) -> str:
         """Resolve a secret by key. Returns empty string if not found."""
         if key in self._cache:
@@ -295,17 +304,28 @@ class SecretStore:
             value = provider.get(key)
             if value is not None:
                 self._cache[key] = value
+                self._resolved.add(key)
                 return value
 
         return ""
 
     def list_available(self) -> list[str]:
-        """Return secret names known to the file provider."""
+        """Names of the secrets of the .secrets file / secrets.toml: the only ones an agent may use"""
         keys = set()
         for provider in self.providers:
-            if isinstance(provider, FileSecretProvider) and provider.available():
+            if isinstance(provider, FileSecretProvider | TomlSecretProvider) and provider.available():
                 keys.update(provider.keys())
         return sorted(keys)
+
+    def known_values(self) -> dict[str, str]:
+        """{value: name} of every secret this store may put in a script: the listed ones and the
+        ones resolved by name (environment, Bitwarden, command)"""
+        values = {}
+        for name in sorted(set(self.list_available()) | self._resolved):
+            value = self.get(name)
+            if value:
+                values.setdefault(value, name)
+        return values
 
     def file_provider(self) -> FileSecretProvider | None:
         """Return the file provider instance if present."""
@@ -358,15 +378,41 @@ def create_default_store(
     return store
 
 
+# Set while an agent request is handled (Bujang.handle, and the pipeline threads it starts): its
+# scripts may only use the listed secrets, not any environment variable or vault item by name
+_agent_request: contextvars.ContextVar[bool] = contextvars.ContextVar("bujang_agent_request", default=False)
+
+
+@contextmanager
+def agent_scope(active: bool = True):
+    """What runs inside is done for an agent (see resolve_secrets)"""
+    token = _agent_request.set(bool(active))
+    try:
+        yield
+    finally:
+        _agent_request.reset(token)
+
+
+def in_agent_scope() -> bool:
+    return _agent_request.get()
+
+
 def resolve_secrets(text: str, store: SecretStore) -> str:
     """Replace all {{ secrets.KEY }} templates in text with resolved values.
 
-    Raises ValueError if a referenced secret cannot be resolved.
+    Raises ValueError if a referenced secret cannot be resolved. For an agent (agent_scope), only the
+    secrets of list_available() resolve: an agent knows the names, so it must not reach other values
+    (an environment variable of the server, any item of the Bitwarden vault) by guessing one.
     """
     missing = []
+    unlisted = []
+    listed = set(store.list_available()) if in_agent_scope() else None
 
     def replacer(match):
         key = match.group(1)
+        if listed is not None and key not in listed:
+            unlisted.append(key)
+            return match.group(0)
         value = store.get(key)
         if not value:
             missing.append(key)
@@ -375,6 +421,11 @@ def resolve_secrets(text: str, store: SecretStore) -> str:
 
     result = SECRET_PATTERN.sub(replacer, text)
 
+    if unlisted:
+        raise ValueError(
+            f"Not a listed secret: {', '.join(sorted(set(unlisted)))} (agents may use the secrets of "
+            "the .secrets file / secrets.toml only, see list_secrets)"
+        )
     if missing:
         raise ValueError(f"Could not resolve secrets: {', '.join(missing)}")
 
@@ -386,3 +437,104 @@ def mask_value(value: str, visible: int = 4) -> str:
     if len(value) <= visible:
         return "*" * len(value)
     return value[:visible] + "*" * (len(value) - visible)
+
+
+#
+# Redaction: what an agent reads never holds a secret value
+#
+# shorter values are not redacted (they would match everywhere); encodings of values shorter than
+# MIN_ENCODED_LENGTH are not either
+MIN_SECRET_LENGTH = 4
+MIN_ENCODED_LENGTH = 8
+
+
+def _b64_fragments(raw: bytes) -> list[str]:
+    """The base64 characters that only depend on `raw`, wherever it starts in the encoded stream
+    (one per alignment: the surrounding bytes change the first and last characters)"""
+    out = []
+    for offset in range(3):
+        encoded = base64.b64encode(b"\0" * offset + raw).decode()
+        total = offset + len(raw)
+        # the full groups only: the last partial group depends on the bytes after the secret
+        encoded = encoded[: 4 * (total // 3)]
+        # the first characters mix the bytes before the secret
+        encoded = encoded[(offset * 4 + 2) // 3 :]
+        if len(encoded) >= 6:
+            out.append(encoded)
+    return out
+
+
+def secret_variants(value: str) -> list[tuple[str, str]]:
+    """[(text, kind)]: the secret as it may appear in an output: as is, and in the usual encodings"""
+    if len(value) < MIN_SECRET_LENGTH:
+        return []
+    variants = [(value, "raw")]
+    if len(value) < MIN_ENCODED_LENGTH:
+        return variants
+    raw = value.encode()
+    for fragment in _b64_fragments(raw):
+        variants.append((fragment, "base64"))
+        url = fragment.replace("+", "-").replace("/", "_")
+        if url != fragment:
+            variants.append((url, "base64"))
+    variants += [
+        (raw.hex(), "hex"),
+        (raw.hex().upper(), "hex"),
+        (value[::-1], "reversed"),
+        (quote(value, safe=""), "url"),
+        (json.dumps(value)[1:-1], "json"),
+    ]
+    seen = set()
+    return [(t, k) for t, k in variants if t and not (t in seen or seen.add(t))]
+
+
+class Redactor:
+    """Replaces the secret values of a store (and their encodings) in strings, bytes and JSON data"""
+
+    def __init__(self, values: dict[str, str]):
+        table = {}
+        for value, name in values.items():
+            for text, kind in secret_variants(value):
+                table.setdefault(text, (name, kind))
+        self._table = table
+        # longest first: a value containing another one is replaced whole
+        texts = sorted(table, key=len, reverse=True)
+        self._re = re.compile("|".join(map(re.escape, texts))) if texts else None
+        self._bytes = sorted(((t.encode(), name) for t, (name, _) in table.items()), key=lambda x: -len(x[0]))
+
+    @classmethod
+    def of(cls, store: SecretStore) -> Redactor:
+        return cls(store.known_values())
+
+    def __bool__(self):
+        return self._re is not None
+
+    def _replace(self, match) -> str:
+        name, kind = self._table[match.group(0)]
+        if kind == "raw":
+            return "{{ secrets." + name + " }}"
+        return f"[redacted: secret {name} ({kind})]"
+
+    def text(self, value: str) -> str:
+        if self._re is None or not isinstance(value, str):
+            return value
+        return self._re.sub(self._replace, value)
+
+    def data(self, value):
+        """JSON data with every string (keys included) redacted"""
+        if self._re is None:
+            return value
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, dict):
+            return {self.data(k): self.data(v) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [self.data(v) for v in value]
+        return value
+
+    def found_in_bytes(self, content: bytes) -> str | None:
+        """Name of a secret found in binary content, None when there is none"""
+        for text, name in self._bytes:
+            if text in content:
+                return name
+        return None

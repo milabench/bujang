@@ -228,6 +228,8 @@ class Reply:
     status: int = 200
     data: Any = None
     file: str | None = None
+    # the body itself, of type `media_type` (a file's content rewritten for an agent: secrets redacted)
+    content: bytes | None = None
     media_type: str = "application/json"
     # extra response headers (an artifact: its Content-Security-Policy)
     headers: dict | None = None

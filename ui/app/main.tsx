@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { ChakraProvider, createSystem, defaultConfig, Box, Button, Drawer, Flex, HStack, IconButton, Portal, Spinner, Text, VStack } from '@chakra-ui/react';
-import { LuCircleArrowUp, LuMenu, LuMoon, LuPanelLeftClose, LuPanelLeftOpen, LuSun } from 'react-icons/lu';
+import { LuBug, LuCircleArrowUp, LuMenu, LuMoon, LuPanelLeftClose, LuPanelLeftOpen, LuSun } from 'react-icons/lu';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { BujangOrganizerNav, BujangProjectsNav, BujangProvider, Tooltip, bujangNavItems, bujangRouteElements, createBujangPaths, getSettings, getUpdateCheck, installUpdate } from '../src';
@@ -47,6 +47,36 @@ function ColorModeToggle() {
     return (
         <IconButton aria-label={label} title={label} size="sm" variant="ghost" color="var(--color-text)" onClick={toggle}>
             {mode === 'dark' ? <LuSun /> : <LuMoon />}
+        </IconButton>
+    );
+}
+
+const ISSUES_URL = 'https://github.com/milabench/bujang/issues/new';
+
+/** Opens a new GitHub issue on the bujang repository, prefilled with the version, the page and the browser */
+function ReportIssueButton() {
+    const version = useVersion();
+    const location = useLocation();
+    const open = () => {
+        const body = [
+            '### What happened',
+            '',
+            '',
+            '### What did you expect',
+            '',
+            '',
+            '### Environment',
+            `* bujang: ${version ? `v${version}` : 'unknown'}`,
+            `* page: \`${location.pathname}${location.search}\``,
+            `* browser: ${navigator.userAgent}`,
+        ].join('\n');
+        const url = `${ISSUES_URL}?${new URLSearchParams({ body }).toString()}`;
+        window.open(url, '_blank', 'noopener,noreferrer');
+    };
+    const label = 'Report an issue on GitHub';
+    return (
+        <IconButton aria-label={label} title={label} size="sm" variant="ghost" color="var(--color-text)" onClick={open}>
+            <LuBug />
         </IconButton>
     );
 }
@@ -242,9 +272,10 @@ function Panel({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onTogg
                     <BujangOrganizerNav organizer="groups" collapsed={collapsed} onNavigate={onNavigate} />
                 </VStack>
             </Box>
-            <HStack justify={collapsed ? 'center' : 'flex-start'}>
+            <Flex direction={collapsed ? 'column' : 'row'} align="center" justify={collapsed ? 'center' : 'flex-start'} gap={1}>
                 <ColorModeToggle />
-            </HStack>
+                <ReportIssueButton />
+            </Flex>
         </Flex>
     );
 }

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bujang"
-version = "0.1.20"
+version = "0.1.21"
 description = "Slurm job management (jobs, pipelines, scheduled jobs, agent activity) as a reusable library"
 readme = "README.md"
 license = "MIT"
@@ -68,7 +68,7 @@ include = ["bujang*"]
 "bujang.cli.serve" = ["static/**/*"]
 "bujang.scripts" = ["*.sh"]
 # built-in profiles and the example scripts / pipelines (scripts/common/)
-"bujang" = ["defaults/*.yaml", "defaults/layouts/*.yaml", "defaults/scripts/**/*.sh", "defaults/scripts/**/*.json"]
+"bujang" = ["defaults/*.yaml", "defaults/*.md", "defaults/layouts/*.yaml", "defaults/scripts/**/*.sh", "defaults/scripts/**/*.json"]
 
 [tool.uv.sources]
 bujang-mila = { path = "contrib/bujang-mila", editable = true }

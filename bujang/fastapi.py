@@ -26,6 +26,8 @@ class JSONResponse(Response):
 
 
 def to_response(reply: Reply) -> Response:
+    if reply.content is not None:
+        return Response(reply.content, status_code=reply.status, media_type=reply.media_type, headers=reply.headers)
     if reply.file is not None:
         return FileResponse(reply.file, status_code=reply.status, media_type=reply.media_type, headers=reply.headers)
     return JSONResponse(reply.data, status_code=reply.status)

@@ -35,6 +35,9 @@ MAX_MESSAGE = 2000
 # requests not logged (relative to the API prefix): the agent routes log themselves,
 # secrets never reach the log
 UNLOGGED_PREFIXES = ("/agent/", "/secrets/")
+# routes an agent may not call: it may know the secret names (/secrets/list), not their values (a masked
+# preview gives away the first characters), nor change them
+AGENT_FORBIDDEN_PREFIXES = ("/secrets/test/", "/secrets/set", "/secrets/delete/")
 
 _lock = threading.Lock()
 _counter = 0

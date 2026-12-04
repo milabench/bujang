@@ -95,3 +95,48 @@ mi300a:
     - --cpus-per-task=24
     - --mem=100g
     - --gpus=mi300a:4
+
+# Debug: small, short jobs to iterate fast (they backfill quickly). The 5 min profiles are test jobs.
+debug:
+  description: debug - small, short jobs to iterate fast (1h, or 5 min test jobs)
+  profiles:
+    debug-cpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=4
+    - --mem=16G
+    - --time=1:00:00
+    debug-cpu-5min:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=4
+    - --mem=16G
+    - --time=0:05:00
+    debug-mig:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=5
+    - --mem=93G
+    - --gpus=h100_3g.40gb:1
+    - --time=1:00:00
+    debug-gpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=14
+    - --mem=250G
+    - --gpus=h100:1
+    - --time=1:00:00
+    debug-gpu-5min:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=14
+    - --mem=250G
+    - --gpus=h100:1
+    - --time=0:05:00
+    debug-2-gpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=28
+    - --mem=500G
+    - --gpus-per-node=h100:2
+    - --time=1:00:00

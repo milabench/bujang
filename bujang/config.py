@@ -22,21 +22,9 @@ def default_user_config_dir() -> str:
 
 
 # The MCP server's default instructions (the `mcp_instructions` setting replaces them)
-DEFAULT_MCP_INSTRUCTIONS = (
-    "Submit and monitor Slurm jobs on the clusters known to bujang. "
-    "A person watches what you do on the bujang Agent Activity page: call `log_note` to state your plan "
-    "before submitting, and your findings once jobs finish. Every action that changes something needs a "
-    "`reason`. Prefer existing templates and profiles (`list_templates`, `list_profiles(cluster)`) over "
-    "handwritten scripts. Jobs take minutes to hours: `wait_for_jobs` waits a few minutes for any of several "
-    "jobs; for longer, run the `bujang wait <ids>` command it gives as a background shell task and end your "
-    "turn, you are called back when a job finishes. Read logs with `job_logs(grep=...)` (the whole log) to find "
-    "errors without reading everything; results a job writes as data files (JSONL by default) are in `job_data`. "
-    "Set the experiment fields at submit time to group jobs together. "
-    "When you work inside a code repository registered as a bujang project (`list_projects`: compare its "
-    "`path` with your working directory), pass `project=<name>` to `submit_job` / `run_pipeline`: the job "
-    "folders are then linked into that repository. A project has its own scripts, pipelines and profiles, "
-    "named `<project>:<name>`"
-)
+DEFAULT_MCP_INSTRUCTIONS_FILE = os.path.join(os.path.dirname(__file__), "defaults", "instructions.md")
+with open(DEFAULT_MCP_INSTRUCTIONS_FILE, encoding="utf-8") as _f:
+    DEFAULT_MCP_INSTRUCTIONS = _f.read().strip()
 
 
 @dataclass
@@ -156,12 +144,13 @@ class BujangConfig:
     attachment_max_mb: float = 100
 
     # /jobs/<jr>/earlysync/<job_id>: rsync from the compute node while the job runs.
-    # Disabled unless the source is set. {batch_host}, {job_id} and {jr_job_id} are substituted, e.g.
-    #   early_sync_source = "/tmp/{job_id}/output/"
+    # {batch_host}, {job_id} and {jr_job_id} are substituted. The source is by default output/ of the
+    # $BUJANG_TMP_DIR of the job (/tmp/$SLURM_JOB_ID), where the scripts write their results before moving
+    # them to $BUJANG_OUTPUT_DIR at the end; None / "": disabled.
     #   early_sync_host   = "{batch_host}.cluster.example.org"  (None: srun in the job, from the login node)
     # A cluster can have its own (early_sync_host, early_sync_source of its spec).
     early_sync_host: str | None = None
-    early_sync_source: str | None = None
+    early_sync_source: str | None = "/tmp/{job_id}/output/"
     # Sub folder of the job folder receiving the early sync (output/: the results of a job)
     early_sync_target: str = "output"
     # Seconds the early sync may take (one rsync from the compute node, the page waits for it)

@@ -520,7 +520,8 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                     description: result.error
                         || 'Could not sync job results early. Job may not be running or compute node unavailable.',
                     type: 'warning',
-                    duration: 5000,
+                    // long enough to read the rsync error
+                    duration: 15000,
                 });
             }
         } catch (error) {

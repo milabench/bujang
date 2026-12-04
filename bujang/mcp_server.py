@@ -497,6 +497,15 @@ def _group_profiles(profiles) -> dict:
 
 
 @tool
+def list_secrets() -> list[str]:
+    """Names of the secrets a script may use as `{{ secrets.NAME }}` (replaced when the job is submitted).
+
+    You get the names only, never the values: everything bujang returns to you (logs, scripts, data) has
+    the values replaced by `{{ secrets.NAME }}`, and a name not in this list does not resolve."""
+    return _get("/secrets/list", "list_secrets")
+
+
+@tool
 def list_templates() -> Any:
     """Slurm script templates (slurm/<cluster>/*.sh), usable as `template` in submit_job"""
     return _get("/templates", "list_templates")

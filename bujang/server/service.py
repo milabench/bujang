@@ -44,7 +44,7 @@ from . import janitor as J
 from . import migration, overview
 from . import periodic as P
 from . import slurm as S
-from .agent import AgentLog, read_tag, write_json
+from .agent import AGENT_FORBIDDEN_PREFIXES, AgentLog, read_tag, write_json
 from .cache import SimpleCache
 from .commands import LOCAL, CommandRunner
 from .fakeslurm_api import FakeSlurmServer
@@ -56,7 +56,15 @@ from .pipeline import JobNode, Pipeline, Scheduler, resolve_label, script_argume
 from .projects import Projects, split_scope
 from .routes import ROUTES, Reply, RequestInfo, Route
 from .scheduled import CHECKER_JOB_ID, ScheduledJobs
-from .secrets import SECRET_NAME, SecretStore, create_default_store, mask_value, resolve_secrets
+from .secrets import (
+    SECRET_NAME,
+    Redactor,
+    SecretStore,
+    agent_scope,
+    create_default_store,
+    mask_value,
+    resolve_secrets,
+)
 from .settings import SettingsService
 from .slurm import ClusterContext
 from .sources import DEFAULTS_DIR, ConfigSource, MergedConfig, collect_sources, resolve_clusters
@@ -2129,16 +2137,22 @@ class Bujang:
         if route.request:
             kwargs["request"] = request
 
-        with self.use_cluster(jr_job_id=params.get("jr_job_id"), name=query.get("cluster")):
-            try:
-                result = getattr(self, route.handler)(**kwargs)
-            except BujangError as err:
-                result = (err.payload, err.status_code)
-            except Exception as err:
-                traceback.print_exc()
-                result = ({"error": str(err)}, 500)
+        is_agent = self.agent.is_agent_request(request.headers)
+        with self.use_cluster(jr_job_id=params.get("jr_job_id"), name=query.get("cluster")), agent_scope(is_agent):
+            if is_agent and route.path.startswith(AGENT_FORBIDDEN_PREFIXES):
+                result = ({"error": "agents may list the secret names (/secrets/list), nothing else"}, 403)
+            else:
+                try:
+                    result = getattr(self, route.handler)(**kwargs)
+                except BujangError as err:
+                    result = (err.payload, err.status_code)
+                except Exception as err:
+                    traceback.print_exc()
+                    result = ({"error": str(err)}, 500)
 
             reply = to_reply(result)
+            if is_agent:
+                reply = self._redact_for_agent(reply)
             slow = float(self.config.slow_request_seconds or 0)
             if slow > 0 and time.time() - request.started >= slow:
                 cluster = self._cluster.get() or self.default_cluster
@@ -2156,6 +2170,32 @@ class Bujang:
                 if data.get("run_id"):
                     # steps already submitted (wait=True); else _persist_pipeline_run tags them
                     self._tag_run_steps(data["run_id"])
+        return reply
+
+    def _redact_for_agent(self, reply: Reply) -> Reply:
+        """The reply without any secret value (nor its usual encodings): an agent knows the secret names,
+        never their values. JSON and text are rewritten; a binary file holding a secret is refused."""
+        redactor = Redactor.of(self.secret_store)
+        if not redactor:
+            return reply
+        if reply.file is None:
+            return dataclasses.replace(reply, data=redactor.data(reply.data))
+        try:
+            with open(reply.file, "rb") as fp:
+                content = fp.read()
+        except OSError:
+            return reply
+        media = reply.media_type
+        textual = reply.is_json or media.startswith("text/") or media.endswith(("xml", "/javascript", "/csv"))
+        if textual:
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                textual = False
+        if textual:
+            return dataclasses.replace(reply, file=None, content=redactor.text(text).encode("utf-8"))
+        if name := redactor.found_in_bytes(content):
+            return Reply(status=403, data={"error": f"this file holds the value of the secret {name}"})
         return reply
 
     #
@@ -2656,8 +2696,14 @@ class Bujang:
         cluster = self.current_cluster()
         host_template = cluster.early_sync_host or self.config.early_sync_host
         source_template = cluster.early_sync_source or self.config.early_sync_source
-        if not source_template or cluster.is_local:
-            return {"status": "notok"}
+        if cluster.is_local:
+            return {"status": "notok", "error": f"{cluster.name} runs on this machine: the results are already here"}
+        if not source_template:
+            return {
+                "status": "notok",
+                "error": f"Early sync is not set up for {cluster.name}: set early_sync_source (and early_sync_host to "
+                "rsync straight from the compute node) in its cluster config",
+            }
 
         # these end up in a command line on the cluster
         if not re.fullmatch(r"\d+(_\d+)?", str(job_id)):
@@ -2706,7 +2752,19 @@ class Bujang:
             }
         if "pam_slurm_adopt" in stderr:
             return {"status": "notok", "error": f"The job is no longer running on {node}: {stderr[-300:]}"}
-        return {"status": "notok", "error": stderr[-500:] or None}
+        how = f"rsync from {remote}:{source}" + (f" (srun in job {job_id} on {node})" if not host_template else "")
+        if result.get("busy"):
+            return {"status": "notok", "error": f"{how}: {stderr}"}
+        if result.get("timed_out"):
+            return {
+                "status": "notok",
+                "error": f"{how} timed out after {self.config.early_sync_timeout}s: is {node} reachable "
+                f"(ssh {remote}), are the results big? {stderr[-300:]}".strip(),
+            }
+        return {
+            "status": "notok",
+            "error": f"{how} failed (exit code {result.get('returncode')}): {stderr[-500:] or 'no error output'}",
+        }
 
     def submit(self, body=None):
         """Submit a new Slurm job"""
@@ -3922,7 +3980,10 @@ class Bujang:
             "template": template,
             "started": time.time(),
         }
-        thread = threading.Thread(target=self._submit_pipeline, args=(pipeline,), daemon=True)
+        # the agent scope of the request goes with it (an agent's steps use the listed secrets only)
+        thread = threading.Thread(
+            target=contextvars.copy_context().run, args=(self._submit_pipeline, pipeline), daemon=True
+        )
         thread.start()
         if wait:
             thread.join()

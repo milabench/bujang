@@ -67,6 +67,47 @@ cpu:
     - --cpus-per-task=64
     - --mem=0
 
+# Debug: short jobs to iterate fast. Whole nodes only (4 H100), so a debug GPU job is still a full
+# node, just short. Jobs run at least 1h, except test jobs of at most 5 min (debug-*-5min).
+debug:
+  description: debug - short jobs to iterate fast (whole nodes only; 1h, or 5 min test jobs)
+  profiles:
+    debug-cpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=64
+    - --mem=0
+    - --time=1:00:00
+    debug-4-gpu:
+    - --partition=gpubase_bynode_b3
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=48
+    - --mem=0
+    - --gpus-per-node=h100:4
+    - --time=1:00:00
+    - --export=ALL,MILABENCH_SIZER_AUTO=0
+    debug-4-gpu-5min:
+    - --partition=gpubase_bynode_b3
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=48
+    - --mem=0
+    - --gpus-per-node=h100:4
+    - --time=0:05:00
+    - --export=ALL,MILABENCH_SIZER_AUTO=0
+    debug-2x4-gpu:
+    - --partition=gpubase_bynode_b3
+    - --nodes=2
+    - --ntasks=2
+    - --ntasks-per-node=1
+    - --cpus-per-task=48
+    - --mem=0
+    - --gpus-per-task=4
+    - --exclusive
+    - --time=1:00:00
+    - --export=ALL,MILABENCH_SIZER_AUTO=0
+
 # Fake data mover: the login node, under its own ssh alias (tamia-dm, see ssh_config: same host,
 # same ControlMaster connection). Tamia has no data mover node and its compute nodes no
 # internet, so the steps that download (git clone, pip install, dataset fetch) run here, as an ssh

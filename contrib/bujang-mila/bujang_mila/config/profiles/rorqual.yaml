@@ -91,6 +91,52 @@ gpu:
     - --mem=46G
     - --gpus=h100_3g.40gb:1
 
+# Debug: small, short jobs to iterate fast (they backfill quickly). Alliance jobs run at least 1h,
+# except test jobs of at most 5 min (the debug-*-5min profiles).
+debug:
+  description: debug - small, short jobs to iterate fast (1h, or 5 min test jobs)
+  profiles:
+    debug-cpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=4
+    - --mem=16G
+    - --time=1:00:00
+    debug-cpu-5min:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=4
+    - --mem=16G
+    - --time=0:05:00
+    debug-mig:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=6
+    - --mem=46G
+    - --gpus=h100_3g.40gb:1
+    - --time=1:00:00
+    debug-gpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=16
+    - --mem=124G
+    - --gpus=h100:1
+    - --time=1:00:00
+    debug-gpu-5min:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=16
+    - --mem=124G
+    - --gpus=h100:1
+    - --time=0:05:00
+    debug-2-gpu:
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=32
+    - --mem=249G
+    - --gpus-per-node=h100:2
+    - --time=1:00:00
+
 # Fake data mover: the login node, under its own ssh alias (rorqual-dm, see ssh_config: same host,
 # same ControlMaster connection). Rorqual has no data mover node and its compute nodes no
 # internet, so the steps that download (git clone, pip install, dataset fetch) run here, as an ssh

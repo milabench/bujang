@@ -23,6 +23,10 @@ import {
     getAgentSessions,
     getSettings,
     getSlurmClusters,
+    getSlurmJobStderrFull,
+    getSlurmJobStderrSize,
+    getSlurmJobStdoutFull,
+    getSlurmJobStdoutSize,
     getSlurmJobStatusSimple,
     getSlurmPersistedJobs,
     getSlurmProfiles,
@@ -36,6 +40,7 @@ import type { AgentSession, ApiError, PersitedJobInfo, SettingsInfo, SlurmJobSub
 import { LinkableCard, Steps } from '../components/LinkableCard';
 import { MasterBadge, SSH_CONNECTIONS_KEY, SshConnectDialog, isConnected, useSshConnectGate } from '../components/SshConnectDialog';
 import { McpHelp } from './AgentActivityView';
+import { LogDisplay } from './LogDisplay';
 import { FoldersCard, SecretsCard, SETTINGS_KEY, SshCard } from './SettingsView';
 import { useBujangPaths } from '../context';
 import { usePageTitle } from '../hooks/usePageTitle';
@@ -209,6 +214,14 @@ const ConnectStep: React.FC<{ connections?: SshConnections; isLoading: boolean }
 
 const FIRST_TEMPLATE = 'hello_world.sh';
 const DONE_STATES = ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'OUT_OF_MEMORY', 'NODE_FAIL'];
+/** How often the logs of the first job are fetched again while it runs (each fetch rsyncs the job folder) */
+const FIRST_JOB_LOG_REFRESH = 10000;
+
+const formatFileSize = (bytes: number): string => {
+    if (bytes === 0) return '0 B';
+    const i = Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024)));
+    return `${parseFloat((bytes / Math.pow(1024, i)).toFixed(1))} ${['B', 'KB', 'MB', 'GB'][i]}`;
+};
 
 const FirstJobStep: React.FC<{ info: SettingsInfo; jobCount?: number }> = ({ info, jobCount }) => {
     const paths = useBujangPaths();
@@ -262,6 +275,8 @@ const FirstJobStep: React.FC<{ info: SettingsInfo; jobCount?: number }> = ({ inf
         enabled: !!submitted?.jr_job_id && !!submitted?.job_id,
         refetchInterval: (q) => (q.state.data && DONE_STATES.some(s => q.state.data!.status.toUpperCase().startsWith(s)) ? false : 5000),
     });
+    const finished = !!status && DONE_STATES.some(s => status.status.toUpperCase().startsWith(s));
+    const started = !!status && !status.status.toUpperCase().startsWith('PENDING');
 
     const go = () => {
         const sbatch_args = choices.find(p => p.name === profile)?.sbatch_args || [];
@@ -329,10 +344,33 @@ const FirstJobStep: React.FC<{ info: SettingsInfo; jobCount?: number }> = ({ inf
                             {status ? <Badge colorPalette={status.status.toUpperCase().startsWith('COMPLETED') ? 'green' : 'blue'}>{status.status}</Badge> : <Spinner size="xs" />}
                             {submitted.jr_job_id && (
                                 <Link asChild color="var(--color-link, var(--color-primary))">
-                                    <RouterLink to={paths.jobDetails(submitted.job_id || 0, submitted.jr_job_id)}>open the job</RouterLink>
+                                    <RouterLink to={paths.jobLogs(submitted.job_id || 0, submitted.jr_job_id)}>open the job logs</RouterLink>
                                 </Link>
                             )}
                         </HStack>
+                    )}
+                    {submitted.success !== false && !submitted.error && submitted.jr_job_id && (
+                        started ? (
+                            <Grid templateColumns={{ base: '1fr', lg: '1fr 1fr' }} gap={3} mt={3}>
+                                {(['stdout', 'stderr'] as const).map(kind => (
+                                    <Box key={kind} h="280px" display="flex" flexDirection="column">
+                                        <LogDisplay
+                                            logType={kind}
+                                            jrJobId={submitted.jr_job_id!}
+                                            isJobFinished={finished}
+                                            formatFileSize={formatFileSize}
+                                            fetchLogData={kind === 'stdout' ? getSlurmJobStdoutFull : getSlurmJobStderrFull}
+                                            getSlurmJobLogSize={kind === 'stdout' ? getSlurmJobStdoutSize : getSlurmJobStderrSize}
+                                            refreshInterval={FIRST_JOB_LOG_REFRESH}
+                                        />
+                                    </Box>
+                                ))}
+                            </Grid>
+                        ) : (
+                            <Text fontSize="sm" color="var(--color-text-muted)" mt={2}>
+                                The logs show up here once the job starts.
+                            </Text>
+                        )
                     )}
                 </Box>
             )}

@@ -7,9 +7,9 @@ code is `Bujang._submit_slurm` (`bujang/server/service.py`); ssh steps of a pipe
 
 ```
  submit page / API / MCP / scheduler / pipeline
-        │  POST /submit {cluster, script, sbatch_args | profile fields, files, label, experiment}
+        │  POST /submit {cluster, script, sbatch_args | profile fields, files, label, experiment, project}
         ▼
- 1. check        placeholders, experiment name                       400 on error
+ 1. check        placeholders, experiment name, registered project   400 on error
  2. name         job id <job name>_<8 random>; the label, if any, resolved
  3. sbatch args  profile fields or sbatch_args, + dependency, --job-name, --comment, --output/--error
  4. resolve      {{ secrets.NAME }} → values;  # {START} / # {END} → bujang's blocks

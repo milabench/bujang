@@ -52,7 +52,7 @@ def test_builtin_organizers_link_jobs(tmp_path):
 
     # nothing to do the second time
     empty = {"added": [], "removed": []}
-    assert org.sync() == {"clusters": empty, "experiments": empty, "groups": empty}
+    assert org.sync() == {"clusters": empty, "experiments": empty, "groups": empty, "projects": empty}
 
 
 def test_sync_removes_stale_links_and_keeps_other_files(tmp_path):
@@ -382,6 +382,7 @@ def test_organizer_groups_route(bujang, runner):
         },
         {"name": "experiments", "groups": [{"value": "e1", "jobs": sorted([a, b])}]},
         {"name": "groups", "groups": []},
+        {"name": "projects", "groups": []},
     ]
 
 

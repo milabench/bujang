@@ -46,6 +46,13 @@ class ClusterContext:
     login_host: str = None
     # Give the compute nodes internet through an ssh SOCKS proxy to the login node
     proxy: bool = False
+    # Whether the compute nodes reach the internet by themselves (None: not stated). Without it, a
+    # job that downloads (pip install, datasets, git clone) needs a step on `datamover` before it
+    # (or `proxy`)
+    internet: bool = None
+    # Profile (<cluster>/<group>/<profile>, an ssh step) for the steps that need the internet when
+    # the compute nodes have none: install, download, dataset prep
+    datamover: str = None
     # Public hostname of the login node, informational
     login: str = None
     # {name: profile | group}, see cluster_profiles
@@ -92,6 +99,8 @@ def clusters_from_dict(
             # a local job runs its epilogue here, it has the internet of this machine
             login_host=LOCAL if local else spec.get("login_host"),
             proxy=False if local else bool(spec.get("proxy", False)),
+            internet=spec.get("internet"),
+            datamover=spec.get("datamover"),
             early_sync_host=spec.get("early_sync_host"),
             early_sync_source=spec.get("early_sync_source"),
         )
@@ -178,6 +187,15 @@ def parse_comment(comment, results=None):
 
 def validate_slurm_job_id(s_job_id):
     return int(s_job_id)
+
+
+# squeue reasons of a held job (scontrol release lifts JobHeldUser, JobHeldAdmin needs an admin)
+HELD_REASONS = ("JobHeldUser", "JobHeldAdmin")
+
+
+def strip_hold(cmd: str) -> str:
+    """`cmd` (an sbatch command line) without --hold / -H"""
+    return re.sub(r"(?<!\S)(?:--hold|-H)(?!\S)", "", cmd)
 
 
 def parse_sbatch_args(sbatch_args):

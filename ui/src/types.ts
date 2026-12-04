@@ -184,6 +184,10 @@ export interface SlurmClusterStatus {
 
 export interface SlurmJobStatusResponse {
     status: string;
+    /** pending jobs: the squeue reason (JobHeldUser, Dependency, Resources, ...) */
+    reason?: string;
+    /** pending and held (--hold): waits for `scontrol release` */
+    held?: boolean;
 }
 
 export interface SlurmJobAccounting {
@@ -918,6 +922,41 @@ export interface OrganizerGroups {
     name: string;
     groups: { value: string; jobs: string[] }[];
 }
+
+/** A code repository registered as a project: its jobs are linked into `target` (GET /projects) */
+export interface Project {
+    name: string;
+    /** the repository on the machine of the bujang server */
+    path: string;
+    /** folder inside the repository, relative ("bujang") */
+    folder: string;
+    /** path/folder: where the job links are */
+    target: string;
+    created: number | null;
+    /** the repository folder exists */
+    exists: boolean;
+    /** it is a git repository */
+    git: boolean;
+    /** jobs tagged for the project (runs and their steps) */
+    jobs: number;
+    /** links in the repository folder */
+    links: number;
+}
+
+export interface ProjectsInfo {
+    projects: Project[];
+    /** folder used when a registration gives none (the `project_folder` setting) */
+    default_folder: string;
+    /** false: the `projects` organizer is not loaded (the `organizers` setting), nothing is linked */
+    enabled: boolean;
+    /** registering and removing need a server that allows edits (settings_writable) */
+    writable: boolean;
+    /** script argument that tags a job too (export BUJANG_PROJECT=<name>) */
+    argument: string;
+}
+
+/** POST /projects/sync: per project, the links added and removed (or the error) */
+export type ProjectsSyncReport = Record<string, { added?: string[]; removed?: string[]; error?: string }>;
 
 /** GET /jobs/<jr>/artifacts: the files of the artifact folders of a job (output/, runs/, results/) */
 export interface JobArtifacts {

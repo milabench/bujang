@@ -41,6 +41,8 @@ clusters:
     ssh: mycluster                    # host alias in ~/.ssh/config (default: the cluster name); `local`: this machine
     remote_folder: ~/scratch/bujang   # job folders on the cluster (default: the `workdir` setting)
     proxy: true                       # compute nodes reach the internet through an ssh SOCKS proxy to the login node
+    internet: false                   # whether the compute nodes reach the internet (agents structure their jobs on it)
+    datamover: mycluster/datamover/datamover  # ssh-step profile for downloads / installs when `internet: false`
     login_host: login-1               # hostname the compute nodes ssh back to (default: $SLURM_SUBMIT_HOST); `local`: none
     login: mycluster.example.org      # public login hostname, shown only
     early_sync_source: "/tmp/{job_id}/output/"   # this cluster's early_sync_source / early_sync_host (see Settings)
@@ -164,7 +166,9 @@ environment variable. The common ones:
 | `early_sync_timeout` | `300` | seconds the early sync (compute node → this machine) may take |
 | `attachment_max_mb` | `100` | files attached to a submission, in all, `0`: no limit |
 | `experiment_argument` | `EXPERIMENT` | script argument that names the experiment of a job |
-| `organizers` | `clusters`, `experiments`, then the plugins' | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
+| `project_argument` | `BUJANG_PROJECT` | script argument that names the project of a job, see [Projects](JOB_FOLDER.md#projects-jobs-linked-into-a-code-repository) |
+| `project_folder` | `bujang` | folder made inside a registered repository for the links to its jobs (the default of the Projects page) |
+| `organizers` | `clusters`, `experiments`, `groups`, `projects`, then the plugins' | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
 | `artifact_dirs` | `output`, `runs`, `results` | job sub-folders the UI may serve |
 | `secrets_dir` | the job folder | where `secrets.toml` / `.secrets` live |
 

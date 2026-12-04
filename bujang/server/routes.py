@@ -62,6 +62,7 @@ ROUTES: list[Route] = [
     Route("GET", "/jobs/{jr_job_id}/earlysync/{job_id}", "early_sync"),
     Route("POST", "/submit", "submit", body=True),
     Route("POST", "/cancel/{job_id}", "cancel", query=("cluster",)),
+    Route("POST", "/release/{job_id}", "release", query=("cluster",)),
     Route("GET", "/jobs/{jr_job_id}/acc/{job_id}", "job_acc"),
     Route("GET", "/jobs/{jr_job_id}/info/{job_id}", "job_info"),
     Route("GET", "/jobs/{jr_job_id}/status/{job_id:int}", "job_status"),
@@ -133,6 +134,11 @@ ROUTES: list[Route] = [
     Route("POST", "/janitor/prune", "janitor_prune"),
     # Organizers: the views of jobs/ (clusters/, experiments/, ...) and the jobs under each value
     Route("GET", "/organizers", "organizers_list"),
+    # Projects: registered code repositories, their jobs linked into <repo>/<folder>/ (writes: settings_writable)
+    Route("GET", "/projects", "projects_list"),
+    Route("POST", "/projects/sync", "projects_sync", body=True),
+    Route("POST", "/projects", "projects_register", body=True, request=True),
+    Route("DELETE", "/projects/{name}", "projects_remove"),
     # Update check (PyPI, once a day) and self-update (403 unless settings_writable)
     Route("GET", "/update", "update_check", query=("force",)),
     Route("POST", "/update", "update_install", request=True),

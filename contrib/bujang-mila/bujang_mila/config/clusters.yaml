@@ -3,6 +3,13 @@
 #   ssh            ssh config host name (~/.ssh/config)
 #   remote_folder  where bujang stores its job folders on the cluster
 #   local_folder   relative to the bujang local cache
+#   internet       whether the compute nodes reach the internet by themselves. false: a job that
+#                  downloads (pip install, datasets, git clone) does it first in an ssh step on
+#                  `datamover` (or through `proxy`), then runs offline on the compute nodes
+#   datamover      the ssh-step profile for those downloads / installs (internet: false only).
+#                  A real data mover node where the cluster has one (trillium), otherwise the
+#                  login node under its own ssh alias (<cluster>-dm, see ssh_config): agents may
+#                  not use the login alias itself, only this one
 #   proxy          give compute nodes internet through an ssh SOCKS proxy to the login node
 #   login_host     hostname compute nodes use to ssh back to the login node
 #                  (default: $SLURM_SUBMIT_HOST)
@@ -12,6 +19,7 @@ mila:
   ssh: mila
   remote_folder: ~/scratch/jobrunner
   local_folder: .
+  internet: true
   proxy: false
   profiles: profiles/mila.yaml
   scripts: scripts/mila
@@ -21,7 +29,8 @@ rorqual:
   login: rorqual.alliancecan.ca
   remote_folder: ~/links/scratch/jobrunner
   local_folder: .
-  # compute nodes have no internet access, tunnel through the login node
+  internet: false
+  datamover: rorqual/datamover/datamover
   proxy: true
   profiles: profiles/rorqual.yaml
   scripts: scripts/rorqual
@@ -31,7 +40,7 @@ fir:
   login: fir.alliancecan.ca
   remote_folder: ~/scratch/jobrunner
   local_folder: .
-  # compute nodes have full internet access
+  internet: true
   proxy: false
   profiles: profiles/fir.yaml
 
@@ -40,7 +49,8 @@ tamia:
   login: tamia.alliancecan.ca
   remote_folder: ~/scratch/jobrunner   # TODO: confirm the scratch path, the wiki does not state it
   local_folder: .
-  # compute nodes have no internet access, tunnel through the login node
+  internet: false
+  datamover: tamia/datamover/datamover
   proxy: true
   profiles: profiles/tamia.yaml
   scripts: scripts/tamia
@@ -51,7 +61,8 @@ trillium:
   login: trillium.alliancecan.ca
   remote_folder: ~/links/scratch/jobrunner
   local_folder: .
-  # compute nodes have no internet access, tunnel through the login node
+  internet: false
+  datamover: trillium/datamover/datamover
   proxy: true
   profiles: profiles/trillium.yaml
   scripts: scripts/trillium
@@ -61,6 +72,8 @@ trillium-gpu:
   login: trillium-gpu.alliancecan.ca
   remote_folder: ~/links/scratch/jobrunner
   local_folder: .
+  internet: false
+  datamover: trillium-gpu/datamover/datamover
   proxy: true
   profiles: profiles/trillium-gpu.yaml
   scripts: scripts/trillium-gpu
@@ -70,7 +83,7 @@ nibi:
   login: nibi.alliancecan.ca
   remote_folder: ~/links/scratch/jobrunner
   local_folder: .
-  # compute nodes have full internet access
+  internet: true
   proxy: false
   profiles: profiles/nibi.yaml
 
@@ -79,8 +92,10 @@ lynx:
   login: lynx1.lynx.stacc.site
   remote_folder: ~/myscratch/jobrunner   # = $SCRATCH/jobrunner, temporary: $SCRATCH overridden in ~/.bashrc on lynx
   local_folder: .
-  # compute nodes have no internet; the lynx scripts run fully offline (everything is installed /
-  # prepared on the login node), so no SOCKS tunnel to the login node
+  # the lynx scripts run fully offline (everything is installed / prepared on the datamover),
+  # so no SOCKS tunnel to the login node
+  internet: false
+  datamover: lynx/datamover/datamover
   proxy: false
   profiles: profiles/lynx.yaml
   scripts: scripts/lynx

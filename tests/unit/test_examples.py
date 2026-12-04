@@ -358,12 +358,22 @@ def test_sweep_pipeline_graph(tmp_path):
 MILA_PIPELINES = sorted(p.stem for p in (_mila_scripts() or Path("/nonexistent")).rglob("pipeline/*.json"))
 # the script of every cluster example, and its pipelines: the setup (PREPARE=1) where there is internet, then the job
 MNIST_SCRIPT = "mnist_example.sh"
-# clusters whose compute nodes have no internet: a setup on the login node or the data mover first
-OFFLINE_CLUSTERS = {"rorqual": "gpu", "tamia": "gpu", "trillium-gpu": "gpu", "trillium": "cpu", "lynx": "gpu"}
-# with a proxy pipeline too (the setup as a Slurm job through the SOCKS proxy)
-PROXY_CLUSTERS = ["rorqual", "tamia", "trillium-gpu", "lynx"]
-# clusters with internet and a split pipeline anyway: the setup in a CPU job, then the training on a GPU
-SPLIT_CLUSTERS = ["mila"]
+# one <cluster>_mnist_example pipeline per cluster, never a setup on the login node. The setup:
+#   cpu        a CPU job, the compute nodes have internet
+#   proxy      a CPU job with the SOCKS proxy to the login node, the compute nodes have no internet
+#   datamover  an ssh step on a data mover node
+SETUP = {
+    "mila": "cpu",
+    "fir": "cpu",
+    "nibi": "cpu",
+    "lynx": "proxy",
+    "rorqual": "proxy",
+    "tamia": "proxy",
+    "trillium": "datamover",
+    "trillium-gpu": "datamover",
+}
+# the ssh aliases of the login nodes (the fake data movers included): no example step runs there
+LOGIN_ALIASES = {"lynx", "lynx-dm", "rorqual", "rorqual-dm", "tamia", "tamia-dm", "fir", "nibi", "mila"}
 
 
 def _asks_gpu(sbatch_args) -> bool:
@@ -376,41 +386,39 @@ def test_mila_pipeline_graph(tmp_path, name):
     bujang = _bujang(tmp_path, plugins=["mila"])
     pipeline, scheduler = _schedule(bujang, name)
 
-    cluster, kind, _ = name.rsplit("_", 2)
+    cluster = name.removesuffix("_mnist_example")
+    kind = SETUP[cluster]
     steps = [job for _, job in pipeline.step_links()]
     assert len(steps) == 2
     assert {job.cluster for job in steps} == {cluster}
     assert steps[1].after == [steps[0].step]
     assert [job.script for job in steps] == [MNIST_SCRIPT] * 2
     assert steps[0].env == {"PREPARE": "1"} and "PREPARE" not in steps[1].env
+    assert [job.label for job in steps] == ["mnist prepare", "mnist train epochs={EPOCHS} bs={BATCH_SIZE}"]
 
     job = scheduler.slurm[-1]
     assert _asks_gpu(job["sbatch_args"]) == (cluster != "trillium")
+    # the labels are resolved with the arguments of each step, into the submitted scripts
+    assert "\nexport BUJANG_JOB_LABEL='mnist train epochs=1 bs=64'\n" in job["script"]
 
-    if kind in ("gpu", "cpu"):
-        assert kind == OFFLINE_CLUSTERS[cluster]
+    if kind == "datamover":
         assert job["proxy"] is False
-        # the setup on the login node or the data mover, the job held until it succeeds
+        # the setup on the data mover, the job held until it succeeds
         assert len(scheduler.ssh) == 1 and scheduler.slurm == [job]
         (setup,) = scheduler.ssh
         assert setup["pipeline_step"] == steps[0].step
         assert job["hold"] is True and job["dependency"] == []
         assert setup["release"] == [f"{scheduler_job_id(scheduler, job)}:"]
-        assert setup["host"] in _ssh_aliases()
+        assert setup["host"] in _ssh_aliases() - LOGIN_ALIASES
     else:
-        # only slurm jobs
+        # only slurm jobs, the setup on a CPU node
         assert scheduler.ssh == []
         assert [s["dependency"] for s in scheduler.slurm] == [[], [("afterok", "1001")]]
         setup = scheduler.slurm[0]
-        if kind == "split":
-            # the setup on a CPU partition
-            assert cluster in SPLIT_CLUSTERS
-            assert not _asks_gpu(setup["sbatch_args"])
-            assert any(a.startswith("--partition=") and a.endswith("-cpu") for a in setup["sbatch_args"])
-        else:
-            # the setup with the SOCKS proxy
-            assert kind == "proxy" and cluster in PROXY_CLUSTERS
+        assert not _asks_gpu(setup["sbatch_args"])
+        if kind == "proxy":
             assert [s.get("proxy") for s in scheduler.slurm] == [True, False]
+    assert "\nexport BUJANG_JOB_LABEL='mnist prepare'\n" in setup["script"]
 
     # "env" is written into the arguments of the submitted scripts
     for step, submitted in zip(steps, (setup["script"], job["script"])):
@@ -438,9 +446,7 @@ def test_mila_clusters_share_one_example(tmp_path):
     assert [str(p.relative_to(root)) for p in root.rglob("*.sh")] == [f"common/{MNIST_SCRIPT}"]
     bujang = _bujang(tmp_path, plugins=["mila"])
     assert MNIST_SCRIPT in bujang.templates_list()
-    expected = {f"{cluster}_{kind}_example" for cluster, kind in OFFLINE_CLUSTERS.items()}
-    expected |= {f"{cluster}_proxy_example" for cluster in PROXY_CLUSTERS}
-    expected |= {f"{cluster}_split_example" for cluster in SPLIT_CLUSTERS}
+    expected = {f"{cluster}_mnist_example" for cluster in SETUP}
     assert expected == set(MILA_PIPELINES) <= set(bujang.pipeline_list())
 
 

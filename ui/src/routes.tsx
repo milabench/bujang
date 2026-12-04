@@ -8,6 +8,7 @@ import { JobDetailsView } from './views/JobDetails';
 import { JobLogsView } from './views/JobLogs';
 import { PipelineDetailsView, PipelinesView } from './views/PipelinesView';
 import { ScheduledJobsView } from './views/ScheduledJobsView';
+import { ProjectsView } from './views/ProjectsView';
 import { AgentActivityView } from './views/AgentActivityView';
 import { SettingsView } from './views/SettingsView';
 import { JanitorView } from './views/JanitorView';
@@ -35,6 +36,7 @@ const elements: Record<BujangView, () => React.ReactElement> = {
     pipelines: () => <PipelinesView />,
     pipelineDetails: () => <PipelineDetailsView />,
     scheduled: () => <ScheduledJobsView />,
+    projects: () => <ProjectsView />,
     agent: () => <AgentActivityView />,
     janitor: () => <JanitorView />,
     setup: () => <SetupView />,
@@ -44,7 +46,7 @@ const elements: Record<BujangView, () => React.ReactElement> = {
 /**
  * Route objects for the default bujang URL layout under `basePath`:
  * /jobs, /jobs/submit, /jobrunner/:slurmJobId/:jrJobId, /joblogs/:slurmJobId/:jrJobId,
- * /pipelines, /pipelines/:pipelineName, /scheduled, /agent, /janitor, /setup, /settings.
+ * /pipelines, /pipelines/:pipelineName, /scheduled, /projects, /agent, /janitor, /setup, /settings.
  */
 export function bujangRoutes(options: BujangRoutesOptions = {}): BujangRouteObject[] {
     const base = normalizeBasePath(options.basePath);

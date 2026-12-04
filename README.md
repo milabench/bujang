@@ -9,6 +9,12 @@ uv tool install bujang
 bujang init && bujang serve      # http://127.0.0.1:8765: UI + API + MCP endpoint
 ```
 
+Or as a systemd user service that updates itself:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash
+```
+
 The only requirement: `ssh <cluster>` works without a prompt (keys, an agent, or a
 ControlMaster for clusters with MFA).
 

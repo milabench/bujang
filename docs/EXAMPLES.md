@@ -55,18 +55,22 @@ The resources come from the profile picked at submission; the script has no part
 
 Arguments: `EPOCHS`, `BATCH_SIZE`, `LEARNING_RATE`, `DRY_RUN`, `PREPARE` (1: the setup only).
 
-Alone, the script works where the job has internet (mila, fir, nibi). Elsewhere run a pipeline: the
-same script with `PREPARE=1` where there is internet, then again for the training, in the same workspace
-(`"proxy": false`: it needs no internet).
+Alone, the script works where the job has internet (mila, fir, nibi). Every cluster has a
+`<cluster>_mnist_example` pipeline: the same script with `PREPARE=1` where there is internet, then again for
+the training, in the same workspace (`"proxy": false`: it needs no internet). The setup never runs on a login
+node: it is a CPU job where the compute nodes have internet, a CPU job through the SOCKS proxy where they
+have not, or an ssh step on a data mover node where the cluster has one.
 
-| Pipeline | Setup step | Training step |
+| Pipeline | Setup step (`mnist prepare`) | Training step (`mnist train epochs={EPOCHS} bs={BATCH_SIZE}`) |
 |---|---|---|
-| `<cluster>_gpu_example` (rorqual, tamia, lynx) | ssh step on the login node (`<cluster>/login/login`) | a GPU |
-| `trillium-gpu_gpu_example` | ssh step on the data mover (`trillium-gpu/datamover/datamover`, host `tri-dm1`) | a GPU |
-| `trillium_cpu_example` | ssh step on the data mover (`trillium/datamover/datamover`) | the CPU |
-| `<cluster>_proxy_example` (rorqual, tamia, trillium-gpu, lynx) | a Slurm job with `"proxy": true`: an ssh SOCKS tunnel to the login node | a GPU |
-| `mila_split_example` | a CPU job (`mila/partitions/unkillable-cpu`), to keep the GPU time for the training | a GPU |
+| `mila_mnist_example` | a CPU job (`mila/partitions/unkillable-cpu`), to keep the GPU time for the training | a GPU |
+| `fir_mnist_example`, `nibi_mnist_example` | a CPU job (`<cluster>/cpu/ccd`) | a GPU |
+| `lynx_mnist_example`, `rorqual_mnist_example`, `tamia_mnist_example` | a CPU job with `"proxy": true`: an ssh SOCKS tunnel to the login node gives it internet | a GPU |
+| `trillium-gpu_mnist_example` | ssh step on the data mover (`trillium-gpu/datamover/datamover`, host `tri-dm1`) | a GPU |
+| `trillium_mnist_example` | ssh step on the data mover (`trillium/datamover/datamover`, host `tri-dm1`) | the CPU |
 
+The `label` of each step names its job in the job list (resolved with the arguments of the step: change
+`EPOCHS` and the label follows).
 An ssh step runs outside of Slurm: the training job is submitted `--hold` and released when it succeeds.
 The profiles of the pipelines are defaults: change them for another node type
 (`lynx/rtx/1x1xRTXPRO6000` for an RTX PRO 6000).

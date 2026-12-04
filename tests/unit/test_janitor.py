@@ -525,6 +525,45 @@ def test_early_sync_is_recorded_with_its_compute_node(tmp_path):
     assert "cn-a001.example.org:/tmp/7/out/" in bujang.runner.calls[-1]
 
 
+def test_early_sync_explains_its_failures(tmp_path):
+    from conftest import make_bujang
+
+    bujang = make_bujang(tmp_path, early_sync_host="{batch_host}.example.org", early_sync_source="/tmp/{job_id}/out/")
+    folder = _job(bujang, "run_e", settled=False)
+    with open(os.path.join(folder, "meta", "info.json"), "w") as fp:
+        json.dump({"batch_host": "cn-a001"}, fp)
+
+    missing = 'rsync: [sender] change_dir "/tmp/7/out" failed: No such file or directory (2)'
+    denied = "Access denied by pam_slurm_adopt: you have no active jobs on this node"
+    fake = bujang.runner.local
+
+    def local_with(stderrs):
+        answers = iter(stderrs)
+
+        def local(*args, timeout=10):
+            result = fake(*args, timeout=timeout)
+            if args[0] == "rsync":
+                stderr = next(answers)
+                if stderr:
+                    result = {**result, "success": False, "stderr": stderr, "returncode": 23}
+            return result
+
+        return local
+
+    def rsync_sources():
+        return [c[-2] for c in bujang.runner.calls if c[:2] == ("local", "rsync")]
+
+    with bujang.use_cluster("alpha"):
+        # the job does not write its results where the early sync looks
+        bujang.runner.local = local_with([missing])
+        assert "/tmp/7/out/ does not exist on cn-a001.example.org" in bujang.early_sync("run_e", "7")["error"]
+
+        # the job is over (the node refuses the login)
+        bujang.runner.local = local_with([denied])
+        assert "no longer running on cn-a001.example.org" in bujang.early_sync("run_e", "7")["error"]
+        assert rsync_sources() == ["cn-a001.example.org:/tmp/7/out/"] * 2
+
+
 def test_early_sync_without_host_runs_rsync_in_the_job(tmp_path):
     from conftest import make_bujang
 

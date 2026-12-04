@@ -31,7 +31,10 @@ DEFAULT_MCP_INSTRUCTIONS = (
     "jobs; for longer, run the `bujang wait <ids>` command it gives as a background shell task and end your "
     "turn, you are called back when a job finishes. Read logs with `job_logs(grep=...)` (the whole log) to find "
     "errors without reading everything; results a job writes as JSONL files are in `job_data`. "
-    "Set the experiment fields at submit time to group jobs together"
+    "Set the experiment fields at submit time to group jobs together. "
+    "When you work inside a code repository registered as a bujang project (`list_projects`: compare its "
+    "`path` with your working directory), pass `project=<name>` to `submit_job` / `run_pipeline`: the job "
+    "folders are then linked into that repository"
 )
 
 
@@ -60,7 +63,7 @@ class BujangConfig:
     user_config_dir: str | None = field(default_factory=default_user_config_dir)
 
     # Explicit cluster configuration, wins over plugins and user files
-    # clusters: {name: {ssh, remote_folder, local_folder, login, login_host, proxy, nodes}}
+    # clusters: {name: {ssh, remote_folder, local_folder, login, login_host, proxy, internet, datamover, nodes}}
     clusters: dict | None = None
     # a clusters.yaml file ({name: spec}), `nodes` files relative to it
     cluster_config: str | None = None
@@ -85,6 +88,10 @@ class BujangConfig:
     organizers: list | None = None
     # Script argument naming the experiment of a job (experiments/<value>/<job id>)
     experiment_argument: str = "EXPERIMENT"
+    # Script argument naming the project of a job (projects/<value>/<job id>, mirrored into the repository)
+    project_argument: str = "BUJANG_PROJECT"
+    # Folder made inside a registered project repository for its job links (the default of the Projects page)
+    project_folder: str = "bujang"
     # Cluster used when a request does not say (job folders without meta/cluster.txt belong to it).
     # None: the first cluster
     default_cluster: str | None = None

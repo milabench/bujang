@@ -24,9 +24,10 @@ import {
     LuArrowUpDown,
     LuCircleCheck,
     LuClock,
-    LuEye,
     LuFilter,
     LuInfo,
+    LuPause,
+    LuPlay,
     LuRefreshCw,
     LuTrash2,
     LuTriangleAlert,
@@ -65,8 +66,17 @@ export interface JobRow {
     freshness: number | null;
 }
 
+/** squeue reasons of a held job (submitted with --hold, waits for `scontrol release`) */
+const HELD_REASONS = ['JobHeldUser', 'JobHeldAdmin'];
+
+/** PENDING shown as HELD when the job waits for a release, not for resources */
+const withHeld = (status: string, job: Partial<SlurmJob> & { hold?: boolean }): string =>
+    status.toUpperCase() === 'PENDING' && (job.hold || HELD_REASONS.includes(job.state_reason ?? ''))
+        ? 'HELD'
+        : status;
+
 export const fromActive = (job: SlurmJob): JobRow => {
-    const status = job.job_state?.[0] || NO_JOB_STATE;
+    const status = withHeld(job.job_state?.[0] || NO_JOB_STATE, job);
     const limit = typeof job.time_limit === 'string' ? null : job.time_limit?.number ?? null;
     return {
         key: `active-${job.cluster ?? ''}-${job.job_id}`,
@@ -111,7 +121,7 @@ export const fromPersisted = (p: PersitedJobInfo): JobRow => {
         jobId: acc?.job_id?.toString() || job.job_id || '-',
         jrJobId: p.name,
         name: p.label || acc?.name || job.name || job.job_name || 'Persisted Job',
-        status: acc?.state?.current?.[0] || job.job_state?.[0] || 'PENDING',
+        status: acc?.state?.current?.[0] || withHeld(job.job_state?.[0] || 'PENDING', job),
         cluster: p.cluster || 'mila',
         partition: acc?.partition || job.partition || 'N/A',
         user: acc?.user || job.user_name || job.user || 'N/A',
@@ -159,6 +169,8 @@ const getStatusColor = (status: string) => {
         case 'pending':
         case 'pd':
             return 'yellow';
+        case 'held':
+            return 'orange';
         case 'completed':
         case 'cd':
             return 'blue';
@@ -178,6 +190,8 @@ const getStatusIcon = (status: string) => {
         case 'pending':
         case 'pd':
             return <LuClock color="var(--color-status-pending)" />;
+        case 'held':
+            return <LuPause color="var(--color-status-pending)" />;
         case 'completed':
         case 'cd':
             return <LuCircleCheck color="var(--color-status-completed)" />;
@@ -189,9 +203,9 @@ const getStatusIcon = (status: string) => {
     }
 };
 
-const isLive = (status: string) => ['running', 'pending', 'r', 'pd'].includes(status.toLowerCase());
+const isLive = (status: string) => ['running', 'pending', 'held', 'r', 'pd'].includes(status.toLowerCase());
 /** still in slurm's hands (not only running/pending): rerunning it now would duplicate it */
-const UNFINISHED = ['running', 'pending', 'r', 'pd', 'configuring', 'cf', 'completing', 'cg', 'suspended', 's',
+const UNFINISHED = ['running', 'pending', 'held', 'r', 'pd', 'configuring', 'cf', 'completing', 'cg', 'suspended', 's',
                     'requeued', 'rq', 'requeue_hold', 'rh', 'requeue_fed', 'rf', 'resizing', 'rs', 'stage_out', 'so', 'signaling', 'si'];
 const isFinal = (status: string) => !UNFINISHED.includes(status.toLowerCase());
 
@@ -398,6 +412,7 @@ interface JobsTableProps {
     /** caps the rows' height; without it they fill the card (give the card a height, e.g. flex: 1) */
     maxH?: string;
     onCancel: (jobId: string) => void;
+    onRelease: (jobId: string) => void;
     onRerun: (jrJobId: string) => void;
     onGroup: (group: string) => void;
     /** quick filters (important, organizers), in the header next to the title */
@@ -414,6 +429,7 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
     emptyHint,
     maxH,
     onCancel,
+    onRelease,
     onRerun,
     onGroup,
     quickFilters,
@@ -613,6 +629,7 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
                                         logsPath={paths.jobLogs(row.jobId, row.jrJobId || NO_JR_JOB_ID)}
                                         pipelinePath={row.pipeline ? paths.pipelineDetails(row.pipeline.name, row.pipeline.run_id) : null}
                                         onCancel={onCancel}
+                                        onRelease={onRelease}
                                         onRerun={onRerun}
                                         onGroup={onGroup}
                                     />
@@ -632,9 +649,10 @@ const JobRowView: React.FC<{
     logsPath: string;
     pipelinePath: string | null;
     onCancel: (jobId: string) => void;
+    onRelease: (jobId: string) => void;
     onRerun: (jrJobId: string) => void;
     onGroup: (group: string) => void;
-}> = ({ row, striped, logsPath, pipelinePath, onCancel, onRerun, onGroup }) => (
+}> = ({ row, striped, logsPath, pipelinePath, onCancel, onRelease, onRerun, onGroup }) => (
     <Table.Row _hover={{ bg: 'var(--color-bg-hover)' }} bg={striped ? 'var(--color-bg-stripe)' : 'transparent'}>
         <Table.Cell pl={6} pr={4}>
             <HStack gap={2}>
@@ -666,15 +684,12 @@ const JobRowView: React.FC<{
         </Table.Cell>
         <Table.Cell>
             <HStack gap={2} flexWrap="wrap">
-                {/* the view before the name, away from cancel at the end of the row: no misclick */}
-                <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="View Logs">
-                    <Link to={logsPath}>
-                        <IconButton aria-label="View job logs" size="xs" variant="ghost">
-                            <LuEye />
-                        </IconButton>
-                    </Link>
-                </Tooltip>
-                <Text color="var(--color-text)">{row.name}</Text>
+                {/* the name opens the logs (away from cancel at the end of the row: no misclick) */}
+                <Link to={logsPath} title="View Logs">
+                    <Text color="var(--color-text)" _hover={{ textDecoration: 'underline', color: 'var(--color-link, var(--color-primary))' }}>
+                        {row.name}
+                    </Text>
+                </Link>
                 {row.groups.map((g) => (
                     <Badge
                         key={g}
@@ -730,6 +745,13 @@ const JobRowView: React.FC<{
                     <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="Rerun Job">
                         <IconButton aria-label="Rerun job" size="xs" variant="ghost" colorScheme="blue" onClick={() => onRerun(row.jrJobId!)}>
                             <LuRefreshCw />
+                        </IconButton>
+                    </Tooltip>
+                )}
+                {row.active && row.status.toUpperCase() === 'HELD' && row.jobId !== NO_JOB_ID && (
+                    <Tooltip positioning={{ placement: 'top', offset: { mainAxis: 8 } }} content="Release Job (scontrol release)">
+                        <IconButton aria-label="Release job" size="xs" variant="ghost" colorScheme="orange" onClick={() => onRelease(row.jobId)}>
+                            <LuPlay />
                         </IconButton>
                     </Tooltip>
                 )}

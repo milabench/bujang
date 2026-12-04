@@ -10,8 +10,9 @@
 #     training uses every GPU of the job, one process per GPU
 #   - the code, MNIST and the virtualenv go to $BUJANG_WORKSPACE_DIR: on the cluster, shared by the steps
 #     of a pipeline, never synced back
-#   - PREPARE=1 does only that setup. Compute nodes without internet: the <cluster>_gpu_example pipeline runs
-#     it on the login node first, then this script again on the GPU finds everything in the workspace
+#   - PREPARE=1 does only that setup. The <cluster>_mnist_example pipeline runs it first on a CPU job (through
+#     the SOCKS proxy where the compute nodes have no internet) or the data mover, never the login node,
+#     then this script again on the GPU finds everything in the workspace
 #   - the results are written on the local disk of the node ($BUJANG_TMP_DIR) and moved to output/ at the end
 #     (also when the training fails), which comes back with the job folder: data.jsonl (loss, accuracy,
 #     samples/s), plotted by the Overview tab of the job page. A job killed by Slurm (time limit, scancel)

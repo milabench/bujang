@@ -412,7 +412,12 @@ def _job_ui(jr_job_id, job_id):
 
 @tool
 def list_clusters() -> list[dict]:
-    """Clusters bujang can submit to, with whether this agent may use them"""
+    """Clusters bujang can submit to, with whether this agent may use them.
+
+    `internet`: whether the compute nodes reach the internet. When false, a job cannot download
+    (pip install, datasets, git clone): run that part first as an ssh step on the `datamover`
+    profile of the cluster (a pipeline step), then the compute job that needs no internet.
+    """
     clusters = _get("/clusters", "list_clusters")
     for c in clusters:
         c["allowed"] = not ALLOWED_CLUSTERS or c["name"] in ALLOWED_CLUSTERS
@@ -423,6 +428,20 @@ def list_clusters() -> list[dict]:
 def cluster_status(cluster: str) -> dict:
     """Whether the Slurm controller of `cluster` answers (sinfo over ssh)"""
     return _get(f"/status?cluster={quote(cluster)}", "cluster_status")
+
+
+@tool
+def list_projects() -> list[dict]:
+    """Code repositories registered as bujang projects: `name`, `path` (the repository on this machine),
+    `target` (the folder inside it where the jobs of the project are linked), `jobs` (how many).
+
+    When your working directory is inside one of these paths, pass `project=<name>` to submit_job and
+    run_pipeline: the job folders (logs, output/) then show in the repository, under `target`.
+    A person registers a repository on the Projects page of bujang.
+    """
+    data = _get("/projects", "list_projects")
+    keys = ("name", "path", "target", "exists", "jobs")
+    return [{k: p.get(k) for k in keys} for p in data.get("projects", [])]
 
 
 @tool
@@ -589,6 +608,7 @@ def submit_job(
     experiment: str | None = None,
     label: str | None = None,
     paths: list[str] | None = None,
+    project: str | None = None,
 ) -> dict:
     """Submit one sbatch job.
 
@@ -598,6 +618,8 @@ def submit_job(
     `reason`: why this job, shown in the UI next to it.
     `experiment`: a name grouping related jobs and pipeline runs (the same for every job of one
     investigation); they are listed together in the local cache, experiments/<experiment>/.
+    `project`: a registered project (list_projects), the code repository you work in: the job folder is
+    linked into that repository.
     `label`: what the job is, shown in the job list in place of its id (the id comes from the job name)
     ("train lr={LR} bs={BATCH_SIZE}": `{NAME}` is the value of the script argument / env NAME). Without
     it, the script's `export BUJANG_JOB_LABEL=...` line, if any.
@@ -646,6 +668,8 @@ def submit_job(
         body["job_name"] = job_name
     if experiment:
         body["experiment"] = experiment
+    if project:
+        body["project"] = project
     if label:
         body["label"] = label
     if files:
@@ -763,13 +787,29 @@ def cancel_job(job_id: str, reason: str, cluster: str | None = None) -> dict:
 
 
 @tool
+def release_job(job_id: str, reason: str, cluster: str | None = None) -> dict:
+    """scontrol release a held slurm job (slurm job id), e.g. a pipeline step submitted with --hold"""
+    _require_write(reason)
+    path = f"/release/{quote(str(job_id))}"
+    if cluster:
+        path += f"?cluster={quote(cluster)}"
+    _post(path, "release_job", reason)
+    return {"released": str(job_id)}
+
+
+@tool
 def run_pipeline(
-    reason: str, name: str | None = None, definition: dict | None = None, experiment: str | None = None
+    reason: str,
+    name: str | None = None,
+    definition: dict | None = None,
+    experiment: str | None = None,
+    project: str | None = None,
 ) -> dict:
     """Start a pipeline: a saved one (`name`, see list_pipelines) or a `definition`.
 
     Returns a run id right away, the jobs are submitted in the background: follow with pipeline_status.
     `experiment`: a name grouping related jobs and runs (see submit_job), given to every job of the run.
+    `project`: a registered project (list_projects, see submit_job): the run folder is linked into its repository.
     A node of the definition can have a `label` ("train lr={LR}", see submit_job): on a job it names that
     job, on a parallel / sequential group it names every job under it (resolved with each job's env).
     """
@@ -786,6 +826,8 @@ def run_pipeline(
     body = {"definition": definition, "context": {}}
     if experiment:
         body["experiment"] = experiment
+    if project:
+        body["project"] = project
     result = _post("/pipeline/run", "run_pipeline", reason, body)
     return {"run_id": result.get("run_id"), "name": result.get("name")}
 

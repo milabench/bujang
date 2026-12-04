@@ -36,6 +36,7 @@ from ..config import BujangConfig
 from ..errors import BujangError
 from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
+from ..organizer.projects import PROJECT_FILE, ProjectsOrganizer
 from ..plugin import jsonl_processors
 from ..sshlogin import LoginManager
 from . import janitor as J
@@ -51,6 +52,7 @@ from .organize import JOBS, PIPELINE_KIND, Organize, load_organizers, migrate, w
 from .paths import safe_path
 from .periodic import Periodic, PeriodicTask
 from .pipeline import JobNode, Pipeline, Scheduler, resolve_label, script_arguments
+from .projects import Projects
 from .routes import ROUTES, Reply, RequestInfo, Route
 from .scheduled import CHECKER_JOB_ID, ScheduledJobs
 from .secrets import SECRET_NAME, SecretStore, create_default_store, mask_value, resolve_secrets
@@ -194,7 +196,10 @@ class Bujang:
         self.organizers = load_organizers(
             config.organizers,
             base_dir=os.path.expanduser(config.user_config_dir) if config.user_config_dir else None,
-            defaults={"experiments": {"argument": config.experiment_argument}},
+            defaults={
+                "experiments": {"argument": config.experiment_argument},
+                "projects": {"argument": config.project_argument},
+            },
             plugins=plugins,
         )
         local_folders = {c.local_folder for c in self.clusters.values()} | {"."}
@@ -212,6 +217,8 @@ class Bujang:
             self.state,
             archive_roots=lambda: self.janitor.archive_roots(),
         )
+        # registered code repositories: projects/<name>/ mirrored into <repo>/<project_folder>/
+        self.projects = Projects(self.local_cache, self._projects_source, config.project_folder)
         # the background sync (start()) keeps the index fresh, without it the requests scan jobs/
         self._syncing = False
         # sacct of the listed jobs that are not over: the clusters being asked, when each was last asked
@@ -698,6 +705,22 @@ class Bujang:
                     self.organize.add(jr)
         except Exception:
             log.exception("bujang: organizing the changed jobs failed")
+        self._mirror_projects()
+
+    def _projects_source(self) -> str | None:
+        """<local_cache>/projects: the folder of the projects organizer, None when it is not loaded"""
+        for organizer in self.organizers:
+            if isinstance(organizer, ProjectsOrganizer):
+                return self.organize.folder(organizer)
+        return None
+
+    def _mirror_projects(self, names=None):
+        """The project folders of the repositories in line with projects/ (best effort)"""
+        try:
+            return self.projects.mirror(names)
+        except Exception:
+            log.exception("bujang: linking the jobs into the project repositories failed")
+            return {}
 
     #
     # Background sync: rsync the clusters with active jobs, index what changed
@@ -1342,10 +1365,13 @@ class Bujang:
     def organize_jobs(self, dry_run=False):
         """Keep the organizer folders in line with jobs/ (`bujang organize`)"""
         try:
-            return self.organize.sync(dry_run=dry_run)
+            report = self.organize.sync(dry_run=dry_run)
         except Exception:
             log.exception("bujang: organizing the job folders failed")
             return {}
+        if not dry_run:
+            self._mirror_projects()
+        return report
 
     @staticmethod
     def _save_submitted_script(meta_dir, script):
@@ -1380,6 +1406,30 @@ class Bujang:
                 fp.write(str(experiment).strip())
         except OSError:
             log.warning("bujang: cannot save %s/experiment.txt", meta_dir)
+
+    @staticmethod
+    def _save_project(meta_dir, project):
+        """meta/project.txt: the project given at submission (projects/<project>/, its repository)"""
+        if not project:
+            return
+        try:
+            with open(os.path.join(meta_dir, PROJECT_FILE), "w") as fp:
+                fp.write(str(project).strip())
+        except OSError:
+            log.warning("bujang: cannot save %s/%s", meta_dir, PROJECT_FILE)
+
+    def _check_project(self, project):
+        """A project of a submission: optional, one of the registered ones"""
+        if project is None or project == "":
+            return
+        if not isinstance(project, str):
+            raise ValueError("project: expected the name of a registered project")
+        known = self.projects.names()
+        if project not in known:
+            listed = ", ".join(known) or "none"
+            raise ValueError(
+                f"project {project!r} is not registered (registered: {listed}); add it on the Projects page"
+            )
 
     def _organize_job(self, jr_job_id):
         """A new job folder: indexed and linked by the organizers (best effort, the book keeping
@@ -1696,6 +1746,7 @@ class Bujang:
                     mf.write(cluster_name)
                 self._save_submitted_script(meta_dir, script_content)
                 self._save_experiment(meta_dir, data.get("experiment"))
+                self._save_project(meta_dir, data.get("project"))
                 overview.save_template_name(meta_dir, data.get("template"))
                 self._save_label(meta_dir, label)
                 self._organize_job(jr_job_id)
@@ -1899,6 +1950,7 @@ class Bujang:
                 mf.write(f"ssh {host}")
             self._save_submitted_script(meta_dir, script_content)
             self._save_experiment(meta_dir, data.get("experiment"))
+            self._save_project(meta_dir, data.get("project"))
             overview.save_template_name(meta_dir, data.get("template"))
             self._save_label(meta_dir, label)
             self._organize_job(jr_job_id)
@@ -2408,8 +2460,10 @@ class Bujang:
 
         old_cmd = result["stdout"]
 
-        # Remove old dependency requirements
+        # Remove old dependency requirements, and the hold of a pipeline step: the ssh step that
+        # released it is not run again, the job would stay held forever
         old_cmd = re.sub(r"--dependency=[a-z:0-9,\?]*", "", old_cmd)
+        old_cmd = S.strip_hold(old_cmd)
 
         # Older jobs wrote home-relative log paths, the submit prologue now cd's into the job folder
         old_cmd = re.sub(r"--output=\S+", "--output=log.stdout", old_cmd)
@@ -2460,9 +2514,11 @@ class Bujang:
             os.makedirs(meta_dir, exist_ok=True)
             with open(os.path.join(meta_dir, "cluster.txt"), "w") as mf:
                 mf.write(self.current_cluster().name)
-            old_label = os.path.join(old_local_dir, "meta", LABEL_FILE)
-            if os.path.exists(old_label):
-                shutil.copyfile(old_label, os.path.join(meta_dir, LABEL_FILE))
+            # the same label and project
+            for name in (LABEL_FILE, PROJECT_FILE):
+                old_file = os.path.join(old_local_dir, "meta", name)
+                if os.path.exists(old_file):
+                    shutil.copyfile(old_file, os.path.join(meta_dir, name))
             if job_id:
                 with open(os.path.join(meta_dir, "job_id.txt"), "w") as mf:
                     mf.write(job_id)
@@ -2503,6 +2559,9 @@ class Bujang:
                         if token.startswith("--job-name="):
                             job_name = token.split("=", 1)[1]
                         elif token.startswith(("--comment=", "--output=", "--error=")):
+                            continue
+                        # set by a pipeline (the step it waited on): not for a resubmission
+                        elif token in ("--hold", "-H") or token.startswith("--dependency"):
                             continue
                         else:
                             sbatch_args.append(token)
@@ -2565,7 +2624,12 @@ class Bujang:
 
         if result["success"]:
             return {"status": "ok"}
-        return {"status": "notok", "error": (result.get("stderr") or "").strip()[-500:] or None}
+        stderr = (result.get("stderr") or "").strip()
+        if "change_dir" in stderr and "No such file or directory" in stderr:
+            return {"status": "notok", "error": f"{source} does not exist on {node}: does the job write its results there?"}
+        if "pam_slurm_adopt" in stderr:
+            return {"status": "notok", "error": f"The job is no longer running on {node}: {stderr[-300:]}"}
+        return {"status": "notok", "error": stderr[-500:] or None}
 
     def submit(self, body=None):
         """Submit a new Slurm job"""
@@ -2576,6 +2640,7 @@ class Bujang:
             try:
                 S.check_placeholders(body.get("script", ""))
                 _check_experiment(body.get("experiment"))
+                self._check_project(body.get("project"))
             except (S.PlaceholderError, ValueError) as e:
                 return {"error": str(e)}, 400
 
@@ -2602,6 +2667,25 @@ class Bujang:
 
             if result["success"]:
                 return {"success": True, "message": f"Job {job_id} cancelled successfully"}
+            return {"error": result["stderr"]}, 500
+
+        except Exception as e:
+            return {"error": str(e)}, 500
+
+    def release(self, job_id, cluster=None):
+        """Release a held Slurm job (scontrol release): a pipeline step submitted with --hold"""
+        try:
+            job_id = S.validate_slurm_job_id(job_id)
+
+            ctx = None
+            if cluster is None:
+                ctx = self.find_cluster_of_slurm_job(job_id)
+
+            with self.use_cluster(ctx):
+                result = self.remote_command(self.ssh_host(), f"scontrol release {job_id}")
+
+            if result["success"]:
+                return {"success": True, "message": f"Job {job_id} released"}
             return {"error": result["stderr"]}, 500
 
         except Exception as e:
@@ -2659,8 +2743,18 @@ class Bujang:
         return self._local_cache("info.json", jr_job_id, fetch, self.job_info_cache_status)
 
     def job_status(self, jr_job_id, job_id):
-        """State of the job"""
-        return {"status": self.get_cached_state(jr_job_id, job_id)}
+        """State of the job; a pending job also has its squeue reason and whether it is held"""
+        state = self.get_cached_state(jr_job_id, job_id)
+        reply = {"status": state}
+        if job_id and isinstance(state, str) and state.upper() == "PENDING":
+            result = self.remote_command(
+                self.ssh_host(), f"'squeue -h -o %r -j {S.validate_slurm_job_id(job_id)}'", timeout=15
+            )
+            reason = result["stdout"].strip() if result["success"] else ""
+            if reason:
+                reply["reason"] = reason
+                reply["held"] = reason in S.HELD_REASONS
+        return reply
 
     def ssh_job_status(self, jr_job_id):
         """Status of an ssh step (no slurm job id), read from its job folder on the cluster"""
@@ -2787,7 +2881,14 @@ class Bujang:
 
     def clusters_list(self):
         return [
-            {"name": name, "ssh": ctx.ssh, "login": ctx.login, "proxy": ctx.proxy}
+            {
+                "name": name,
+                "ssh": ctx.ssh,
+                "login": ctx.login,
+                "proxy": ctx.proxy,
+                "internet": ctx.internet,
+                "datamover": ctx.datamover,
+            }
             for name, ctx in self.clusters.items()
         ]
 
@@ -3316,6 +3417,45 @@ class Bujang:
     def janitor_prune(self):
         return {"removed": self.janitor.prune()}
 
+    #
+    # Projects: registered code repositories, their jobs linked into them
+    #
+    def projects_list(self):
+        """GET /projects: the registered projects, their folder in the repository, their jobs"""
+        self.ensure_index()
+        groups = {g["value"]: g["jobs"] for g in self.state.groups("projects")}
+        return {
+            "projects": self.projects.info(groups),
+            "default_folder": self.projects.default_folder,
+            "enabled": self._projects_source() is not None,
+            "writable": self.settings_writable,
+            "argument": self.config.project_argument,
+        }
+
+    def projects_register(self, body=None, request=None):
+        """POST /projects {name, path, folder?}: register a repository (or change its path / folder)"""
+        self.settings.require_writable(request)
+        body = body or {}
+        try:
+            project = self.projects.register(body.get("name"), body.get("path"), body.get("folder"))
+        except ValueError as e:
+            raise BujangError(400, {"error": str(e)}) from None
+        return {"project": project, "sync": self.projects.mirror([project["name"]]).get(project["name"])}
+
+    def projects_remove(self, name):
+        """DELETE /projects/<name>: forget a project, its links leave the repository (a DELETE is never
+        sent cross-site without a CORS preflight: no content type check)"""
+        self.settings.require_writable()
+        try:
+            return self.projects.remove(name)
+        except KeyError:
+            raise BujangError(404, {"error": f"no project {name}"}) from None
+
+    def projects_sync(self, body=None):
+        """POST /projects/sync {name?}: relink the jobs into the repositories now"""
+        name = (body or {}).get("name")
+        return self.projects.mirror([name] if name else None)
+
     def organizers_list(self):
         """Per organizer, its values (cluster, experiment, ...) and the job ids under each: to filter jobs"""
         try:
@@ -3481,14 +3621,18 @@ class Bujang:
             # nothing runs: no run folder (the failure stays in the list until a restart)
             shutil.rmtree(self.run_folder(pipeline.job_id), ignore_errors=True)
 
-    def run_pipeline_definition(self, definition, context=None, wait=False, template=None, experiment=None):
+    def run_pipeline_definition(
+        self, definition, context=None, wait=False, template=None, experiment=None, project=None
+    ):
         """Start a pipeline run in a thread; returns the response of /pipeline/run
 
         `template`: the name of the saved pipeline it comes from (kept with the run)
         `experiment`: the experiment of the run and of its jobs (experiments/<experiment>/)
+        `project`: the registered project of the run and of its jobs (projects/<project>/, its repository)
         """
         try:
             _check_experiment(experiment)
+            self._check_project(project)
         except ValueError as e:
             return {"error": str(e)}, 400
         # context: reserved for values shared by the jobs of the run
@@ -3500,6 +3644,7 @@ class Bujang:
             pipeline.job_id = S.generate_unique_job_name({"job_name": pipeline.name})
             pipeline.template = template
             pipeline.experiment = experiment or None
+            pipeline.project = project or None
         except Exception as e:
             traceback.print_exc()
             return {"error": f"Invalid pipeline: {str(e)}"}, 400
@@ -3519,6 +3664,7 @@ class Bujang:
         # the run folder exists from the start (an agent tags it while it is being submitted)
         write_run_meta(self.run_folder(pipeline.job_id))
         self._save_experiment(os.path.join(self.run_folder(pipeline.job_id), "meta"), pipeline.experiment)
+        self._save_project(os.path.join(self.run_folder(pipeline.job_id), "meta"), pipeline.project)
         self._pipeline_submissions[pipeline.job_id] = {
             "status": "submitting",
             "error": None,
@@ -3538,6 +3684,7 @@ class Bujang:
             "name": pipeline.name,
             "template": template,
             "experiment": pipeline.experiment,
+            "project": pipeline.project,
         }
 
     def _fetch_run_status(self, run_id, run):
@@ -3788,13 +3935,16 @@ class Bujang:
             definition = json.load(fp)
 
         experiment = (body or {}).get("experiment")
-        return self.run_pipeline_definition(definition, context, template=name, experiment=experiment)
+        project = (body or {}).get("project")
+        return self.run_pipeline_definition(definition, context, template=name, experiment=experiment, project=project)
 
     def pipeline_run(self, body=None):
         context = body.get("context", {})
         definition = body["definition"]
 
-        return self.run_pipeline_definition(definition, context, experiment=body.get("experiment"))
+        return self.run_pipeline_definition(
+            definition, context, experiment=body.get("experiment"), project=body.get("project")
+        )
 
     #
     # Routes: agents

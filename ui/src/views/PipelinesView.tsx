@@ -31,8 +31,13 @@ import {
     loadPipelineFromFile,
     runPipelineTemplate,
     getPipelineRuns,
-    getPipelineRunStatus
+    getPipelineRunStatus,
+    getSlurmJobStdoutFull,
+    getSlurmJobStderrFull,
+    getSlurmJobStdoutSize,
+    getSlurmJobStderrSize
 } from '../api';
+import { LogDisplay } from './LogDisplay';
 import type {
     PipelineNode,
     ApiError,
@@ -134,8 +139,121 @@ const groupSummary = (steps: PipelineRunStep[]): string => {
         .join(', ');
 };
 
+// a step writing its logs (their view refreshes), a step whose job has not started (no logs yet)
+const ACTIVE_STEP_STATES = ['RUNNING', 'COMPLETING', 'CONFIGURING', 'STARTING'];
+const WAITING_STEP_STATES = ['PENDING', 'HELD', 'SUBMITTED'];
+
+/** The step shown when none was picked: the running one, else the first that failed */
+const defaultStep = (steps: PipelineRunStep[]): PipelineRunStep | undefined =>
+    steps.find((step) => ACTIVE_STEP_STATES.includes(step.state || ''))
+    ?? steps.find((step) => stepStateColor(step.state) === 'red');
+
+const formatFileSize = (bytes: number): string => {
+    if (bytes === 0) return '0 B';
+    const k = 1024;
+    const sizes = ['B', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+};
+
+const DetailField: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+    <HStack align="flex-start" gap={3} fontSize="xs">
+        <Text minW="88px" color="var(--color-text-muted)">{label}</Text>
+        <Box fontFamily="mono" color="var(--color-text)" minW={0} wordBreak="break-word">{children}</Box>
+    </HStack>
+);
+
+/** One step of a run: what it runs, where, and its stdout / stderr */
+const PipelineStepDetails: React.FC<{ step: PipelineRunStep; following: boolean; onFollow: () => void }> = ({ step, following, onFollow }) => {
+    const paths = useBujangPaths();
+    const state = step.state || 'UNKNOWN';
+    const active = ACTIVE_STEP_STATES.includes(state);
+    const waiting = WAITING_STEP_STATES.includes(state);
+    const slurmJobId = step.executor === 'ssh' ? null : step.slurm_jobid;
+    const env = Object.entries(step.env || {});
+
+    return (
+        <VStack align="stretch" gap={3} p={4} borderRadius="md" border="1px solid" borderColor="var(--color-border)" bg="var(--color-bg-page)">
+            <HStack gap={3} flexWrap="wrap">
+                <Heading size="sm" color="var(--color-text)" fontFamily="mono">{stepName(step.step) || step.job_id}</Heading>
+                <Badge colorPalette={stepStateColor(step.state)}>{state}</Badge>
+                {step.job_label && <Text fontSize="sm" color="var(--color-text-muted)">{step.job_label}</Text>}
+                <Spacer />
+                {following ? (
+                    <Text fontSize="xs" color="var(--color-text-muted)">
+                        {active ? 'following the running step' : 'no step running: the first that failed'}
+                    </Text>
+                ) : (
+                    <Button size="xs" variant="outline" onClick={onFollow} borderColor="var(--color-border)" color="var(--color-text)">
+                        Follow the running step
+                    </Button>
+                )}
+                {step.job_id && (
+                    <Button asChild size="xs" variant="outline" borderColor="var(--color-border)" color="var(--color-text)">
+                        <RouterLink to={paths.jobLogs(slurmJobId || NO_JOB_ID, step.job_id)}>Open the job page</RouterLink>
+                    </Button>
+                )}
+            </HStack>
+
+            <VStack align="stretch" gap={1}>
+                {step.step && <DetailField label="Step">{step.step}</DetailField>}
+                <DetailField label="Runs on">
+                    {step.executor === 'ssh' ? `ssh ${step.host ?? ''}` : `slurm ${step.slurm_jobid ?? '-'}`}
+                    {step.cluster && <Text as="span" color="var(--color-text-muted)"> on {step.cluster}</Text>}
+                </DetailField>
+                <DetailField label="Profile">{step.profile}</DetailField>
+                <DetailField label="Script">{step.script}</DetailField>
+                {step.job_id && <DetailField label="Job folder">{step.job_id}</DetailField>}
+                {step.sweep && <DetailField label="Sweep">{step.sweep_key ? `${step.sweep_key}=${step.sweep}` : step.sweep}</DetailField>}
+                {step.after && step.after.length > 0 && <DetailField label="After">{step.after.join(', ')}</DetailField>}
+                {env.length > 0 && (
+                    <DetailField label="Environment">
+                        {env.map(([key, value]) => <Text key={key}>{key}={value}</Text>)}
+                    </DetailField>
+                )}
+            </VStack>
+
+            {!step.job_id ? (
+                <Text fontSize="sm" color="var(--color-text-muted)">Not submitted yet: no logs.</Text>
+            ) : waiting ? (
+                <Text fontSize="sm" color="var(--color-text-muted)">The job has not started yet: no logs.</Text>
+            ) : (
+                // keyed by job: the logs of another step start from scratch
+                <Flex key={step.job_id} gap={4} direction={{ base: 'column', lg: 'row' }} h={{ base: '760px', lg: '440px' }}>
+                    <LogDisplay
+                        logType="stdout"
+                        jrJobId={step.job_id}
+                        isJobFinished={!active}
+                        formatFileSize={formatFileSize}
+                        fetchLogData={getSlurmJobStdoutFull}
+                        getSlurmJobLogSize={getSlurmJobStdoutSize}
+                    />
+                    <LogDisplay
+                        logType="stderr"
+                        jrJobId={step.job_id}
+                        isJobFinished={!active}
+                        formatFileSize={formatFileSize}
+                        fetchLogData={getSlurmJobStderrFull}
+                        getSlurmJobLogSize={getSlurmJobStderrSize}
+                    />
+                </Flex>
+            )}
+        </VStack>
+    );
+};
+
 // Progress of one run: steps with their state and the pipeline log, refreshed until it is over
 const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
+    // ?step=<job id>: the step picked in the table; none: the running step (else the first that failed)
+    const [params, setParams] = useSearchParams();
+    const pickedStep = params.get('step');
+    const pickStep = (jobId: string | null) => setParams((current) => {
+        const next = new URLSearchParams(current);
+        if (jobId) next.set('step', jobId);
+        else next.delete('step');
+        return next;
+    }, { replace: true });
+
     const { data: run, error, dataUpdatedAt, isFetching } = useQuery<PipelineRunStatus, ApiError>({
         queryKey: ['pipeline-run', runId],
         queryFn: () => getPipelineRunStatus(runId),
@@ -170,6 +288,9 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
     }
 
     const label = run.status === 'submitted' ? (run.state || 'unknown') : run.status;
+    const steps = run.steps ?? [];
+    const picked = pickedStep ? steps.find((step) => step.job_id === pickedStep) : undefined;
+    const selected = picked ?? defaultStep(steps);
 
     return (
         <VStack align="stretch" gap={4}>
@@ -239,12 +360,23 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                             if (!step) return null;
                             // in the tree the parents are the rows above: "1.Sizing/0.lynx_sizing" -> "lynx_sizing"
                             const name = row.node ? stepName(step.step) : step.step;
+                            const isSelected = !!selected && selected === step;
                             return (
-                                <Table.Row key={step.job_id || step.step || index}>
+                                <Table.Row
+                                    key={step.job_id || step.step || index}
+                                    // the step shown below the table
+                                    bg={isSelected ? 'var(--color-bg-hover)' : undefined}
+                                    boxShadow={isSelected ? 'inset 3px 0 0 var(--color-primary)' : undefined}
+                                >
                                     <Table.Cell fontFamily="mono" fontSize="xs" pl={`${12 + row.depth * 20}px`} whiteSpace="nowrap">
                                         {indent}
+                                        {/* the step name shows the step below the table, the job folder opens the job page */}
                                         <Tooltip content={step.step} disabled={name === step.step}>
-                                            <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{name}</JobLogsLink>
+                                            {step.job_id ? (
+                                                <Link asChild colorPalette="blue" variant="underline" fontWeight={isSelected ? 'semibold' : undefined}>
+                                                    <button type="button" onClick={() => pickStep(step.job_id!)}>{name}</button>
+                                                </Link>
+                                            ) : <Text as="span">{name}</Text>}
                                         </Tooltip>
                                         {step.job_label && (
                                             <Text as="span" ml={2} fontFamily="body" color="var(--color-text-muted)">{step.job_label}</Text>
@@ -272,6 +404,12 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                         })}
                     </Table.Body>
                 </Table.Root>
+            )}
+
+            {selected ? (
+                <PipelineStepDetails step={selected} following={!picked} onFollow={() => pickStep(null)} />
+            ) : steps.length > 0 && (
+                <Text fontSize="xs" color="var(--color-text-muted)">Select a step to see its details and its logs.</Text>
             )}
 
             {run.status === 'submitted' && (
@@ -414,7 +552,7 @@ const PipelineEditor: React.FC<{
 const RunButton: React.FC<{ name: string; onStarted: (run: PipelineRunResponse) => void; size?: 'xs' | 'sm' | 'md' }> = ({ name, onStarted, size = 'sm' }) => {
     const queryClient = useQueryClient();
     const run = useMutation({
-        mutationFn: runPipelineTemplate,
+        mutationFn: (pipeline: string) => runPipelineTemplate(pipeline),
         onSuccess: (data) => {
             queryClient.invalidateQueries({ queryKey: ['pipeline-runs'] });
             toaster.create({ title: `Pipeline ${data.name} started`, description: `Run ${data.run_id}: submitting the jobs`, type: 'info', duration: 4000 });

@@ -21,9 +21,9 @@ import {
     SegmentGroup,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
-import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil, LuTimer } from 'react-icons/lu';
+import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil, LuTimer, LuPlay } from 'react-icons/lu';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles, getSlurmClusters } from '../api';
+import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, releaseSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles, getSlurmClusters } from '../api';
 import { JobSubmissionForm } from './JobSubmit';
 import type { JobSubmissionInitialData } from './JobSubmit';
 import { LogDisplay } from './LogDisplay';
@@ -460,6 +460,34 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         }
     };
 
+    // Release state: a held job (pipeline step submitted with --hold)
+    const [isReleasing, setIsReleasing] = useState(false);
+    const isHeld = !!jobStatusData?.held && jobStatus?.toUpperCase() === 'PENDING';
+
+    const handleRelease = async () => {
+        if (!slurmJobId || slurmJobId === '-') return;
+        setIsReleasing(true);
+        try {
+            const result = await releaseSlurmJob(slurmJobId);
+            toaster.create({
+                title: result.success ? 'Job Released' : 'Release Failed',
+                description: result.success ? (result.message || `Job ${slurmJobId} released`) : (result.error || 'Failed to release job'),
+                type: result.success ? 'success' : 'error',
+                duration: 5000,
+            });
+            if (result.success) refetchStatus();
+        } catch (error) {
+            toaster.create({
+                title: 'Release Failed',
+                description: (error as ApiError).message || 'An unexpected error occurred',
+                type: 'error',
+                duration: 5000,
+            });
+        } finally {
+            setIsReleasing(false);
+        }
+    };
+
     const handleEarlySync = async () => {
         if (!jrJobId || !slurmJobId || slurmJobId === '-') {
             toaster.create({
@@ -736,6 +764,18 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                 Auto
                             </Button>
                         </HStack>
+                        {isHeld && (
+                            <Button
+                                variant="outline"
+                                colorScheme="orange"
+                                onClick={handleRelease}
+                                loading={isReleasing}
+                                title={`Held (${jobStatusData?.reason}): scontrol release lets slurm schedule it`}
+                            >
+                                <LuPlay />
+                                Release Job
+                            </Button>
+                        )}
                         {canCancelJob(jobStatus) && (
                             <Button
                                 variant="outline"
@@ -837,6 +877,11 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                     <Badge colorScheme={getStatusColor(jobStatus)}>
                                         {jobStatus}
                                     </Badge>
+                                    {jobStatusData?.reason && jobStatus.toUpperCase() === 'PENDING' && (
+                                        <Badge ml={1} colorPalette={isHeld ? 'orange' : 'gray'} title="squeue pending reason">
+                                            {isHeld ? `HELD (${jobStatusData.reason})` : jobStatusData.reason}
+                                        </Badge>
+                                    )}
                                 </WrapItem>
                             )}
                             {statusLoading && (

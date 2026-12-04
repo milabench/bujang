@@ -7,6 +7,7 @@ export { PipelinesView, PipelineDetailsView } from './views/PipelinesView';
 export { PipelineGraph, pipelineMermaid, pipelineSteps } from './views/PipelineGraph';
 export type { GraphStep } from './views/PipelineGraph';
 export { ScheduledJobsView } from './views/ScheduledJobsView';
+export { ProjectsView } from './views/ProjectsView';
 export { AgentActivityView, AgentBadge, McpHelp } from './views/AgentActivityView';
 export { SettingsView } from './views/SettingsView';
 export { JanitorView } from './views/JanitorView';

@@ -1,5 +1,5 @@
 import type { IconType } from 'react-icons';
-import { LuBot, LuBrush, LuCalendarClock, LuList, LuRocket, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
+import { LuBot, LuBrush, LuCalendarClock, LuFolderGit2, LuList, LuRocket, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
 
 /** Names of the bujang views. */
 export type BujangView =
@@ -10,6 +10,7 @@ export type BujangView =
     | 'pipelines'
     | 'pipelineDetails'
     | 'scheduled'
+    | 'projects'
     | 'agent'
     | 'janitor'
     | 'setup'
@@ -25,6 +26,8 @@ export interface BujangPaths {
     /** One saved pipeline: its graph and its runs, `runId` shows that run. */
     pipelineDetails: (name: string, runId?: string) => string;
     scheduled: () => string;
+    /** Registered code repositories and the jobs linked into them. `name` links to one project's card. */
+    projects: (name?: string) => string;
     /** Agent activity, optionally filtered on one session. */
     agent: (session?: string) => string;
     /** Janitor: background tasks (running, periodic, history), sync queue, cleanups. `section`: a card id. */
@@ -47,6 +50,7 @@ export const defaultRoutePatterns: Record<BujangView, string> = {
     pipelines: '/pipelines',
     pipelineDetails: '/pipelines/:pipelineName',
     scheduled: '/scheduled',
+    projects: '/projects',
     agent: '/agent',
     janitor: '/janitor',
     setup: '/setup',
@@ -72,6 +76,7 @@ export function createBujangPaths(basePath: string = ''): BujangPaths {
         pipelines: () => `${b}/pipelines`,
         pipelineDetails: (name, runId) => `${b}/pipelines/${seg(name)}${runId ? `?run=${encodeURIComponent(runId)}` : ''}`,
         scheduled: () => `${b}/scheduled`,
+        projects: (name) => `${b}/projects${name ? `#${encodeURIComponent(`project-${name}`)}` : ''}`,
         agent: (session) => (session ? `${b}/agent?session=${encodeURIComponent(session)}` : `${b}/agent`),
         janitor: (section) => `${b}/janitor${section ? `#${encodeURIComponent(section)}` : ''}`,
         settings: (section) => `${b}/settings${section ? `#${encodeURIComponent(section)}` : ''}`,
@@ -95,6 +100,7 @@ export function bujangNavItems(paths: BujangPaths = createBujangPaths()): Bujang
         { view: 'submitJob', label: 'Submit Job', path: paths.submitJob(), icon: LuSend },
         { view: 'scheduled', label: 'Scheduled Jobs', path: paths.scheduled(), icon: LuCalendarClock },
         { view: 'pipelines', label: 'Pipelines', path: paths.pipelines(), icon: LuWorkflow },
+        { view: 'projects', label: 'Projects', path: paths.projects(), icon: LuFolderGit2 },
         { view: 'agent', label: 'Agent Activity', path: paths.agent(), icon: LuBot },
         { view: 'janitor', label: 'Janitor', path: paths.janitor(), icon: LuBrush },
         { view: 'settings', label: 'Settings', path: paths.settings(), icon: LuSettings },

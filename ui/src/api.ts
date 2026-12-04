@@ -31,6 +31,9 @@ import type {
     SettingsUpdateResponse,
     UpdateCheck,
     OrganizerGroups,
+    Project,
+    ProjectsInfo,
+    ProjectsSyncReport,
     SyncStatus,
     JobEnvironment,
     JobArtifacts,
@@ -160,6 +163,16 @@ export const getSlurmClusterStatus = async (): Promise<SlurmClusterStatus> => {
 export const cancelSlurmJob = async (jobId: string): Promise<{ success: boolean; message?: string; error?: string }> => {
     try {
         const response = await api.post(`/cancel/${jobId}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+/** scontrol release of a held job (a pipeline step submitted with --hold) */
+export const releaseSlurmJob = async (jobId: string): Promise<{ success: boolean; message?: string; error?: string }> => {
+    try {
+        const response = await api.post(`/release/${jobId}`);
         return response.data;
     } catch (error) {
         return handleError(error);
@@ -401,6 +414,8 @@ export const submitSlurmJob = async (request: {
     dependency?: [string, string][];
     /** Files for the job: <job folder>/input/<name> on the cluster before it starts ($BUJANG_INPUT_DIR). */
     files?: JobAttachment[];
+    /** A registered project: the job folder is linked into its repository (see getProjects). */
+    project?: string;
 }): Promise<SlurmJobSubmitResponse> => {
     try {
         const response = await api.post('/submit', request);
@@ -636,6 +651,40 @@ export const getOrganizers = async (): Promise<OrganizerGroups[]> => {
     } catch (error) { return handleError(error); }
 };
 
+/** The registered projects: code repositories the jobs tagged for them are linked into. */
+export const getProjects = async (): Promise<ProjectsInfo> => {
+    try {
+        const response = await api.get('/projects');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Register a repository (or change its folder): makes <path>/<folder> and links the jobs already tagged. */
+export const registerProject = async (
+    body: { name: string; path: string; folder?: string },
+): Promise<{ project: Project; sync?: ProjectsSyncReport[string] }> => {
+    try {
+        const response = await api.post('/projects', body);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Forget a project: its links leave the repository, the other files of the folder stay. */
+export const removeProject = async (name: string): Promise<{ name: string; removed: string[] }> => {
+    try {
+        const response = await api.delete(`/projects/${encodeURIComponent(name)}`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Relink the jobs into the repositories now (one project, or all). */
+export const syncProjects = async (name?: string): Promise<ProjectsSyncReport> => {
+    try {
+        const response = await api.post('/projects/sync', name ? { name } : {});
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
 /** The running version against PyPI; the server asks PyPI once a day, `force` asks now. */
 export const getUpdateCheck = async (force = false): Promise<UpdateCheck> => {
     try {
@@ -758,10 +807,13 @@ export const savePipelineToFile = async (pipelineData: PipelineTemplatePayload):
     }
 };
 
-export const runPipelineTemplate = async (name: string): Promise<PipelineRunResponse> => {
+export const runPipelineTemplate = async (
+    name: string,
+    options: { experiment?: string; project?: string } = {},
+): Promise<PipelineRunResponse> => {
     try {
         // Returns right away, the jobs are submitted in the background (see getPipelineRunStatus)
-        const response = await api.post(`/pipeline/run/${encodeURIComponent(name)}`, { context: {} });
+        const response = await api.post(`/pipeline/run/${encodeURIComponent(name)}`, { context: {}, ...options });
         return response.data;
     } catch (error) {
         return handleError(error);

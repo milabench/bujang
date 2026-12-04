@@ -21,8 +21,10 @@ clusters:
 ## SSH config
 
 bujang reaches each cluster with `ssh <alias>`. `bujang_mila/config/ssh_config` holds the
-matching `~/.ssh/config` entries for every cluster above, plus the Trillium data mover
-`tri-dm1`. Install them with your usernames (`MILA_USER` is also used for Lynx,
+matching `~/.ssh/config` entries for every cluster above, the data movers (Trillium's
+`tri-dm1`, and `rorqual-dm`, `tamia-dm`, `lynx-dm`: the login node under a separate alias, for the
+clusters without a data mover node) and the compute nodes of each cluster (ProxyJump through its
+login node). Install them with your usernames (`MILA_USER` is also used for Lynx,
 `ALLIANCE_USER` is your CCDB username):
 
 ```bash
@@ -40,9 +42,10 @@ connection (ControlMaster) until `ControlPersist` expires.
 `bujang_mila/config/scripts/common/mnist_example.sh` is the one example script, for every cluster: it trains
 MNIST (`mnist/train.py` of [bujang_example](https://github.com/milabench/bujang_example)) on the resources of
 the profile it is submitted with, and writes its training data with `bujang.instrumentation` (`output/data.jsonl`,
-plotted by the Overview tab of the job page). Where the compute nodes have no internet (rorqual, tamia,
-trillium-gpu, trillium, lynx), the pipelines of `scripts/<cluster>/pipeline/` run it first with `PREPARE=1`
-(code, MNIST, virtualenv) on the login node, the data mover or through the SOCKS proxy: see
+plotted by the Overview tab of the job page). Every cluster has a `<cluster>_mnist_example`
+pipeline (`scripts/<cluster>/pipeline/`) that runs it first with `PREPARE=1` (code, MNIST, virtualenv), never on
+a login node: a CPU job (through the SOCKS proxy on rorqual, tamia, lynx) or the data mover (trillium,
+trillium-gpu), then the training: see
 [docs/EXAMPLES.md](../../docs/EXAMPLES.md).
 
 ## Overview layout

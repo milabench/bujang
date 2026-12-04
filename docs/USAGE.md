@@ -2,6 +2,22 @@
 
 ## Install
 
+As a service on this machine (Linux, systemd), kept up to date:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash
+curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash -s -- --extras mila
+```
+
+It runs as you (no sudo): installs uv when missing, `uv tool install bujang` (Python 3.12), runs
+`bujang init` the first time (`~/bujang/jobs`, or `--job-folder`), then `bujang service serve`
+and `bujang service auto-update` (below), and turns lingering on so the server outlives your
+session. Re-running it upgrades bujang and rewrites the units; the config, the job folder and the
+secrets are kept. `--help` lists the options (`--port`, `--host`, `--fake-slurm`, `--version`,
+`--no-auto-update`, `--on-calendar`, ...), `--uninstall` removes the units and the tool.
+
+By hand:
+
 ```bash
 uv tool install bujang          # `bujang serve`: API + UI + MCP (UI built in, no Node needed)
 uv add bujang                   # the FastAPI router, in your app
@@ -44,6 +60,27 @@ bujang cleanup --dry-run             # old job folders of the local cache withou
 bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2   # ~/.ssh/config entries
 bujang ssh test                      # can bujang reach every cluster?
 ```
+
+### Service and automatic updates (`bujang service`)
+
+```bash
+bujang service serve --port 8765         # ~/.config/systemd/user/bujang.service, enabled and started
+bujang service auto-update               # bujang-update.timer: `bujang service update` once a day
+bujang service auto-update --on-calendar "Sun *-*-* 04:00" --run-now
+bujang service update                    # upgrade now when PyPI has a newer release, restart the units
+bujang service update --check            # only say whether one is out
+bujang service status                    # installed / latest version, units, next update, lingering
+bujang service auto-update --uninstall
+```
+
+`bujang service update` upgrades with the tool that installed bujang (as the Update button
+below), then restarts the bujang units that are running (`bujang`, `bujang-fakeslurm`, or the
+`--unit` given), only when the version changed, and reports a unit that did not come back
+(exit code 1, see `journalctl --user -u bujang`). Jobs keep running. A source checkout is not
+updated. The timer is persistent (a run missed while the machine was off happens at the next
+start) and spread by a random delay (`--delay`, 1h); its logs are in
+`journalctl --user -u bujang-update`. The units are user units: without lingering
+(`loginctl enable-linger $USER`) they stop when you log out.
 
 ### Updates
 
@@ -199,7 +236,9 @@ shows up on the Agent Activity page. Besides submitting, an agent can save scrip
 profiles for later (`save_template`, `save_pipeline`, `save_profile`, with a `reason`; they refuse
 to replace an existing one unless `overwrite=True`, and are off with `BUJANG_MCP_READONLY`), and
 set up the Overview tab of an experiment's jobs (`get_overview_layout`, `save_overview_layout`, see
-[Overview layout](JOB_FOLDER.md#overview-layout)):
+[Overview layout](JOB_FOLDER.md#overview-layout)). An agent working in a repository registered on the
+Projects page finds it with `list_projects` and tags its jobs with `project=<name>`: they are linked into
+the repository (see [Projects](JOB_FOLDER.md#projects-jobs-linked-into-a-code-repository)):
 
 Waiting: `wait_for_jobs(ids, until="any")` returns when one of the jobs ends, but a tool call is
 capped at a few minutes (`BUJANG_MCP_WAIT_MAX`, 240 s, under the client's timeout). For longer jobs

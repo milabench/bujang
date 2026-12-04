@@ -2,8 +2,8 @@
 # $HOME (/home/mila/<u>/<user>) is on lustre2, shared with compute nodes.
 # Partitions are Alliance-style (gpubase_bynode_b*, cpubase_by{node,core}_b*), there is no default
 # partition: the GPU chunks name theirs. Max time: b200 2 days, rtx 5 days, cpu 1 day.
-# Compute nodes have NO internet: install / prepare on the login node (`login` node below, ssh
-# step of a pipeline), see scripts/lynx/ for examples.
+# Compute nodes have NO internet: install / prepare in a CPU job with `"proxy": true` (SOCKS tunnel to
+# the login node), see scripts/lynx/pipeline/lynx_mnist_example.json.
 #
 # GPU chunks follow the mila profiles: <nodes>x<gpus>x<GPU>, sbatch arguments in the same form,
 # --exclusive (a partial node job still gets the node to itself, nothing else runs next to it).
@@ -276,15 +276,18 @@ rtx:
     - --exclusive
     - --export=ALL
 
-# The login node (lynx1), not managed by Slurm: internet access and the same filesystem
-# ($HOME is on lustre). Use it for install / prepare steps (downloads, pip install, dataset prep),
-# the compute nodes have no internet. 120 cores / 500G shared with everybody: keep MAX_JOBS low.
-# 1 nodes, 120 cpus, 503G RAM, internet access
-login:
-  description: login
+# Fake data mover: the login node, under its own ssh alias (lynx-dm, see ssh_config: same host,
+# same ControlMaster connection). Lynx has no data mover node and its compute nodes no
+# internet, so the steps that download (git clone, pip install, dataset fetch) run here, as an ssh
+# step outside of Slurm; the compute job that follows is held until it succeeds. Agents may not run
+# on the login alias (lynx), only on this one. 120 cores / 500G shared with
+# everybody: keep MAX_JOBS low, no training.
+# internet access
+datamover:
+  description: datamover
   profiles:
     # ssh alias of the machine running bujang (~/.ssh/config)
-    login:
+    datamover:
       executor: ssh
       hosts:
-      - lynx
+      - lynx-dm

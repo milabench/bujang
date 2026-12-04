@@ -36,6 +36,9 @@ Built-in organizers:
   tools, kept in `meta/experiment.txt`; a run gives it to all its steps), else the `EXPERIMENT`
   argument of the script (the `experiment_argument` setting names another one).
 * `groups`: `groups/<group>/<job id>`, the groups set from the job page (`meta/groups.txt`).
+* `projects`: `projects/<project>/<job id>`, the registered project of the submission (`project`,
+  kept in `meta/project.txt`), else the `BUJANG_PROJECT` argument of the script (the `project_argument`
+  setting). bujang mirrors each project folder into its repository, see [Projects](#projects-jobs-linked-into-a-code-repository).
 
 A pipeline run shows once in the experiment and group folders, its steps inside it (the run folder
 links to each step): a step is left out of a folder its run is in. A step grouped on its own (its
@@ -77,6 +80,36 @@ An installed package gives its organizers from its plugin (`Plugin.organizers()`
 A host embedding bujang can pass `Organizer` objects: `BujangConfig(organizers=[ByMonth()])`.
 Folders of the old layout (job folders at the root, `.pipelines/`) move into `jobs/` the first time
 bujang starts.
+
+## Projects: jobs linked into a code repository
+
+The **Projects** page (`/projects`) registers a code repository of this machine as a project: a name, the
+repository path and a folder inside it (`project_folder`, `bujang` by default). bujang makes the folder,
+with a `README.md` (what it is, how to tag jobs: for the people and the coding agents reading the
+repository) and a `.gitignore` that ignores everything, and keeps in it a link to every job of the project:
+
+```
+~/work/my-repo/bujang/README.md
+~/work/my-repo/bujang/.gitignore
+~/work/my-repo/bujang/train_ab12   -> <local cache>/jobs/train_ab12      (absolute: two unrelated folders)
+~/work/my-repo/bujang/run_cd34     -> <local cache>/jobs/run_cd34        a pipeline run, its steps inside
+```
+
+A job belongs to a project when it is submitted with `project=<name>` (`POST /submit`, `/pipeline/run`,
+`/pipeline/run/<name>`, the MCP `submit_job` / `run_pipeline` tools, the project picker of the Submit page),
+or when its script has `export BUJANG_PROJECT=<name>`. An unknown project is refused at submission. A
+pipeline run gives its project to its steps; a rerun keeps it. The links follow the `projects/` organizer
+folder of the local cache: made at submission, refreshed after each sync and book keeping, the stale ones
+removed. Only the links that point into the local cache are touched: what you add to the folder stays.
+
+Coding agents: the MCP server tells them to call `list_projects` (name, repository path, link folder) and,
+when their working directory is inside a project, to pass `project=<name>`.
+
+The registry is `<local cache>/projects.yaml` (not `state.db`: deleting the index keeps it). Registering
+and removing need a server that allows edits (`settings_writable`, on with `bujang serve`):
+`GET /api/slurm/projects`, `POST /api/slurm/projects {"name", "path", "folder"?}` (registering again
+changes the folder, the links move), `DELETE /api/slurm/projects/<name>` (its links leave the
+repository, the jobs keep their tag), `POST /api/slurm/projects/sync {"name"?}` (relink now).
 
 ## Archiving and cleanup (Janitor page)
 

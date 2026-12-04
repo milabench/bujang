@@ -35,6 +35,7 @@ import {
     createScheduledJob,
     fileToAttachment,
     getJobEnvironment,
+    getProjects,
 } from '../api';
 import type { SlurmProfile, SlurmJob, ApiError, ScheduledJob, JobEnvironment } from '../types';
 
@@ -339,6 +340,11 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
 
     // Schedule dialog (name and cron expression)
     const [scheduleOpen, setScheduleOpen] = useState(false);
+
+    // a registered project: the job folder is linked into its repository (?project=<name> picks one)
+    const { data: projectsInfo } = useQuery({ queryKey: ['bujang-projects'], queryFn: getProjects, staleTime: 60_000, retry: false });
+    const projectNames = useMemo(() => (projectsInfo?.projects ?? []).map(p => p.name), [projectsInfo]);
+    const [project, setProject] = useState<string>(() => (syncUrl ? searchParams.get('project') : null) || '');
 
     // Mutations
     const sshGate = useSshConnectGate();
@@ -668,6 +674,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
             sbatch_args: _collectSbatchArgs(),
             script_args: _collectScriptArgs(),
             files,
+            project: project || undefined,
         };
         // a cluster without an open ssh connection (MFA): log in first, then submit
         await sshGate.ensure(selectedCluster, () => submitJobMutation.mutate(request));
@@ -937,6 +944,21 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                                     <LuWorkflow /> Sweep
                                 </Button>
                             </>
+                        )}
+                        {projectNames.length > 0 && (
+                            <NativeSelect.Root size="sm" w="200px" flexShrink={0} title="Link the job folder into the repository of a project">
+                                <NativeSelect.Field
+                                    value={project}
+                                    onChange={(e) => setProject(e.target.value)}
+                                    bg="var(--color-input-bg)"
+                                    borderColor="var(--color-input-border)"
+                                    color="var(--color-text)"
+                                >
+                                    <option value="">no project</option>
+                                    {projectNames.map(name => <option key={name} value={name}>project: {name}</option>)}
+                                </NativeSelect.Field>
+                                <NativeSelect.Indicator />
+                            </NativeSelect.Root>
                         )}
                         <Button
                             onClick={handleSubmitJob}

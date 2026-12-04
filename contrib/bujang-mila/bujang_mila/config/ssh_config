@@ -8,7 +8,13 @@
 #   MILA_USER       your Mila username (also used for Lynx)
 #   ALLIANCE_USER   your Alliance (CCDB) username
 #
-# The compute nodes (cn-*, lg*, trig*) are reached through their login node, see the end.
+# Data movers: the steps that need the internet when the compute nodes have none (`datamover` in
+# clusters.yaml) run over ssh on a data mover. Trillium has real ones (tri-dm1); rorqual, tamia
+# and lynx have none, so <cluster>-dm is their login node under a separate alias: agents are not
+# allowed on the login aliases, only on the -dm ones. Same host, so the same ControlMaster
+# connection (ControlPath uses %h, the HostName): no extra MFA.
+#
+# The compute nodes of every cluster are reached through its login node, see the end.
 #
 # bujang needs ssh to work without prompts. The clusters with MFA use ControlMaster:
 # run `ssh <alias>` once in a terminal, complete the MFA, and bujang reuses that
@@ -31,13 +37,13 @@ Host mila
 
 # ── Digital Research Alliance of Canada ─────────────────────────────────────
 
-Host rorqual
+Host rorqual rorqual-dm
     HostName rorqual.alliancecan.ca
 
 Host fir
     HostName fir.alliancecan.ca
 
-Host tamia
+Host tamia tamia-dm
     HostName tamia.alliancecan.ca
 
 Host nibi
@@ -57,7 +63,7 @@ Host tri-dm1
 
 # Shared settings for the Alliance hosts (ssh uses the first value it finds for each option,
 # so the per-host blocks above can override any of these)
-Host rorqual fir tamia nibi trillium gpu-trillium tri-dm1
+Host rorqual rorqual-dm fir tamia tamia-dm nibi trillium gpu-trillium tri-dm1
     User ALLIANCE_USER
     IdentityFile ~/.ssh/id_ed25519
     ControlMaster auto
@@ -68,7 +74,8 @@ Host rorqual fir tamia nibi trillium gpu-trillium tri-dm1
 
 # ── Lynx ────────────────────────────────────────────────────────────────────
 
-Host lynx
+# lynx-dm: the fake data mover (the login node), see the top
+Host lynx lynx-dm
     # login node lynx1.lynx.stacc.site
     HostName 132.219.137.82
     Port 22
@@ -97,11 +104,16 @@ Host cn-* dn-* !*.*
 Host cn-* dn-* cn-*.server.mila.quebec dn-*.server.mila.quebec
     User MILA_USER
     ProxyJump mila
+    # Mila IT: the compute node host keys are misconfigured (they change), so skip checking
+    # them for now. Placed before the shared block below so it wins over accept-new.
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    GlobalKnownHostsFile /dev/null
 
-# Lynx: lg01101 (or lg01101.lynx.stacc.site), through the Lynx login node
-Host lg* !*.*
+# Lynx: lg01101, lgd*, lca* (or <node>.lynx.stacc.site), through the Lynx login node
+Host lg* lca* !*.*
     HostName %h.lynx.stacc.site
-Host lg* lg*.lynx.stacc.site
+Host lg* lca* lg*.lynx.stacc.site lca*.lynx.stacc.site
     User MILA_USER
     ProxyJump lynx
 
@@ -110,7 +122,38 @@ Host trig*
     User ALLIANCE_USER
     ProxyJump gpu-trillium
 
-Host cn-* dn-* lg* trig* cn-*.server.mila.quebec dn-*.server.mila.quebec lg*.lynx.stacc.site
+# Trillium CPU: tri0001..tri1274 (tri0* tri1*: keeps trillium, tri-dm1 and trig* out)
+Host tri0* tri1*
+    User ALLIANCE_USER
+    ProxyJump trillium
+
+# Rorqual: rc12501 (CPU), rg12501 (GPU), rl* (large memory)
+Host rc* rg* rl* !*.* !*-*
+    User ALLIANCE_USER
+    ProxyJump rorqual
+
+# Tamia: tg10501 (GPU), tc10701 (CPU)
+Host tg* tc* !*.* !*-*
+    User ALLIANCE_USER
+    ProxyJump tamia
+
+# Fir: fc10101 (CPU), fb21801 (GPU)
+Host fc* fb* !*.* !*-*
+    User ALLIANCE_USER
+    ProxyJump fir
+
+# Nibi: c1..c702 (CPU), g1..g37 (GPU), m*, o*, u* (a letter and digits). Too short for a Host
+# pattern that does not catch other aliases, so a Match on the exact form
+Match originalhost c*,g*,m*,o*,u* exec "echo %n | grep -qxE '[cgmou][0-9]+'"
+    User ALLIANCE_USER
+    ProxyJump nibi
+    IdentityFile ~/.ssh/id_ed25519
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+    ConnectTimeout 60
+
+Host cn-* dn-* lg* lca* trig* tri0* tri1* rc* rg* rl* tg* tc* fc* fb* cn-*.server.mila.quebec dn-*.server.mila.quebec lg*.lynx.stacc.site lca*.lynx.stacc.site
     IdentityFile ~/.ssh/id_ed25519
     StrictHostKeyChecking accept-new
     ServerAliveInterval 60

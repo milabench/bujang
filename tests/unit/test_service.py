@@ -53,6 +53,25 @@ def test_submit_dependency_and_hold(bujang, runner):
     assert "--dependency=afterok:7" in cmd and "--dependency=old" not in cmd and "--hold" in cmd
 
 
+def test_rerun_and_edit_drop_hold(bujang, runner):
+    """A held pipeline step resubmitted alone: nothing would release it"""
+    result = bujang.submit_slurm(
+        {"cluster": "alpha", "script": "x", "sbatch_args": ["--time=1"], "dependency": [("afterok", 7)], "hold": True}
+    )
+    jr = result["jr_job_id"]
+    with bujang.use_cluster(name="alpha"):
+        script = bujang.job_script(jr)
+        rerun = bujang._rerun(jr)
+    assert "--hold" not in script["sbatch_args"] and "--time=1" in script["sbatch_args"]
+    assert not any(a.startswith("--dependency") for a in script["sbatch_args"])
+    new_cmd = open(os.path.join(bujang.jobs_folder, rerun["jr_job_id"], "cmd.sh")).read()
+    assert "--hold" not in new_cmd and "--dependency" not in new_cmd and "--time=1" in new_cmd
+
+
+def test_strip_hold():
+    assert S.strip_hold("sbatch --hold --x -H --hold-y -Hz -- s.sh").split() == ["sbatch", "--x", "--hold-y", "-Hz", "--", "s.sh"]
+
+
 def test_ssh_submit(bujang, runner):
     result = bujang.submit_ssh({"cluster": "alpha", "host": "dm1", "script": "echo", "slurm_deps": [5]})
     assert result["success"] and result["job_id"] is None

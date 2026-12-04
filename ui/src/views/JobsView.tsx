@@ -19,6 +19,7 @@ import {
     getSlurmPersistedJobs,
     cancelSlurmJob,
     rerunSlurmJob,
+    releaseSlurmJob,
     getOrganizers,
     getSyncStatus,
     syncNow,
@@ -256,6 +257,27 @@ export const JobsView: React.FC<JobsViewProps> = () => {
         },
     });
 
+    const releaseJobMutation = useMutation({
+        mutationFn: releaseSlurmJob,
+        onSuccess: (data) => {
+            toaster.create({
+                title: 'Job Released',
+                description: data.message || 'Job released',
+                type: 'success',
+                duration: 5000,
+            });
+            queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
+        },
+        onError: (error: ApiError) => {
+            toaster.create({
+                title: 'Release Failed',
+                description: error.message || 'Failed to release job',
+                type: 'error',
+                duration: 5000,
+            });
+        },
+    });
+
     const rerunJobMutation = useMutation({
         mutationFn: rerunSlurmJob,
         onSuccess: (data) => {
@@ -293,6 +315,7 @@ export const JobsView: React.FC<JobsViewProps> = () => {
     };
     const tableActions = {
         onCancel: handleCancelJob,
+        onRelease: (jobId: string) => releaseJobMutation.mutate(jobId),
         onRerun: handleRerunJob,
         onGroup: (g: string) => setFilter('groups', g),
     };

@@ -205,7 +205,7 @@ def test_mcp_tools_send_the_project(monkeypatch):
     )
     reason = "a test of the project field"
     mcp_server.submit_job(cluster="alpha", reason=reason, script="x", profile="cpu", project="p")
-    mcp_server.run_pipeline(reason=reason, definition={"type": "job"}, project="p")
+    mcp_server.run_pipeline(reason=reason, definition={"type": "job", "script": "x.sh"}, project="p")
     assert sent[0][1]["project"] == "p"
     assert sent[1][1]["project"] == "p"
     [listed] = mcp_server.list_projects()
@@ -259,7 +259,10 @@ def test_project_scripts_and_pipelines_are_named_after_the_project(bujang, repo)
         "success"
     ]
     assert (repo / "bujang" / "scripts" / "beta" / "eval.sh").read_text() == "echo e\n"
-    client.post("/api/slurm/pipeline/template/save", json={"name": "myrepo:p2", "type": "pipeline", "definition": {}})
+    client.post(
+        "/api/slurm/pipeline/template/save",
+        json={"name": "myrepo:p2", "type": "pipeline", "definition": {"type": "job", "script": "train.sh"}},
+    )
     assert (repo / "bujang" / "scripts" / "alpha" / "pipeline" / "p2.json").exists(), "the default cluster"
 
 

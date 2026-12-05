@@ -56,6 +56,7 @@ from contextvars import ContextVar
 from typing import Any, Literal
 from urllib.parse import quote
 
+from . import names
 from .config import DEFAULT_MCP_INSTRUCTIONS
 
 try:
@@ -450,6 +451,14 @@ def list_projects() -> list[dict]:
     return [{k: p.get(k) for k in keys} for p in data.get("projects", [])]
 
 
+def _check(check, *args, **kwargs):
+    """A check of bujang.names, its refusal as an error the agent reads"""
+    try:
+        return check(*args, **kwargs)
+    except names.InvalidName as e:
+        raise AgentToolError(str(e)) from None
+
+
 def _scoped(name: str, project: str | None) -> str:
     """<project>:<name> when a project is given and the name has none"""
     return f"{project}:{name}" if project and ":" not in name else name
@@ -560,9 +569,10 @@ def save_template(name: str, content: str, reason: str, overwrite: bool = False,
     `project`: save it in that project's folder (list_projects), named "<project>:<name>".
     """
     _require_write(reason)
+    if project is not None:
+        _check(names.check_name, project, "project")
     name = _scoped(name, project)
-    if not name.endswith((".sh", ".sbatch", ".bash")):
-        raise AgentToolError("`name` must end in .sh, .sbatch or .bash")
+    _check(names.check_ref, name, "`name`", (".sh", ".sbatch", ".bash"))
     _exists(_template_exists(name), "Template", name, overwrite)
     return _post("/save-template", "save_template", reason, {"name": name, "content": content})
 
@@ -579,12 +589,17 @@ def save_pipeline(
     """Save a pipeline, runnable with run_pipeline(name=...).
 
     `definition`: the root node, as in the `definition` of get_pipeline (a sequential / parallel group of
-    jobs). `name`: "<name>" or "<cluster>/<name>", without .json. Refuses to replace an existing pipeline
+    jobs). `name`: a file name ("mnist_sweep": letters, digits, . _ - ...), no "/" and no .json; the steps
+    say which cluster they run on. Refuses to replace an existing pipeline
     unless `overwrite`. `project`: save it in that project's folder, named "<project>:<name>"; its steps
     can then use the project's scripts and profiles by their bare names.
     """
     _require_write(reason)
+    if project is not None:
+        _check(names.check_name, project, "project")
     name = _scoped(name, project)
+    _check(names.check_pipeline_name, name, "`name`")
+    _check(names.check_pipeline, definition)
     try:
         _get(f"/pipeline/template/load/{quote(name)}", "save_pipeline")
         found = True
@@ -616,6 +631,10 @@ def save_profile(
     `overwrite`. `project`: save it in the profiles.yaml of that project, named "<project>:<name>".
     """
     _require_write(reason)
+    if project is not None:
+        _check(names.check_name, project, "project")
+    _check(names.check_name, name if project or ":" not in name else name.partition(":")[2], "`name`")
+    _check(names.check_sbatch_args, sbatch_args)
     name = _scoped(name, project)
     if cluster:
         _require_cluster(cluster)
@@ -690,6 +709,7 @@ def submit_job(
         raise AgentToolError("Give a `profile` or `sbatch_args`, the job needs resources")
 
     if env:
+        _check(names.check_env, env)
         exports = "\n".join(f"export {k}={json.dumps(str(v))}" for k, v in env.items())
         lines = script.split("\n")
         # after the shebang and the #SBATCH lines
@@ -698,6 +718,9 @@ def submit_job(
             at += 1
         script = "\n".join(lines[:at] + [exports] + lines[at:])
 
+    _check(names.check_job_name, job_name, "`job_name`")
+    _check(names.check_line, label, "`label`")
+    _check(names.check_sbatch_args, args)
     body = {"cluster": cluster, "script": script, "sbatch_args": args}
     if template:
         body["template"] = template
@@ -854,7 +877,9 @@ def run_pipeline(
     if (name is None) == (definition is None):
         raise AgentToolError("Give exactly one of `name` or `definition`")
     if definition is None:
+        _check(names.check_ref, name, "`name`")
         definition = get_pipeline(name)
+    _check(names.check_pipeline, definition)
 
     clusters = {step.get("cluster") for step in _pipeline_steps(definition) if step.get("cluster")}
     for c in clusters:

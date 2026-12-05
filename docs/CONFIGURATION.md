@@ -97,6 +97,13 @@ They are searched in this order, and the first file with a name wins:
 A pipeline names its scripts by file name (`run.sh`); `<cluster>/run.sh` picks one cluster's copy.
 Files starting with `_` are helpers the scripts source, not listed.
 
+Names (bujang.names) are checked when saved, from the UI or by an agent: a name is a letter or a digit,
+then letters, digits and `. _ @ + = , -` (100 characters at most). A script is `[<project>:][<cluster>/]<name>.sh`,
+a profile `[<project>:][<cluster>/[<group>/]]<name>`, and a pipeline a file name, `[<project>:]<name>`
+(no `/`, no `.json`: its steps say where they run). A job name (`job_name`) is letters, digits and
+`. _ -`. Job ids and pipeline run ids name folders, here and on the clusters: whatever a name holds,
+they are made of `[A-Za-z0-9._-]` only.
+
 The examples (bujang's built-in scripts and pipelines, and the files named `*_example*`, such as
 the Mila plugin's) can be left out of the lists: `show_examples: false` (Settings page, Folders card).
 They are still found by name, so the pipelines and jobs using them keep working. The scripts saved

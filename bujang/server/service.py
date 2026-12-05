@@ -31,10 +31,10 @@ from datetime import datetime
 
 import yaml
 
-from .. import data as D
 from .. import sshcheck
 from ..config import BujangConfig
 from ..errors import BujangError
+from ..instrumentation import reader as D
 from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
 from ..organizer.projects import PROJECT_FILE, ProjectsOrganizer
@@ -3416,7 +3416,7 @@ class Bujang:
         return [{"name": name, "jobs": count} for name, count in self.state.job_groups().items()]
 
     #
-    # Routes: data files of the artifact folders, for plots (see bujang.data)
+    # Routes: data files of the artifact folders, for plots (see bujang.instrumentation.reader)
     #
     def _data_files(self, jr_job_id):
         job_dir, roots = self._artifact_roots(jr_job_id)

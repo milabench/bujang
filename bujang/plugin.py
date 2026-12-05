@@ -6,10 +6,12 @@ bringing everything that package adds to bujang. Every part is optional:
 * `ssh_config`: the ``~/.ssh/config`` entries of its clusters, installed by ``bujang ssh install``
 * `organizers()`: `Organizer` classes or objects (folders of the local cache, see `bujang.organizer`)
 * `data_processors()`: `DataProcessor` classes or objects reading the data files of the jobs, any
-  format (the job page's plots and log view, see `bujang.data`; `CsvProcessor` is one), tried before
+  format (the job page's plots and log view, see `bujang.instrumentation.reader`; `CsvProcessor` is one), tried before
   the JSONL one
 * `overview_layout(job, data)`: the layout of the Overview tab of a job (its log view and charts, see
   `bujang.server.overview`), None to leave the job to the next plugin / the settings
+* `validators()`: `Validator` classes or objects checking the JSON lines files of a running job (early
+  failures, see `bujang.instrumentation.validation`), run after the built-in ones
 * `mcp_instructions()`: a paragraph added to the default instructions of the MCP server (the
   ``mcp_instructions`` setting, when set, replaces them all)
 
@@ -45,7 +47,7 @@ import logging
 from collections.abc import Iterable
 from pathlib import Path
 
-from .data import (  # noqa: F401  (for the plugins)
+from .instrumentation.reader import (  # noqa: F401  (for the plugins)
     LOG,
     METRIC,
     OTHER,
@@ -85,6 +87,11 @@ class Plugin:
         events, roles and fields (GET /jobs/<id>/data). A layout saved for the job's experiment or
         script wins over it; it wins over the `overview_layout` setting."""
         return None
+
+    def validators(self) -> Iterable:
+        """`bujang.instrumentation.validation.Validator` subclasses or configured objects (copied for each
+        job: a validator keeps state about the job it reads)"""
+        return ()
 
     def mcp_instructions(self) -> str | None:
         """A short paragraph added to the default instructions of the MCP server"""
@@ -136,6 +143,21 @@ def _instances(plugins: Iterable, hook: str, base: type) -> list:
 def data_processors(plugins: Iterable) -> list[DataProcessor]:
     """The `data_processors()` of the plugins, in plugin order (the JSONL one is not in it)"""
     return _instances(plugins, "data_processors", DataProcessor)
+
+
+def validators(plugins: Iterable, builtin: bool = True) -> list:
+    """The validators of the job files: the built-in ones (`builtin`), then the `validators()` of the
+    plugins in plugin order (classes and objects, `bujang.instrumentation.validation.Validation` takes both)"""
+    from .instrumentation.validation import Validator, default_validators
+
+    found = list(default_validators()) if builtin else []
+    for plugin, items in call_hook(plugins, "validators"):
+        for item in items or ():
+            if isinstance(item, Validator) or (isinstance(item, type) and issubclass(item, Validator)):
+                found.append(item)
+            else:
+                log.warning("bujang plugin %s: %r is not a Validator", plugin.name, item)
+    return found
 
 
 def mcp_paragraphs(plugins: Iterable) -> list[str]:

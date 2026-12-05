@@ -1,7 +1,7 @@
 """JSON lines: the default processor, and the template of a new one.
 
 A file of records is a `RecordProcessor` subclass with a `name`, the `suffixes` of its files and
-`records(path)`; copy this module (`bujang/data/csv.py` is another example) and give the class from
+`records(path)`; copy this module (`bujang/instrumentation/reader/csv.py` is another example) and give the class from
 `Plugin.data_processors()`. Override `match(path)` when the file name is not enough (a folder layout,
 the first record: `self.first(path)`), `unwrap(record)` when the records are not in the generic shape,
 `role(event, row)` to plot or log other events. A file that is not made of records (a database, a

@@ -4,15 +4,18 @@ Standard library only (``pip install --no-deps bujang``). The GPU monitoring nee
 (``pip install "bujang[instrumentation]"``), the device timings torch; without them it does without.
 """
 
-from .logs import JsonlWriter, event, read_jsonl, setup_events, setup_jsonl
+from .logs import EventWriter, JsonlWriter, event, event_writer, setup_events
+from .reader.tail import FolderTail, JsonlTail
 from .timing import TimedDataset, TimedIterator
 
 __all__ = [
+    "EventWriter",
+    "FolderTail",
+    "JsonlTail",
     "JsonlWriter",
     "TimedDataset",
     "TimedIterator",
     "event",
-    "read_jsonl",
+    "event_writer",
     "setup_events",
-    "setup_jsonl",
 ]

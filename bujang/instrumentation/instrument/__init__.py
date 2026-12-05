@@ -1,4 +1,8 @@
-"""The voir instruments, their samples written as events: `setup_jsonl()` starts them (the GPU one by default).
+"""The voir instruments, their samples written as events: ``event_writer(instruments=["gpu"])`` starts them.
+
+One module per instrument (`gpu`, `cpu`, `io`, `network`), each with `instrument()`: it returns the
+function giving a sample, a list of rows (one per device), and raises when it cannot sample here (no
+voir, no GPU). Add one to `INSTRUMENTS` to sample something else.
 
 One line per sample (per device for the GPUs), in the file of `event()`. ``sampled`` is the time of the
 sample, the same for all its devices::
@@ -19,68 +23,19 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 
+from . import cpu, gpu, io, network
+
 log = logging.getLogger("bujang.instrumentation")
 
 DEFAULT = ("gpu",)
 
 
-def _gpu() -> Callable[[], list[dict]]:
-    from voir.instruments.gpu import gpu_monitor, select_backend
-
-    backend = select_backend(None, force=True)
-    if backend.arch == "cpu":
-        raise RuntimeError("no GPU")
-    sample = gpu_monitor()
-
-    def rows():
-        return [
-            {
-                "device": device,
-                "load": gpu["load"],
-                "memory_used": gpu["memory"][0],
-                "memory_total": gpu["memory"][1],
-                "temperature": gpu["temperature"],
-                "power": gpu["power"],
-            }
-            for device, gpu in sample().items()
-        ]
-
-    return rows
-
-
-def _cpu() -> Callable[[], list[dict]]:
-    from voir.instruments.cpu import cpu_monitor
-
-    sample = cpu_monitor()
-
-    def rows():
-        values = sample()
-        used, total = values["memory"]
-        return [{"load": values["load"] / 100, "memory_used": used, "memory_total": total}]
-
-    return rows
-
-
-def _io() -> Callable[[], list[dict]]:
-    from voir.instruments.io import io_monitor
-
-    sample = io_monitor()
-    return lambda: [sample()]
-
-
-def _network() -> Callable[[], list[dict]]:
-    from voir.instruments.network import network_monitor
-
-    sample = network_monitor()
-    return lambda: [sample()]
-
-
 # the event of each instrument, and what makes its sampling function
 INSTRUMENTS: dict[str, Callable[[], Callable[[], list[dict]]]] = {
-    "gpu": _gpu,
-    "cpu": _cpu,
-    "io": _io,
-    "network": _network,
+    "gpu": gpu.instrument,
+    "cpu": cpu.instrument,
+    "io": io.instrument,
+    "network": network.instrument,
 }
 
 
@@ -117,7 +72,7 @@ class Sampler(threading.Thread):
 _sampler: Sampler | None = None
 
 
-def start(names: Iterable[str] = DEFAULT, interval: float = 1.0) -> Sampler | None:
+def start(names: Iterable[str] = DEFAULT, interval: float = 1.0, push: Callable | None = None) -> Sampler | None:
     """Sample the instruments `names` every `interval` seconds, until `stop()` or the end of the process.
 
     They replace the ones running. None when there is nothing to sample: no voir, no GPU, or not the
@@ -140,9 +95,10 @@ def start(names: Iterable[str] = DEFAULT, interval: float = 1.0) -> Sampler | No
         except Exception as exc:
             log.info("no %s instrument: %s", name, exc or type(exc).__name__)
     if samples:
-        from .logs import event
+        if push is None:
+            from ..logs import event as push
 
-        _sampler = Sampler(samples, interval, event)
+        _sampler = Sampler(samples, interval, push)
         _sampler.start()
     return _sampler
 

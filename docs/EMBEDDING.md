@@ -43,16 +43,21 @@ bujang logs to the `bujang` logger and adds no handler to it: the host decides w
 e.g. `logging.getLogger("bujang").addHandler(...)` or `logging.basicConfig(level=logging.INFO)`.
 `bujang serve` uses uvicorn's logging.
 
-`bujang.instrumentation` sets up JSON lines with the standard library, in the format the job pages plot
-([Writing JSONL data](JOB_FOLDER.md#writing-jsonl-data)): one JSON object per record (`time` in epoch
-seconds, `type` "log", `level`, `logger`, `message`, the `extra=` fields in `data`, the traceback in
-`exception`).
+A writer of `bujang.instrumentation` sends `logging` to JSON lines with the standard library, in the
+format the job pages plot ([Writing JSONL data](JOB_FOLDER.md#writing-jsonl-data)): one JSON object per
+record (`time` in epoch seconds, `type` "log", `level`, `logger`, `message`, the `extra=` fields in
+`data`, the traceback in `exception`). `files={}` keeps the records in that one file.
 
 ```python
-from bujang.instrumentation import setup_jsonl, read_jsonl
+import logging
+import os
 
-setup_jsonl("~/logs/bujang.jsonl", logger="bujang")  # the `bujang` logger, INFO and above
-setup_jsonl("~/logs/all.jsonl", level="DEBUG")  # every logger (the root one)
+from bujang.instrumentation import event_writer
+from bujang.instrumentation.reader.jsonl import JSONL
+
+bujang_log = event_writer(path="~/logs/bujang.jsonl", files={}, attach_logging="bujang")  # INFO and above
+all_log = event_writer(path="~/logs/all.jsonl", files={}, attach_logging=True, level="DEBUG")  # every logger
 logging.getLogger("bujang").info("submitted", extra={"job_id": 4242})
-records = read_jsonl("~/logs/bujang.jsonl")  # list of dicts
+records = list(JSONL.records(os.path.expanduser("~/logs/bujang.jsonl")))  # list of dicts
+bujang_log.close()  # detaches the handler
 ```

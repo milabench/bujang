@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import logging
 import subprocess
@@ -12,15 +11,14 @@ import time
 import pytest
 
 from bujang.instrumentation import logs
-from bujang.instrumentation.logs import (
-    JsonlFormatter,
-    JsonlWriter,
-    default_path,
-    event,
-    read_jsonl,
-    setup_events,
-    setup_jsonl,
-)
+from bujang.instrumentation.logs import JsonlWriter, default_path, event, event_writer, setup_events
+from bujang.instrumentation.reader.jsonl import JSONL
+from bujang.instrumentation.writer import record_line
+
+
+def read_jsonl(path):
+    """The records of a JSON lines file (the reader of the job pages)"""
+    return list(JSONL.records(path))
 
 
 @pytest.fixture
@@ -36,15 +34,15 @@ def logger():
 
 def test_records_are_json_lines(tmp_path, logger):
     path = tmp_path / "logs" / "log.jsonl"
-    setup_jsonl(path, logger=logger, static={"rank": 0})
-
     before = time.time()
-    logger.debug("not at INFO")
-    logger.info("submitted %s", "train", extra={"job_id": 4242, "cluster": "mila"})
-    try:
-        raise ValueError("boom\nsecond line")
-    except ValueError:
-        logger.exception("failed")
+    with event_writer(path=path, files={}, static={"rank": 0}, attach_logging=logger):
+        logger.debug("not at INFO")
+        logger.info("submitted %s", "train", extra={"job_id": 4242, "cluster": "mila"})
+        try:
+            raise ValueError("boom\nsecond line")
+        except ValueError:
+            logger.exception("failed")
+    logger.info("closed: not written")
 
     lines = path.read_text().splitlines()
     assert len(lines) == 2, "one line per record, multi-line tracebacks included"
@@ -87,33 +85,25 @@ def test_writer(tmp_path):
 
 def test_logging_type_and_data(tmp_path, logger):
     path = tmp_path / "x.jsonl"
-    setup_jsonl(path, logger=logger)
-    logger.info("typed", extra={"type": "gpu", "data": 0.9})
+    with event_writer(path=path, files={}, attach_logging=logger):
+        # a record typed "gpu" goes where the "gpu" events go: path, here
+        logger.info("typed", extra={"type": "gpu", "data": 0.9})
     [line] = read_jsonl(path)
     assert line["type"] == "gpu" and line["data"] == {"value": 0.9}
 
 
-def test_setup_twice_does_not_double_lines(tmp_path, logger):
-    path = tmp_path / "x.jsonl"
-    first = setup_jsonl(path, logger=logger)
-    second = setup_jsonl(str(path), logger=logger, level="DEBUG")
-    assert first is second and len(logger.handlers) == 1
-    logger.debug("once")
-    assert [r["message"] for r in read_jsonl(path)] == ["once"]
-
-
-def test_stream(logger):
-    out = io.StringIO()
-    setup_jsonl(logger=logger, stream=out, propagate=False)
-    logger.warning("unserializable", extra={"obj": object()})
-    [entry] = [json.loads(line) for line in out.getvalue().splitlines()]
+def test_unserializable_and_propagate(tmp_path, logger):
+    with JsonlWriter(tmp_path / "x.jsonl") as writer:
+        writer.attach_logging(logger, "DEBUG", propagate=False)
+        logger.debug("unserializable", extra={"obj": object()})
+    [entry] = read_jsonl(tmp_path / "x.jsonl")
     assert set(entry) == {"time", "type", "level", "logger", "message", "data"}
     assert entry["data"]["obj"].startswith("<object object") and logger.propagate is False
 
 
-def test_formatter_alone():
+def test_record_line_alone():
     record = logging.LogRecord("x", logging.INFO, __file__, 1, "hello %d", (1,), None)
-    entry = json.loads(JsonlFormatter().format(record))
+    entry = json.loads(json.dumps(record_line(record)))
     assert entry == {
         "time": round(record.created, 6),
         "type": "log",
@@ -136,9 +126,9 @@ def test_default_path(tmp_path, monkeypatch):
     assert default_path("mnist") == str(tmp_path / "mnist.2.jsonl")
 
 
-def test_bad_level(logger):
-    with pytest.raises(ValueError):
-        setup_jsonl(logger=logger, level="LOUD")
+def test_bad_level(tmp_path, logger):
+    with JsonlWriter(tmp_path / "x.jsonl") as writer, pytest.raises(ValueError):
+        writer.attach_logging(logger, level="LOUD")
 
 
 def test_imports_without_the_server():
@@ -148,5 +138,19 @@ def test_imports_without_the_server():
         "print(sorted(m for m in sys.modules if m.startswith(('bujang', 'sqlalchemy', 'voir', 'torch'))))"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
-    names = ["bujang", "bujang.instrumentation", "bujang.instrumentation.logs", "bujang.instrumentation.timing"]
+    names = [
+        "bujang",
+        "bujang.instrumentation",
+        "bujang.instrumentation.logs",
+        "bujang.instrumentation.reader",
+        "bujang.instrumentation.reader.base",
+        "bujang.instrumentation.reader.csv",
+        "bujang.instrumentation.reader.files",
+        "bujang.instrumentation.reader.jsonl",
+        "bujang.instrumentation.reader.tail",
+        "bujang.instrumentation.timing",
+        "bujang.instrumentation.writer",
+        "bujang.instrumentation.writer.base",
+        "bujang.instrumentation.writer.jsonl",
+    ]
     assert out.strip() == str(names)

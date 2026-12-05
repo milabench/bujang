@@ -1,4 +1,4 @@
-"""bujang.instrumentation: the voir instruments started by setup_jsonl, the timings of a training loop."""
+"""bujang.instrumentation: the voir instruments started by the writer, the timings of a training loop."""
 
 from __future__ import annotations
 
@@ -7,8 +7,13 @@ import time
 
 import pytest
 
-import bujang.logs
-from bujang.instrumentation import TimedDataset, TimedIterator, instruments, logs, read_jsonl, setup_jsonl
+from bujang.instrumentation import TimedDataset, TimedIterator, instrument, logs, setup_events
+from bujang.instrumentation.reader.jsonl import JSONL
+
+
+def read_jsonl(path):
+    """The records of a JSON lines file (the reader of the job pages)"""
+    return list(JSONL.records(path))
 
 
 @pytest.fixture
@@ -20,7 +25,9 @@ def job(tmp_path, monkeypatch):
     monkeypatch.setattr(logs, "_writer", None)
     logger = logging.getLogger("bujang.test_instrumentation")
     yield tmp_path, logger
-    instruments.stop()
+    if logs._writer is not None:
+        logs._writer.close()
+    instrument.stop()
     for handler in list(logger.handlers):
         logger.removeHandler(handler)
         handler.close()
@@ -34,20 +41,17 @@ def _until(condition):
     return condition()
 
 
-def test_the_former_module():
-    assert bujang.logs is logs
-
-
-def test_setup_jsonl_samples_the_gpus(job, monkeypatch):
+def test_the_writer_samples_the_gpus(job, monkeypatch):
     folder, logger = job
     gpu = [{"device": d, "load": 0.5, "power": 300.0} for d in (0, 1)]
-    monkeypatch.setitem(instruments.INSTRUMENTS, "gpu", lambda: lambda: gpu)
-    monkeypatch.setitem(instruments.INSTRUMENTS, "cpu", lambda: lambda: [{"load": 0.1}])
+    monkeypatch.setitem(instrument.INSTRUMENTS, "gpu", lambda: lambda: gpu)
+    monkeypatch.setitem(instrument.INSTRUMENTS, "cpu", lambda: lambda: [{"load": 0.1}])
 
-    setup_jsonl(logger=logger, interval=0.01)
-    data = folder / "data.jsonl"
+    setup_events(instruments=["gpu"], interval=0.01)
+    # each instrument in its own file (the `files` of the default writer)
+    data = folder / "gpu.jsonl"
     assert _until(lambda: data.exists() and len(read_jsonl(data)) >= 4)
-    instruments.stop()
+    instrument.stop()
     lines = read_jsonl(data)
     # the GPUs only, by default
     assert {line["type"] for line in lines} == {"gpu"}
@@ -55,9 +59,12 @@ def test_setup_jsonl_samples_the_gpus(job, monkeypatch):
     assert (first["device"], second["device"], first["power"]) == (0, 1, 300.0)
     assert first["sampled"] == second["sampled"]
 
-    setup_jsonl(logger=logger, instruments=["cpu"], interval=0.01)
-    assert _until(lambda: any(line["type"] == "cpu" for line in read_jsonl(data)))
-    instruments.stop()
+    # the next writer replaces the instruments
+    setup_events(instruments=["cpu"], interval=0.01)
+    cpu = folder / "cpu.jsonl"
+    assert _until(lambda: cpu.exists() and any(line["type"] == "cpu" for line in read_jsonl(cpu)))
+    instrument.stop()
+    assert not (folder / "data.jsonl").exists()
 
 
 def test_nothing_to_sample(job, monkeypatch):
@@ -66,28 +73,26 @@ def test_nothing_to_sample(job, monkeypatch):
     def broken():
         raise ImportError("No module named 'voir'")
 
-    monkeypatch.setitem(instruments.INSTRUMENTS, "gpu", broken)
-    setup_jsonl(logger=logger)  # voir is optional
-    assert instruments._sampler is None
+    monkeypatch.setitem(instrument.INSTRUMENTS, "gpu", broken)
+    setup_events(instruments=["gpu"])  # voir is optional
+    assert instrument._sampler is None
 
-    monkeypatch.setitem(instruments.INSTRUMENTS, "gpu", lambda: lambda: [{"load": 1}])
-    setup_jsonl(folder / "server.jsonl", logger=logger)  # not the log of a job
-    assert instruments._sampler is None
-    setup_jsonl(logger=logger, instruments=())
-    assert instruments._sampler is None
+    monkeypatch.setitem(instrument.INSTRUMENTS, "gpu", lambda: lambda: [{"load": 1}])
+    setup_events()  # none by default
+    assert instrument._sampler is None
     monkeypatch.setenv("LOCAL_RANK", "1")  # the node is sampled by its first process
-    setup_jsonl(logger=logger)
-    assert instruments._sampler is None
+    setup_events(instruments=["gpu"])
+    assert instrument._sampler is None
     with pytest.raises(ValueError, match="disk"):
-        instruments.start(["disk"])
+        instrument.start(["disk"])
 
 
 def test_an_instrument_failing_stops(job, monkeypatch):
     def failing():
         raise RuntimeError("lost the device")
 
-    monkeypatch.setitem(instruments.INSTRUMENTS, "gpu", lambda: failing)
-    sampler = instruments.start(interval=0.01)
+    monkeypatch.setitem(instrument.INSTRUMENTS, "gpu", lambda: failing)
+    sampler = instrument.start(interval=0.01)
     sampler.join(timeout=5)
     assert not sampler.is_alive()
 
@@ -120,8 +125,8 @@ def test_timed_iterator():
     assert [r["batch"] for r in rates] == list(range(6))
     assert all(r["batch_size"] == 8 and 0 < r["rate"] <= 8 / 0.009 and r["task"] == "train" for r in rates)
     # the first batch of each epoch is fetched by init
-    assert len(_by_type(events, "span", name="init")) == 2
-    waits, work = _by_type(events, "span", name="next"), _by_type(events, "span", name="work")
+    assert len(_by_type(events, "span", name="train.dataloader.init")) == 2
+    waits, work = _by_type(events, "span", name="train.dataloader.next"), _by_type(events, "span", name="train.body")
     assert [w["batch"] for w in waits] == [1, 2, 4, 5] and all(w["seconds"] > 0.015 for w in waits)
     assert len(work) == 6 and all(0.009 < w["seconds"] < 0.5 and w["end"] > w["start"] for w in work)
     # a wait ends where the work starts
@@ -140,7 +145,7 @@ def test_timed_iterator_stops_early():
     events.clear()
     for _ in TimedIterator(Loader(), push=push, max_spans=1):
         pass
-    assert len(_by_type(events, "span", name="work")) == 1 and len(_by_type(events, "rate")) == 3
+    assert len(_by_type(events, "span", name="train.body")) == 1 and len(_by_type(events, "rate")) == 3
     # only rank 0 writes
     events.clear()
     for _ in TimedIterator(Loader(), push=push, rank=1):
@@ -157,4 +162,15 @@ def test_timed_dataset(job):
     assert dataset.__getitems__([0, 2]) == [10, 12]
     assert dataset.__getitems__([1]) == [11]
     [line] = read_jsonl(folder / "load.train.w0.jsonl")
-    assert line["type"] == "span" and line["data"]["name"] == "load" and line["data"]["items"] == 2
+    assert line["type"] == "span" and line["data"]["name"] == "train.dataset.load.w0" and line["data"]["items"] == 2
+
+
+def test_one_module_per_instrument():
+    from bujang.instrumentation.instrument import cpu, gpu, io, network
+
+    assert {name: f.__module__ for name, f in instrument.INSTRUMENTS.items()} == {
+        "gpu": gpu.__name__,
+        "cpu": cpu.__name__,
+        "io": io.__name__,
+        "network": network.__name__,
+    }

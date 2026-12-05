@@ -229,12 +229,13 @@ panels:
             data: {name: rows}
             transform:
               # the long bars on top, the shorter ones below say what they are made of: the tasks (a lane for their
-              # epochs), then the others by the usual length of their bars, worker after worker; the work last, below
-              # the wait (next)
+              # epochs), then the others by the usual length of their bars, worker after worker; the body of the
+              # loop last, below the wait (<task>.dataloader.next). "init", "next", "work", "load": the names
+              # before 0.1.22
               - joinaggregate: [{op: median, field: seconds, as: usual}]
                 groupby: [task, name]
               - calculate: >-
-                  (datum.name === 'epoch' ? 1e9 : datum.name === 'work' ? -1 : datum.usual)
+                  (datum.name === 'epoch' ? 1e9 : datum.name === 'work' || test(/\.body$/, datum.name) ? -1 : datum.usual)
                   - (isValid(datum.worker) ? datum.worker : 0) * 1e-9
                 as: level
               # the picked epoch: what overlaps it, from its start
@@ -253,10 +254,17 @@ panels:
                 as: until
               - calculate: >-
                   datum.name === 'epoch' ? 'task'
-                  : datum.task + ' ' + datum.name + (isValid(datum.worker) ? ' w' + datum.worker : '')
+                  : datum.name === 'init' ? datum.task + '.dataloader.init'
+                  : datum.name === 'next' ? datum.task + '.dataloader.next'
+                  : datum.name === 'work' ? datum.task + '.body'
+                  : datum.name === 'load' ? datum.task + '.dataset.load.w' + datum.worker
+                  : datum.name
                 as: lane
-              # the colors of the task lane: train, validation, ...
-              - calculate: "datum.name === 'epoch' ? datum.task : datum.name"
+              # the colors: of the task in the task lane (train, validation, ...), one for all the workers
+              - calculate: >-
+                  datum.name === 'epoch' ? datum.task
+                  : isValid(datum.worker) ? datum.task + '.dataset.load'
+                  : datum.lane
                 as: what
             params:
               - name: epoch

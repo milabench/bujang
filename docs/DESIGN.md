@@ -184,7 +184,7 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   entries of its clusters, installed by `bujang ssh install`), and hooks: `organizers()`
   (organizer classes or objects, picked by name in the `organizers` setting),
   `data_processors()` (read the data files of the jobs, any format: which files, their rows, the role
-  of each event: metric, log, other; tried in plugin order before the JSONL one, see `bujang.data`),
+  of each event: metric, log, other; tried in plugin order before the JSONL one, see `bujang.instrumentation.reader`),
   `overview_layout(job, data)` (the Overview tab of a job, None to pass; see
   `bujang.server.overview`) and `mcp_instructions()` (a paragraph added to the default MCP instructions; the
   `mcp_instructions` setting replaces them all). A configuration-only plugin can still be a dict

@@ -68,7 +68,7 @@ setup() {
     # shellcheck disable=SC2086  # PACKAGES is a list
     uv pip install --quiet --python "$VENV/bin/python" $PACKAGES
     # bujang.instrumentation uses the standard library only (and voir to monitor the GPUs)
-    uv pip install --quiet --python "$VENV/bin/python" --no-deps "bujang>=0.1.16"
+    uv pip install --quiet --python "$VENV/bin/python" --no-deps "bujang>=0.1.22"
 }
 
 # the jobs of a sweep share the workspace and can start together: one does the setup, the others wait for it

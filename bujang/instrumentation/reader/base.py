@@ -3,7 +3,7 @@ each with its event (`read`) and the role of each event (`role`). The file can b
 gives its processors (`Plugin.data_processors()`), tried before the JSONL one.
 
 `RecordProcessor` is the base of the formats made of records (JSON lines, CSV rows, ...): `records`
-reads the file, `unwrap` makes a row of each record with the generic rules below. `bujang.data.jsonl`
+reads the file, `unwrap` makes a row of each record with the generic rules below. `bujang.instrumentation.reader.jsonl`
 is the template of one.
 
 The generic rules, for any record that is an object: the records are grouped by their ``type`` (the

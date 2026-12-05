@@ -11,7 +11,7 @@ import yaml
 from conftest import make_bujang
 
 from bujang import Bujang, BujangConfig, BujangPlugin, Plugin
-from bujang import data as D
+from bujang.instrumentation import reader as D
 from bujang.organizer import Organizer
 from bujang.plugin import LOG, METRIC, OTHER, CsvProcessor, DataProcessor, JsonlProcessor, RecordProcessor
 from bujang.server import organize, sources

@@ -1,5 +1,5 @@
 /** The panels of a job's Overview layout: the log view and the charts, and the bar saying where the layout comes from. */
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Badge, Box, Button, Card, Code, Dialog, Flex, HStack, Input, NativeSelect, Spinner, Table, Text, VStack, Wrap } from '@chakra-ui/react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { LuArrowDown, LuArrowLeft, LuArrowRight, LuArrowUp, LuChevronDown, LuChevronRight, LuColumns2, LuDownload, LuExternalLink, LuFile, LuFilter, LuFilterX, LuFolder, LuPlus, LuSettings, LuX } from 'react-icons/lu';
@@ -203,6 +203,20 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, files, panel, 
     const total = (rows?.length || 0) + (eventsOn ? eventRows?.length || 0 : 0);
     const truncated = (rows?.length || 0) >= LOG_LIMIT || (eventsOn && (eventRows?.length || 0) >= LOG_LIMIT);
 
+    // follow the end of the log: on until the user scrolls up, on again at the bottom
+    const listRef = useRef<HTMLDivElement>(null);
+    const [follow, setFollow] = useState(true);
+    useEffect(() => {
+        const list = listRef.current;
+        if (follow && list) list.scrollTop = list.scrollHeight;
+    }, [follow, shown]);
+    const onScroll = () => {
+        const list = listRef.current;
+        if (!list) return;
+        const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 8;
+        if (atBottom !== follow) setFollow(atBottom);
+    };
+
     return (
         <PanelFrame
             title={panel.title || 'Logs'}
@@ -243,6 +257,15 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, files, panel, 
                     </Button>
                 )}
                 <Input size="xs" w="220px" placeholder={withEvents ? 'search messages / events' : 'search logger / message'} value={search} onChange={(e) => setSearch(e.target.value)} />
+                <Button
+                    size="2xs"
+                    variant={follow ? 'solid' : 'outline'}
+                    aria-pressed={follow}
+                    onClick={() => setFollow(!follow)}
+                    title="Keep the end of the log in view as records arrive (scrolling up stops it, the bottom starts it again)"
+                >
+                    <LuArrowDown /> follow
+                </Button>
             </Wrap>
             {withEvents && (
                 <Wrap gap={1} mb={2} align="center">
@@ -266,10 +289,10 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, files, panel, 
             )}
             {rows && !rows.length && !eventsOn && (
                 <Text fontSize="sm" color="var(--color-text-muted)">
-                    No log records. A job writes them with <Code>bujang.instrumentation.setup_jsonl()</Code>.
+                    No log records. A job writes them with <Code>bujang.instrumentation.setup_events(attach_logging=True)</Code>.
                 </Text>
             )}
-            <Box maxH="360px" overflowY="auto" fontFamily="mono" fontSize="xs">
+            <Box ref={listRef} onScroll={onScroll} maxH="360px" overflowY="auto" fontFamily="mono" fontSize="xs">
                 {shown.map(({ row: r, event }, i) => (
                     <Box
                         key={i}

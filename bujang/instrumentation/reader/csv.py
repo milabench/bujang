@@ -1,5 +1,6 @@
 """CSV / TSV files with a header line: a processor bujang ships, off by default (a plugin gives it:
-``def data_processors(self): return [CsvProcessor]``). See `bujang.data.jsonl` for how one is written."""
+``def data_processors(self): return [CsvProcessor]``). See `bujang.instrumentation.reader.jsonl` for how
+one is written."""
 
 from __future__ import annotations
 

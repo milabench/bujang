@@ -13,9 +13,12 @@
 
 Events (times in epoch seconds, durations in seconds):
 
-* ``span``: what took the time from ``start`` to ``end``, a bar of a Gantt chart. ``name``: "init" (the
-  iterator is created and its first batch fetched), "next" (waiting for a batch), "work" (the body of the
-  loop, on the device), "load" (a batch made by a worker, with `TimedDataset`)
+* ``span``: what took the time from ``start`` to ``end``, a bar of a Gantt chart; its ``name`` is the lane,
+  ``<task>.<what>``: "train.dataloader.init" (the iterator is created and its first batch fetched),
+  "train.dataloader.next" (waiting for a batch), "train.body" (the body of the loop, on the device),
+  "train.dataset.load.w<N>" ("train.dataset.load.w1": a batch made by data loader worker N, with
+  `TimedDataset`; ``worker`` is N). Before 0.1.22 they were "init", "next", "work" and "load": the Gantt
+  chart of the job page shows both.
 * ``rate``: the throughput of a batch, ``rate`` items/s between ``start`` and ``end`` (wait included)
 * ``lap``: the code went through a point, ``elapsed`` seconds after the creation of the iterator
 """
@@ -30,6 +33,21 @@ from dataclasses import dataclass
 from typing import Any
 
 from .logs import JsonlWriter, default_path, event
+
+# the names of the spans (the lanes of the Gantt chart): "<task>.<what>"
+INIT = "dataloader.init"
+NEXT = "dataloader.next"
+BODY = "body"
+
+
+def span_name(task: str, what: str) -> str:
+    """The span `what` of `task`: span_name("train", NEXT) is "train.dataloader.next"."""
+    return f"{task}.{what}"
+
+
+def load_span(task: str, worker: int) -> str:
+    """The span of a batch made by a data loader worker: load_span("train", 1) is "train.dataset.load.w1"."""
+    return f"{task}.dataset.load.w{worker}"
 
 
 class CPUEvent:
@@ -246,7 +264,7 @@ class TimedIterator:
             return origin_time + origin.elapsed_time(e) / 1000
 
         if init is not None:
-            self._span("init", *init)
+            self._span(span_name(self.task, INIT), *init)
         for batch, size in zip(batches, sizes):
             batch.end.synchronize()
             previous, start, end = wall(batch.previous), wall(batch.start), wall(batch.end)
@@ -263,8 +281,8 @@ class TimedIterator:
             )
             if self.max_spans is None or batch.id < self.max_spans:
                 if batch.wait is not None:
-                    self._span("next", *batch.wait, batch=batch.id)
-                self._span("work", start, end, batch=batch.id)
+                    self._span(span_name(self.task, NEXT), *batch.wait, batch=batch.id)
+                self._span(span_name(self.task, BODY), start, end, batch=batch.id)
 
     def _span(self, name: str, start: float, end: float, **values) -> None:
         self._write("span", name=name, start=start, end=end, seconds=end - start, **values)
@@ -274,7 +292,8 @@ class TimedIterator:
 
 
 class TimedDataset:
-    """A map style dataset whose loading is timed, in the workers of the DataLoader: a "load" span per batch.
+    """A map style dataset whose loading is timed, in the workers of the DataLoader: a
+    "<task>.dataset.load.w<N>" span per batch.
 
     Each worker writes its own file (``load.<task>.w<worker>.jsonl``). `max_spans`: per worker (per epoch
     when the workers are not persistent).
@@ -321,7 +340,7 @@ class TimedDataset:
                 self._writer = (os.getpid(), JsonlWriter(default_path(f"load.{self.task}.w{worker}")))
             self._writer[1].event(
                 "span",
-                {"task": self.task, "name": "load", "worker": worker, "start": start, "end": end},
+                {"task": self.task, "name": load_span(self.task, worker), "worker": worker, "start": start, "end": end},
                 seconds=end - start,
                 items=len(samples),
             )

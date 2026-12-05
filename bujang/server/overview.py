@@ -10,7 +10,7 @@ A layout is JSON::
         {"kind": "logs", "title": "Logs", "levels": ["info", "warning", "error"]},
     ]}
 
-* ``logs``: the rows of role ``log`` of the data files (`bujang.data`); ``levels``: only
+* ``logs``: the rows of role ``log`` of the data files (`bujang.instrumentation.reader`); ``levels``: only
   these levels (all when absent).
 * ``chart``: the rows of ``event`` (comma separated events, their rows have it as ``type``; of the
   ``files``: comma separated paths or globs relative to the job folder, all when absent), drawn by a
@@ -54,7 +54,7 @@ import re
 
 import yaml
 
-from ..data import METRIC
+from ..instrumentation.reader import METRIC
 from ..organizer import JobInfo
 from ..plugin import call_hook
 

@@ -12,9 +12,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from flask import Flask
 
-from bujang import data as D
 from bujang.fastapi import create_router
 from bujang.flask import register_flask
+from bujang.instrumentation import reader as D
 
 
 def _lines(*records):
@@ -125,18 +125,14 @@ def test_bujang_logs_lines(tmp_path):
     """The lines of bujang.instrumentation: grouped by type, data spread next to time / level / logger"""
     import logging
 
-    from bujang.instrumentation import JsonlWriter, setup_jsonl
+    from bujang.instrumentation import JsonlWriter
 
-    # the two writers of bujang.logs in one file: a logging record and events
+    # a logging record and events in one file
     path = tmp_path / "log.jsonl"
     log = logging.getLogger("bujang.test_jsonldata")
-    handler = setup_jsonl(path, logger=log, propagate=False)
-    try:
-        log.info("starting")
-    finally:
-        log.removeHandler(handler)
-        handler.close()
     with JsonlWriter(path) as writer:
+        writer.attach_logging(log, propagate=False)
+        log.info("starting")
         writer.event("train", epoch=1, loss=0.5)
         writer.event("train", {"epoch": 2, "loss": float("nan")})
 

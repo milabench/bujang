@@ -546,7 +546,7 @@ for epoch in range(epochs):
 
 | type | data |
 |---|---|
-| `span` | a bar of a Gantt chart: `name`, `task`, `start`, `end` (epoch seconds), `seconds`, `batch`. The `name` is the lane of the chart, `<task>.<what>`: `train.dataloader.init`: the iterator and its first batch; `train.dataloader.next`: waiting for a batch; `train.body`: the body of the loop, on the device; `train.dataset.load.w<N>` (`train.dataset.load.w1`): a batch made by data loader worker N (`worker`, with `TimedDataset`). Before 0.1.22: `init`, `next`, `work`, `load`, still shown |
+| `span` | a bar of a Gantt chart: `name`, `task`, `start`, `end` (epoch seconds), `seconds`, `batch`. The `name` is the lane of the chart (the task is in `task`): `dataloader.init`: the iterator and its first batch; `dataloader.next`: waiting for a batch; `body`: the body of the loop, on the device; `dataset.load`: a batch made by a data loader worker (`worker`, a lane per worker, with `TimedDataset`). Before 0.1.22: `init`, `next`, `work`, `load`, still shown |
 | `rate` | the throughput of a batch: `rate` (items/s, over every process), `batch_size`, `elapsed`, `start`, `end` |
 | `lap` | the code went through `name`: `at`, `elapsed` (since the iterator was made); `iter_create`, `iter_start`, `iter_end` and those of `record_lap()` |
 

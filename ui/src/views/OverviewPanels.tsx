@@ -537,7 +537,7 @@ const STATS: StatName[] = ['count', 'mean', 'std', 'min', 'median', 'p95', 'p99'
 
 const STAT_HELP: Partial<Record<StatName, string>> = {
     total: 'sum of the values',
-    busy: 'total over the time from the first start to the last end of these rows',
+    busy: 'total over the time from the first start to the last end of these rows (above 100% when they overlap: workers combined)',
 };
 
 const splitBy = (by: string | undefined) => (by ?? '').split(',').map((f) => f.trim()).filter(Boolean);
@@ -571,9 +571,9 @@ const formatStat = (value: number) => {
     return size !== 0 && size < 1e-3 ? value.toExponential(3) : String(+value.toPrecision(5));
 };
 
-/** The table rows of a metric: one, or one per value of its `by` fields, the largest total first */
-const metricRows = (m: StatsMetric, rows: Record<string, unknown>[]): { label: string | null; stats: Stats | null }[] => {
-    const by = splitBy(m.by);
+/** The table rows of a metric: one, or one per value of its `by` fields (but the `combined` ones), the largest total first */
+const metricRows = (m: StatsMetric, rows: Record<string, unknown>[], combined: string[] = []): { label: string | null; stats: Stats | null }[] => {
+    const by = splitBy(m.by).filter((f) => !combined.includes(f));
     const groups = new Map<string, Record<string, unknown>[]>();
     rows.forEach((r) => {
         if (!isNumber(valueOf(r, m.field))) return;
@@ -627,6 +627,9 @@ export const StatsPanel: React.FC<PanelProps<'stats'>> = ({ jrJobId, files, pane
     const error = results.find((r) => r.error)?.error as ApiError | undefined;
     const rowsOf = (event: string) => results[events.indexOf(event)]?.data;
     const truncated = results.some((r) => (r.data?.length ?? 0) >= ROW_LIMIT);
+    // the `by` fields of the metrics: each one can be combined (its values in one row: the workers together)
+    const byFields = useMemo(() => [...new Set(metrics.flatMap((m) => splitBy(m.by)))], [metrics]);
+    const [combined, setCombined] = useState<string[]>([]);
 
     return (
         <PanelFrame
@@ -636,6 +639,26 @@ export const StatsPanel: React.FC<PanelProps<'stats'>> = ({ jrJobId, files, pane
             onSettings={() => setOpen(true)}
             settingsTitle="Pick the fields of the stats"
             info={<>
+                {metrics.length > 0 && byFields.length > 0 && (
+                    <HStack gap={1}>
+                        <Text>a row per</Text>
+                        {byFields.map((field) => {
+                            const on = !combined.includes(field);
+                            return (
+                                <Button
+                                    key={field}
+                                    size="2xs"
+                                    variant={on ? 'solid' : 'outline'}
+                                    aria-pressed={on}
+                                    onClick={() => setCombined(on ? [...combined, field] : combined.filter((f) => f !== field))}
+                                    title={on ? `Combine the values of ${field} in one row` : `A row per value of ${field}`}
+                                >
+                                    {field}
+                                </Button>
+                            );
+                        })}
+                    </HStack>
+                )}
                 {results.some((r) => r.isFetching) && <Spinner size="xs" />}
                 {truncated && <Text>first {ROW_LIMIT} rows only</Text>}
             </>}
@@ -661,7 +684,7 @@ export const StatsPanel: React.FC<PanelProps<'stats'>> = ({ jrJobId, files, pane
                         <Table.Body>
                             {metrics.map((m, i) => {
                                 const rows = rowsOf(m.event);
-                                const lines = rows ? metricRows(m, rows) : [{ label: null, stats: null }];
+                                const lines = rows ? metricRows(m, rows, combined) : [{ label: null, stats: null }];
                                 return lines.map(({ label, stats }) => (
                                     <Table.Row key={`${i}:${m.event}:${m.field}:${label ?? ''}`}>
                                         <Table.Cell fontFamily="mono" fontSize="xs" whiteSpace="nowrap" title={`${m.field} of the ${m.event || 'records'} rows`}>

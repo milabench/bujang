@@ -125,8 +125,8 @@ def test_timed_iterator():
     assert [r["batch"] for r in rates] == list(range(6))
     assert all(r["batch_size"] == 8 and 0 < r["rate"] <= 8 / 0.009 and r["task"] == "train" for r in rates)
     # the first batch of each epoch is fetched by init
-    assert len(_by_type(events, "span", name="train.dataloader.init")) == 2
-    waits, work = _by_type(events, "span", name="train.dataloader.next"), _by_type(events, "span", name="train.body")
+    assert len(_by_type(events, "span", name="dataloader.init")) == 2
+    waits, work = _by_type(events, "span", name="dataloader.next"), _by_type(events, "span", name="body")
     assert [w["batch"] for w in waits] == [1, 2, 4, 5] and all(w["seconds"] > 0.015 for w in waits)
     assert len(work) == 6 and all(0.009 < w["seconds"] < 0.5 and w["end"] > w["start"] for w in work)
     # a wait ends where the work starts
@@ -145,7 +145,7 @@ def test_timed_iterator_stops_early():
     events.clear()
     for _ in TimedIterator(Loader(), push=push, max_spans=1):
         pass
-    assert len(_by_type(events, "span", name="train.body")) == 1 and len(_by_type(events, "rate")) == 3
+    assert len(_by_type(events, "span", name="body")) == 1 and len(_by_type(events, "rate")) == 3
     # only rank 0 writes
     events.clear()
     for _ in TimedIterator(Loader(), push=push, rank=1):
@@ -162,7 +162,8 @@ def test_timed_dataset(job):
     assert dataset.__getitems__([0, 2]) == [10, 12]
     assert dataset.__getitems__([1]) == [11]
     [line] = read_jsonl(folder / "load.train.w0.jsonl")
-    assert line["type"] == "span" and line["data"]["name"] == "train.dataset.load.w0" and line["data"]["items"] == 2
+    assert line["type"] == "span" and line["data"]["name"] == "dataset.load"
+    assert line["data"]["worker"] == 0 and line["data"]["items"] == 2
 
 
 def test_one_module_per_instrument():

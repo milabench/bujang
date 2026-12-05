@@ -96,6 +96,9 @@ is added after the `#SBATCH` header when the script has none):
   that job, on a `parallel` / `sequential` group every job under it, resolved with each job's own
   arguments. The nearest label wins: the job's, then its closest group's, then the script's.
 
+Without any label, the job list shows the job under the name of its script (`train.sh` -> `train`,
+`myrepo:mila/prepare.sh` -> `prepare`); `$BUJANG_JOB_LABEL` stays unset in the job.
+
 ## Environment of a job
 
 bujang exports these in the job (in the `# {START}` block of a Slurm job, at the top of the runner of

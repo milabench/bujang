@@ -54,13 +54,15 @@ export const JobImportantButton: React.FC<{ jrJobId: string }> = ({ jrJobId }) =
 };
 
 /**
- * "Groups" button and its dialog: add the job to existing groups or a new one
- * (groups/<group>/<job id>), and commit the job folder when the local cache is a git repository.
+ * "Groups" button and its dialog: mark the job important (the built-in group, first in the list), add it
+ * to existing groups or a new one (groups/<group>/<job id>), and commit the job folder when the local
+ * cache is a git repository. The button shows a filled star when the job is important.
  */
 export const JobGroupsButton: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
     const { marks, update, isUpdating } = useJobMarks(jrJobId);
     const [open, setOpen] = useState(false);
     const [selected, setSelected] = useState<string[]>([]);
+    const [important, setImportant] = useState(false);
     const [newGroup, setNewGroup] = useState('');
     const [message, setMessage] = useState('');
     const [committing, setCommitting] = useState(false);
@@ -68,6 +70,7 @@ export const JobGroupsButton: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
     useEffect(() => {
         if (open && marks) {
             setSelected(marks.groups);
+            setImportant(!!marks.important);
             setNewGroup('');
             setMessage('');
         }
@@ -88,7 +91,7 @@ export const JobGroupsButton: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
         // a name typed but not added yet counts too
         const pending = groupName(newGroup);
         const groups = pending && !selected.includes(pending) ? [...selected, pending] : selected;
-        update({ groups }, { onSuccess: () => setOpen(false) });
+        update({ important, groups }, { onSuccess: () => setOpen(false) });
     };
 
     const commit = async () => {
@@ -106,11 +109,24 @@ export const JobGroupsButton: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
         }
     };
 
-    const count = marks?.groups.length || 0;
+    const isImportant = !!marks?.important;
+    const count = (marks?.groups.length || 0) + (isImportant ? 1 : 0);
     return (
         <>
-            <Button variant="outline" colorPalette="purple" onClick={() => setOpen(true)} disabled={!marks} title="Add the job to groups">
-                <LuFolderPlus />
+            <Button
+                variant="outline"
+                colorPalette="purple"
+                onClick={() => setOpen(true)}
+                disabled={!marks}
+                title={isImportant ? 'Important, and in its groups: click to change' : 'Mark the job important, add it to groups'}
+            >
+                {isImportant ? (
+                    <Box as="span" display="inline-flex" color="yellow.500">
+                        <LuStar fill="currentColor" />
+                    </Box>
+                ) : (
+                    <LuFolderPlus />
+                )}
                 Groups{count ? ` (${count})` : ''}
             </Button>
             <Dialog.Root open={open} onOpenChange={(details) => setOpen(details.open)}>
@@ -124,32 +140,44 @@ export const JobGroupsButton: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                         <Dialog.Body>
                             <VStack align="stretch" gap={4}>
                                 <Text fontSize="sm" color="var(--color-text-muted)">
-                                    A job can be in several groups. The jobs page filters by group, and
-                                    the local cache links the job under <code>groups/&lt;group&gt;/</code>.
+                                    A job can be in several groups. Important is the built-in one (the star of
+                                    the jobs page). The jobs page filters by group, and the local cache links the
+                                    job under <code>groups/&lt;group&gt;/</code>.
                                 </Text>
-                                {choices.length > 0 ? (
-                                    <Wrap gap={2}>
-                                        {choices.map((name) => {
-                                            const on = selected.includes(name);
-                                            return (
-                                                <Button
-                                                    key={name}
-                                                    size="sm"
-                                                    variant={on ? 'solid' : 'outline'}
-                                                    colorPalette="purple"
-                                                    onClick={() => toggle(name)}
-                                                >
-                                                    {name}
-                                                    {!!marks?.all_groups[name] && (
-                                                        <Badge size="xs" variant="subtle" title="jobs in this group">{marks.all_groups[name]}</Badge>
-                                                    )}
-                                                </Button>
-                                            );
-                                        })}
-                                    </Wrap>
-                                ) : (
-                                    <Text fontSize="sm">No group yet: create the first one.</Text>
-                                )}
+                                <Wrap gap={2}>
+                                    <Button
+                                        size="sm"
+                                        variant={important ? 'solid' : 'outline'}
+                                        colorPalette="yellow"
+                                        onClick={() => setImportant(!important)}
+                                        aria-pressed={important}
+                                    >
+                                        <LuStar fill={important ? 'currentColor' : 'none'} />
+                                        Important
+                                    </Button>
+                                    {choices.map((name) => {
+                                        const on = selected.includes(name);
+                                        return (
+                                            <Button
+                                                key={name}
+                                                size="sm"
+                                                variant={on ? 'solid' : 'outline'}
+                                                colorPalette="purple"
+                                                onClick={() => toggle(name)}
+                                            >
+                                                {name}
+                                                {!!marks?.all_groups[name] && (
+                                                    <Badge size="xs" variant="subtle" title="jobs in this group">{marks.all_groups[name]}</Badge>
+                                                )}
+                                            </Button>
+                                        );
+                                    })}
+                                    {choices.length === 0 && (
+                                        <Text fontSize="sm" alignSelf="center" color="var(--color-text-muted)">
+                                            no other group yet: create one below
+                                        </Text>
+                                    )}
+                                </Wrap>
                                 <Field.Root>
                                     <Field.Label>New group</Field.Label>
                                     <HStack w="100%">

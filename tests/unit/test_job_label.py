@@ -109,6 +109,27 @@ def test_submit_without_a_label(bujang, runner):
     assert not os.path.exists(os.path.join(bujang.jobs_folder, jr, "meta", "label.txt"))
 
 
+def test_submit_without_a_label_shows_the_script_name(bujang, runner):
+    """No label given nor in the script: the job list shows the name of its script"""
+    result = bujang.submit_slurm(
+        {"cluster": "alpha", "script": "echo\n", "job_name": "plain", "template": "mila/train.sh"}
+    )
+    meta = os.path.join(bujang.jobs_folder, result["jr_job_id"], "meta")
+    assert open(os.path.join(meta, "label.txt")).read() == "train\n"
+    # a label still wins
+    result = bujang.submit_slurm({"cluster": "alpha", "script": SCRIPT, "job_name": "j", "template": "mila/train.sh"})
+    meta = os.path.join(bujang.jobs_folder, result["jr_job_id"], "meta")
+    assert open(os.path.join(meta, "label.txt")).read().startswith("train lr=0.01")
+
+
+def test_script_label():
+    from bujang.server.pipeline import script_label
+
+    assert script_label("train.sh") == "train"
+    assert script_label("myrepo:mila/prepare_data.sbatch") == "prepare_data"
+    assert script_label(None) is None and script_label("") is None
+
+
 def test_ssh_step_label(bujang, runner):
     result = bujang.submit_ssh({"cluster": "alpha", "host": "dm1", "script": SCRIPT, "job_name": "mover"})
     assert result["jr_job_id"].startswith("mover_")

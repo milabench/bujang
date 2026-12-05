@@ -1237,7 +1237,7 @@ def job_data(
     limit: int = 200,
 ) -> dict:
     """Structured results of a job: the rows of the data files it wrote in its artifact folders
-    (output/, results/, ...), synced from the cluster.
+    (output/, and those of the artifact_dirs setting), synced from the cluster.
 
     Without `event`, `fields` nor `role`: what there is, {files: [{path, events: [{event, role, count,
     fields}]}]}, to pick from. Then the rows: `event` (comma separated events), `fields` (comma

@@ -19,9 +19,6 @@ export BUJANG_INPUT_DIR="$BUJANG_JOB_DIR/input" BUJANG_OUTPUT_DIR="$BUJANG_JOB_D
 export BUJANG_TMP_DIR="/tmp/$BUJANG_JOB_ID"
 export BUJANG_WORKSPACE_DIR="$(eval echo @WORKSPACE_DIR@)"
 mkdir -p "$BUJANG_WORKSPACE_DIR" 2>/dev/null || true
-# the names before the BUJANG_ prefix, for the scripts written with them
-export JR_JOB_ID="$BUJANG_JOB_ID" JR_JOB_DIR="$BUJANG_JOB_DIR" JR_INPUT_DIR="$BUJANG_INPUT_DIR" \
-    JR_OUTPUT_DIR="$BUJANG_OUTPUT_DIR"
 cd "$BUJANG_JOB_DIR"
 mkdir -p meta
 

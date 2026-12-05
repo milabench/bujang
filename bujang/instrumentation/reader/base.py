@@ -7,8 +7,8 @@ reads the file, `unwrap` makes a row of each record with the generic rules below
 is the template of one.
 
 The generic rules, for any record that is an object: the records are grouped by their ``type`` (the
-"event" of the schema and of the rows query; ``event`` is read when there is no ``type``, "" when
-neither). The values of ``data`` (the format of `bujang.instrumentation`:
+"event" of the schema and of the rows query; "" without one). The values of ``data`` (the format of
+`bujang.instrumentation`:
 ``{"time": 1764597960.1, "type": "train", "data": {"loss": 0.4}}``) are spread next to the other keys
 of the record, a ``data`` that is not an object becomes ``value``. The rows keep their nesting: a
 Vega-Lite / Altair field ``gpudata.0.power`` reads it directly.
@@ -37,13 +37,11 @@ def unwrap(record):
     if not isinstance(record, dict):
         return None
     kind = record.get("type")
-    if not isinstance(kind, str):
-        kind = record.get("event")
     kind = kind if isinstance(kind, str) else NO_EVENT
     if "data" not in record:
         row = dict(record)
     else:
-        row = {k: v for k, v in record.items() if k not in ("data", "event")}
+        row = {k: v for k, v in record.items() if k != "data"}
         data = record["data"]
         if isinstance(data, dict):
             row.update(data)

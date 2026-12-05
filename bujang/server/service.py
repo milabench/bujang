@@ -3240,7 +3240,7 @@ class Bujang:
         return self.settings.ssh_login_cancel(login_id, request)
 
     #
-    # Routes: artifacts (results/, output/ of a job folder: HTML reports, plots, ...)
+    # Routes: artifacts (output/ of a job folder, the artifact_dirs setting: HTML reports, plots, ...)
     #
     def _artifact_roots(self, jr_job_id):
         job_dir = self.job_dir(jr_job_id)
@@ -3263,7 +3263,7 @@ class Bujang:
                 log.debug("artifacts of %s: rsync failed", jr_job_id, exc_info=True)
 
     def artifacts_list(self, jr_job_id):
-        """The files of the artifact folders of a job (results/, output/), reports (HTML) first"""
+        """The files of the artifact folders of a job (output/, the artifact_dirs setting), reports (HTML) first"""
         if not _SAFE_ID.fullmatch(jr_job_id or ""):
             return {"error": "Invalid job id"}, 400
         self._refresh_artifacts(jr_job_id)

@@ -92,6 +92,25 @@ installed bujang (`uv tool upgrade bujang`, or pip / `uv pip` in a virtual envir
 updated (`git pull`), nor is bujang inside another app (read-only settings). `BUJANG_UPDATE_CHECK=0`
 turns the check off: nothing is sent to PyPI.
 
+### Migrating code and scripts (`bujang migrate`)
+
+A new version can rename what job scripts and training code use (environment variables, modules,
+functions). `bujang migrate` rewrites them for the installed version:
+
+```bash
+bujang migrate ~/my_project slurm/          # the diff, and the lines to change by hand
+bujang migrate ~/my_project slurm/ --write  # apply
+bujang migrate . --since 0.1.22 --check     # only the changes after 0.1.22; exit 1 when any (CI)
+bujang migrate --list                       # the rules: version, automatic or by hand
+```
+
+It reads the text files of the paths (`.py`, `.sh`, `.sbatch`, `.md`, `.yaml`, ..., and the files with
+a `#!` line), skipping `.git`, virtualenvs and `node_modules`. An automatic rule rewrites (`JR_JOB_ID`
+to `BUJANG_JOB_ID`, `bujang.logs` to `bujang.instrumentation.logs`, a bare `setup_jsonl()` to
+`setup_events(attach_logging=True, instruments=["gpu"])`, ...). A change it cannot make for you
+(`setup_jsonl(...)` with arguments, `read_jsonl`) is listed with its file, line and what to write
+instead. Run it without `--write` first, and on code under version control.
+
 ## Job folder and secrets (`bujang init`, `bujang secret`)
 
 `bujang init` picks the job folder, the folder of this machine where bujang mirrors every job
@@ -247,7 +266,7 @@ task, ends its turn, and is called back when the command exits (a job finished; 
 of them). `job_logs(grep=...)` searches the whole log (up to 64 MB).
 
 Results: `job_data(id)` lists the data files a job wrote (JSONL by default) in its artifact folders (`output/`,
-`results/`, ...) with their events and fields, and `job_data(id, event=..., fields=...)` returns
+and the folders of the `artifact_dirs` setting) with their events and fields, and `job_data(id, event=..., fields=...)` returns
 their rows (the same rows as the job page's charts, read by the plugins' data formats and row processors). A job
 that writes its results as JSONL needs no log parsing.
 

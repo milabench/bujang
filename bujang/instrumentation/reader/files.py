@@ -1,4 +1,4 @@
-"""Reading the data files of a job's artifact folders (output/, legacy runs/ and results/): which
+"""Reading the data files of a job's artifact folders (output/, the `artifact_dirs` setting): which
 files, their schema (events and fields, with types and ranges; cached per path, mtime, size and
 processor) and their rows, for the job pages' plots and log view.
 

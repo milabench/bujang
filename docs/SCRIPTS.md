@@ -112,8 +112,6 @@ an ssh step), next to Slurm's own `SLURM_*`:
 | `BUJANG_PIPELINE_ID`, `BUJANG_PIPELINE_NAME`, `BUJANG_PIPELINE_STEP`, `BUJANG_PIPELINE_LOG` | pipeline steps only | share a work folder between the steps of a run, write to the run's log |
 | `BUJANG_JOB_LABEL` | the label of the job, resolved (jobs with a label only, see [Naming a job](#naming-a-job)) | tell the runs of a sweep apart in your own logs and outputs |
 
-The names before the `BUJANG_` prefix (`JR_JOB_ID`, `JR_JOB_DIR`, `JR_INPUT_DIR`, `JR_OUTPUT_DIR`, and
-`export JR_JOB_LABEL=...` in a script) still work, for the scripts written with them.
 
 Files attached at submission (the **Attached files** card of the submit page, or `files` in
 `POST /api/slurm/submit`: `[{"name": "data/train.csv", "content": "<base64>"}]`, sub folders allowed,

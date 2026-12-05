@@ -118,8 +118,8 @@ def test_grep_whole_log(bujang, tmp_path):
 def test_job_data(bujang, tmp_path):
     folder = tmp_path / "cache" / "jobs" / "job_a" / "output"
     folder.mkdir(parents=True)
-    rows = [{"event": "result", "name": f"b{i}", "rate": i * 1.5, "mem": {"peak": 100 + i}} for i in range(5)]
-    rows.append({"event": "start", "name": "b0"})
+    rows = [{"type": "result", "name": f"b{i}", "rate": i * 1.5, "mem": {"peak": 100 + i}} for i in range(5)]
+    rows.append({"type": "start", "name": "b0"})
     (folder / "results.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
 
     found = m.job_data("job_a")

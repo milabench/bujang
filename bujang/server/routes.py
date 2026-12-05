@@ -77,7 +77,7 @@ ROUTES: list[Route] = [
     Route("GET", "/jobs/{jr_job_id}/stderr/tail", "stderr_tail"),
     Route("GET", "/jobs/{jr_job_id}/stderr", "stderr"),
     Route("GET", "/jobs/{jr_job_id}/stderr/{start:int}/{end:int}", "stderr"),
-    # Artifacts: the files of the artifact_dirs of a job folder (output/, runs/, results/): HTML reports, plots
+    # Artifacts: the files of the artifact_dirs of a job folder (output/ by default): HTML reports, plots
     Route("GET", "/jobs/{jr_job_id}/artifacts", "artifacts_list"),
     Route("GET", "/jobs/{jr_job_id}/artifacts/{path:path}", "artifact_file"),
     # data files of the artifact folders, for plots: the files with their schema, and their rows

@@ -27,7 +27,7 @@ class JsonlProcessor(RecordProcessor):
     # shown with each file (GET /jobs/<id>/data "processor"); part of the schema cache key
     name = "jsonl"
     # the files it takes: RecordProcessor.match() compares the file name with these
-    suffixes = (".jsonl", ".ndjson", ".data")
+    suffixes = (".jsonl", ".ndjson")
 
     def records(self, path):
         with open(path, encoding="utf-8", errors="replace") as fp:

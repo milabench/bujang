@@ -192,9 +192,9 @@ def test_generic_roles(tmp_path):
     path = tmp_path / "mixed.jsonl"
     path.write_text(
         _lines(
-            {"event": "config", "data": {"name": "net"}},
-            {"event": "line", "data": "hello"},
-            {"event": "data", "data": {"rate": 1.5}},
+            {"type": "config", "data": {"name": "net"}},
+            {"type": "line", "data": "hello"},
+            {"type": "data", "data": {"rate": 1.5}},
             {"time": 1, "type": "log", "level": "info", "logger": "x", "message": "start", "data": {}},
             # a logging record whose type was changed (extra={"type": ...}) is still a log
             {"time": 2, "type": "checkpoint", "level": "info", "logger": "x", "message": "saved", "data": {}},

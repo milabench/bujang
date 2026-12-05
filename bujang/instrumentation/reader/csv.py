@@ -23,7 +23,7 @@ def _number(text: str):
 
 class CsvProcessor(RecordProcessor):
     """A CSV file with a header line, a record (dict) per row, the numbers parsed, the empty cells
-    left out. The generic `unwrap` puts every row in the event "" (a column ``type`` or ``event`` names
+    left out. The generic `unwrap` puts every row in the event "" (a column ``type`` names
     it)."""
 
     name = "csv"

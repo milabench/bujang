@@ -9,9 +9,6 @@ export BUJANG_TMP_DIR="/tmp/${SLURM_JOB_ID:-$BUJANG_JOB_ID}"
 # pipeline, outside the job folder: never synced back
 export BUJANG_WORKSPACE_DIR="$(eval echo @WORKSPACE_DIR@)"
 mkdir -p "$BUJANG_JOB_DIR/meta" "$BUJANG_OUTPUT_DIR" "$BUJANG_TMP_DIR" "$BUJANG_WORKSPACE_DIR" 2>/dev/null || true
-# the names before the BUJANG_ prefix, for the scripts written with them
-export JR_JOB_ID="$BUJANG_JOB_ID" JR_JOB_DIR="$BUJANG_JOB_DIR" JR_INPUT_DIR="$BUJANG_INPUT_DIR" \
-    JR_OUTPUT_DIR="$BUJANG_OUTPUT_DIR"
 # scontrol snapshot of the job: meta/job_info.json (the job entry, like the local meta/info.json)
 # with jq, the raw `scontrol show job --json` output in meta/job_info.raw.json without it.
 # Best effort, it never fails the job.

@@ -130,7 +130,7 @@ const exportedConstants = (script: string): Record<string, string> => {
 /** The label a job will get (resolve_label of the server): its own, its nearest group's or its script's, `{NAME}` filled */
 const resolvedLabel = (job: Extract<PipelineNode, { type: 'job' }>, inherited: string | undefined, script: string | undefined): string => {
     const values: Record<string, string> = { ...exportedConstants(script ?? ''), ...(job.env ?? {}) };
-    const template = job.label || inherited || values.BUJANG_JOB_LABEL || values.JR_JOB_LABEL || '';
+    const template = job.label || inherited || values.BUJANG_JOB_LABEL || '';
     return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (all, name: string) => String(values[name] ?? all)).split(/\s+/).filter(Boolean).join(' ').slice(0, 200);
 };
 

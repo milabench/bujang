@@ -70,7 +70,7 @@ what is easy to get wrong.
   `pipeline_id` with each step), `BUJANG_PIPELINE_*`; they are set in
   `bujang/scripts/hook_start.sh`, `ssh_runner.sh` and `dm_runner.sh`, documented in `docs/SCRIPTS.md`
   ("Environment of a job") and described to the submit page by `Bujang.job_environment` (GET /job/environment).
-  Keep the four in sync. The old `JR_*` names stay exported as aliases for existing scripts.
+  Keep the four in sync.
 
 ## UI conventions
 
@@ -85,6 +85,15 @@ what is easy to get wrong.
 
 `docs/` is the Read the Docs site (mkdocs nav in `mkdocs.yml`). Describe bujang on its own terms (no
 references to the projects it came from). New settings go in the table of `docs/CONFIGURATION.md`.
+
+## Breaking changes
+
+* Renaming or removing what job scripts or user code use (a `BUJANG_*` variable, a module or function of
+  `bujang.instrumentation`, ...) comes with its rules in `bujang/migrate/versions/unreleased.py`
+  (helpers of `bujang/migrate/python.py` and `bash.py`: automatic when a regex rewrite is safe, a hint
+  otherwise) and a test in `tests/unit/test_migrate.py`. No compatibility aliases: `bujang migrate` is
+  how users move to the new version. A release turns `unreleased.py` into `v<version>.py`
+  (docs/DEVELOPMENT.md).
 
 ## Mistakes made before (do not repeat)
 

@@ -17,8 +17,7 @@ Events (times in epoch seconds, durations in seconds):
   (``task`` is in its own field): "dataloader.init" (the iterator is created and its first batch
   fetched), "dataloader.next" (waiting for a batch), "body" (the body of the loop, on the device),
   "dataset.load" (a batch made by a data loader worker, with `TimedDataset`; ``worker`` is its number,
-  a lane per worker). Before 0.1.22 they were "init", "next", "work" and "load": the Gantt chart of the
-  job page shows both.
+  a lane per worker).
 * ``rate``: the throughput of a batch, ``rate`` items/s between ``start`` and ``end`` (wait included)
 * ``lap``: the code went through a point, ``elapsed`` seconds after the creation of the iterator
 """

@@ -24,22 +24,21 @@ def _lines(*records):
 def _job(bujang, name="bench_a1") -> Path:
     job = Path(bujang.jobs_folder) / name
     (job / "meta").mkdir(parents=True)
-    run = job / "runs" / "run.1"
+    run = job / "output" / "run.1"
     run.mkdir(parents=True)
-    (run / "net.0.data").write_text(
+    (run / "net.0.jsonl").write_text(
         _lines(
-            {"event": "config", "data": {"name": "net"}},
-            {"event": "line", "data": "hello\n"},
-            {"event": "data", "data": {"test": "a", "rate": 1.5, "gpudata": {"0": {"memory": [1, 8], "power": 200}}}},
-            {"event": "data", "data": {"test": "b", "rate": 3.0}},
+            {"type": "config", "data": {"name": "net"}},
+            {"type": "line", "data": "hello\n"},
+            {"type": "data", "data": {"test": "a", "rate": 1.5, "gpudata": {"0": {"memory": [1, 8], "power": 200}}}},
+            {"type": "data", "data": {"test": "b", "rate": 3.0}},
         )
         + "not json\n"
     )
-    (job / "output").mkdir()
     (job / "output" / "metrics.jsonl").write_text(_lines({"step": 1, "loss": 2.0}, {"step": 2, "loss": 1.0}))
     (job / "output" / "notes.txt").write_text("x")
-    (job / "log.data").write_text(_lines({"secret": 1}))  # not an artifact folder
-    os.symlink("../log.data", job / "output" / "leak.data")
+    (job / "log.jsonl").write_text(_lines({"secret": 1}))  # not an artifact folder
+    os.symlink("../log.jsonl", job / "output" / "leak.jsonl")
     return job
 
 
@@ -63,9 +62,9 @@ def _json(reply):
 def test_data_list(http):
     reply = _json(http.get("/api/slurm/jobs/bench_a1/data"))
     files = {f["path"]: f for f in reply["files"]}
-    assert sorted(files) == ["output/metrics.jsonl", "runs/run.1/net.0.data"]
+    assert sorted(files) == ["output/metrics.jsonl", "output/run.1/net.0.jsonl"]
 
-    net = files["runs/run.1/net.0.data"]
+    net = files["output/run.1/net.0.jsonl"]
     assert net["rows"] == 4
     events = {e["event"]: e for e in net["events"]}
     assert {e: g["count"] for e, g in events.items()} == {"config": 1, "line": 1, "data": 2}
@@ -80,21 +79,22 @@ def test_data_list(http):
 
 
 def test_data_rows(http):
-    rows = _json(http.get("/api/slurm/jobs/bench_a1/data/rows?files=runs/*&event=data&fields=rate,gpudata.0.power"))
+    query = "files=output/run.1/*&event=data&fields=rate,gpudata.0.power"
+    rows = _json(http.get(f"/api/slurm/jobs/bench_a1/data/rows?{query}"))
     assert rows == [
         {
             "rate": 1.5,
             "gpudata": {"0": {"power": 200}},
             "type": "data",
-            "_file": "runs/run.1/net.0.data",
+            "_file": "output/run.1/net.0.jsonl",
             "_name": "net.0",
         },
-        {"rate": 3.0, "type": "data", "_file": "runs/run.1/net.0.data", "_name": "net.0"},
+        {"rate": 3.0, "type": "data", "_file": "output/run.1/net.0.jsonl", "_name": "net.0"},
     ]
     # the rows without the required field are skipped, they do not count in the limit
     rows = _json(
         http.get(
-            "/api/slurm/jobs/bench_a1/data/rows?files=runs/*&event=data&fields=rate&require=gpudata.0.power&limit=1"
+            "/api/slurm/jobs/bench_a1/data/rows?files=output/run.1/*&event=data&fields=rate&require=gpudata.0.power&limit=1"
         )
     )
     assert [r["rate"] for r in rows] == [1.5]
@@ -104,8 +104,8 @@ def test_data_rows(http):
 
 def test_data_rows_only_artifact_folders(http):
     # the files outside the artifact folders and the links out of them are never read
-    assert _json(http.get("/api/slurm/jobs/bench_a1/data/rows?files=log.data")) == []
-    assert _json(http.get("/api/slurm/jobs/bench_a1/data/rows?files=output/leak.data")) == []
+    assert _json(http.get("/api/slurm/jobs/bench_a1/data/rows?files=log.jsonl")) == []
+    assert _json(http.get("/api/slurm/jobs/bench_a1/data/rows?files=output/leak.jsonl")) == []
     assert http.get("/api/slurm/jobs/bench_a1/data/rows?limit=x").status_code == 400
 
 
@@ -156,5 +156,6 @@ def test_unwrap_shapes():
         "gpu",
         {"type": "gpu", "time": 1.5, "util": 0.9},
     )
-    # lines with an `event` and no `type` (files written before), a data that is not an object
-    assert D.unwrap({"event": "line", "data": "hello"}) == ("line", {"type": "line", "value": "hello"})
+    # a data that is not an object; `event` is a field like the others, not the type
+    assert D.unwrap({"type": "line", "data": "hello"}) == ("line", {"type": "line", "value": "hello"})
+    assert D.unwrap({"event": "line", "data": "hello"}) == ("", {"event": "line", "value": "hello"})

@@ -170,7 +170,7 @@ environment variable. The common ones:
 | `project_organizers` | `experiments`, `groups` | organizers whose folders of a project's jobs are made in the project folder (relative links to its `jobs/`), not in the local cache |
 | `project_folder` | `bujang` | folder made inside a registered repository for the links to its jobs (the default of the Projects page) |
 | `organizers` | `clusters`, `experiments`, `groups`, `projects`, then the plugins' | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
-| `artifact_dirs` | `output`, `runs`, `results` | job sub-folders the UI may serve |
+| `artifact_dirs` | `output` | job sub-folders the UI may serve |
 | `secrets_dir` | the job folder | where `secrets.toml` / `.secrets` live |
 
 Other environment variables: `BUJANG_CONFIG` (extra files or directories, `:` separated, same as

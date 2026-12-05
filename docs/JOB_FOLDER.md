@@ -163,8 +163,7 @@ Both default to `dry_run: true`: the answer lists what would move or go, and wha
 ## Reports and artifacts
 
 A job writes its results in `output/` of its job folder (the early sync lands there too). The server
-delivers the files of `output/`, and of `runs/` and `results/` for older job folders (the
-`artifact_dirs` setting): HTML reports, plots, metrics. The job page lists them, reports first; a
+delivers the files of `output/` (the `artifact_dirs` setting adds other folders of the job folder): HTML reports, plots, metrics. The job page lists them, reports first; a
 report opens in a new tab at `/api/slurm/jobs/<job id>/artifacts/output/report.html`, so its
 relative links (`img/loss.png`, `plot.js`) load next to it. Nothing else of the job folder is
 delivered (its `script.sbatch` holds the resolved secrets), nor links out of these folders.
@@ -177,8 +176,8 @@ set `artifact_sandbox: false` for reports you trust.
 ### Data files and plots
 
 The data files of these folders feed the **Overview** tab of the job logs page, which plots them
-with Vega-Lite (what Altair produces). By default they are the JSONL files (`*.jsonl`, `*.ndjson`,
-`*.data`); a plugin reads other formats with a data processor of its own (see below).
+with Vega-Lite (what Altair produces). By default they are the JSONL files (`*.jsonl`, `*.ndjson`);
+a plugin reads other formats with a data processor of its own (see below).
 
 * `GET /api/slurm/jobs/<job id>/data`: the files, each with the processor that read it and its
   events (the `type` of the lines), each with its role and its fields (type, count, min / max or
@@ -189,8 +188,7 @@ with Vega-Lite (what Altair produces). By default they are the JSONL files (`*.j
   only the rows that have these fields (the others do not count in `limit`); `role=log` keeps the
   rows of one role (comma separated).
 
-Any JSON object per line works. The lines are grouped by their `type` (`event` when there is no
-`type`); the values of `data` are spread next to the other keys, so the line
+Any JSON object per line works. The lines are grouped by their `type`; the values of `data` are spread next to the other keys, so the line
 `{"time": 1764597960.1, "type": "train", "data": {"loss": 0.4}}` becomes the row
 `{"time": 1764597960.1, "type": "train", "loss": 0.4}`. Nested values keep their nesting, so a field
 reads `gpudata.0.power`. The rows URL is a data source for Altair as is:
@@ -213,7 +211,7 @@ The file can be anything. A file of records (JSON lines, CSV rows, ...) subclass
 `RecordProcessor`: a `name`, the `suffixes` of its files and `records(path)`, the generic rules make
 the rows (`unwrap`, to override for records of another shape). `bujang/instrumentation/reader/jsonl.py` is the
 template. bujang also ships `CsvProcessor` (`*.csv`, `*.tsv` with a header line, numbers parsed,
-empty cells left out; a `type` or `event` column names the event), off by default.
+empty cells left out; a `type` column names the event), off by default.
 
 ```python
 import json
@@ -546,7 +544,7 @@ for epoch in range(epochs):
 
 | type | data |
 |---|---|
-| `span` | a bar of a Gantt chart: `name`, `task`, `start`, `end` (epoch seconds), `seconds`, `batch`. The `name` is the lane of the chart (the task is in `task`): `dataloader.init`: the iterator and its first batch; `dataloader.next`: waiting for a batch; `body`: the body of the loop, on the device; `dataset.load`: a batch made by a data loader worker (`worker`, a lane per worker, with `TimedDataset`). Before 0.1.22: `init`, `next`, `work`, `load`, still shown |
+| `span` | a bar of a Gantt chart: `name`, `task`, `start`, `end` (epoch seconds), `seconds`, `batch`. The `name` is the lane of the chart (the task is in `task`): `dataloader.init`: the iterator and its first batch; `dataloader.next`: waiting for a batch; `body`: the body of the loop, on the device; `dataset.load`: a batch made by a data loader worker (`worker`, a lane per worker, with `TimedDataset`); the lane is `<task>.<name>`, `.w<worker>` added for the workers |
 | `rate` | the throughput of a batch: `rate` (items/s, over every process), `batch_size`, `elapsed`, `start`, `end` |
 | `lap` | the code went through `name`: `at`, `elapsed` (since the iterator was made); `iter_create`, `iter_start`, `iter_end` and those of `record_lap()` |
 

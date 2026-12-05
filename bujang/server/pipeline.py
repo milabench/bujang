@@ -129,8 +129,6 @@ def set_arguments(script, values):
 
 
 LABEL_VAR = "BUJANG_JOB_LABEL"
-# the name before the BUJANG_ prefix: still read in the scripts written with it
-LEGACY_LABEL_VAR = "JR_JOB_LABEL"
 _ARGUMENTS_RE = re.compile(
     r"^[ \t]*export[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*([^$\n\r]*?)[ \t]*\r?$", re.MULTILINE
 )
@@ -158,7 +156,7 @@ def resolve_label(script, template=None) -> tuple[str, str | None]:
     line replaced, or added after the header), so $BUJANG_JOB_LABEL is the label in the job, and the label
     (None without one)."""
     args = script_arguments(script)
-    template = template or args.get(LABEL_VAR) or args.get(LEGACY_LABEL_VAR)
+    template = template or args.get(LABEL_VAR)
     if not template:
         return script, None
     label = _LABEL_FIELD_RE.sub(lambda m: args.get(m.group(1), m.group(0)), str(template))

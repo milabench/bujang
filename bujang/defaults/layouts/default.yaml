@@ -228,20 +228,32 @@ panels:
             $schema: https://vega.github.io/schema/vega-lite/v5.json
             data: {name: rows}
             transform:
+              # what a span is, whatever the version that wrote it: "dataloader.next" (0.1.23), "train.dataloader.next"
+              # and "train.dataset.load.w1" (0.1.22: the task and the worker in the name), "next" (before)
+              - calculate: >-
+                  replace(indexof(datum.name, datum.task + '.') === 0 ? substring(datum.name, length(datum.task) + 1)
+                  : datum.name, /\.w[0-9]+$/, '')
+                as: short
+              - calculate: >-
+                  datum.short === 'init' ? 'dataloader.init'
+                  : datum.short === 'next' ? 'dataloader.next'
+                  : datum.short === 'work' ? 'body'
+                  : datum.short === 'load' ? 'dataset.load'
+                  : datum.short
+                as: kind
               # the long bars on top, the shorter ones below say what they are made of: the tasks (a lane for their
               # epochs), then the others by the usual length of their bars, worker after worker; the body of the
-              # loop last, below the wait (dataloader.next). "init", "next", "work", "load": the names
-              # before 0.1.22
+              # loop last, below the wait (dataloader.next)
               - joinaggregate: [{op: median, field: seconds, as: usual}]
-                groupby: [task, name]
+                groupby: [task, kind]
               - calculate: >-
-                  (datum.name === 'epoch' ? 1e9 : datum.name === 'work' || datum.name === 'body' ? -1 : datum.usual)
+                  (datum.kind === 'epoch' ? 1e9 : datum.kind === 'body' ? -1 : datum.usual)
                   - (isValid(datum.worker) ? datum.worker : 0) * 1e-9
                 as: level
               # the picked epoch: what overlaps it, from its start
-              - calculate: "datum.name === 'epoch' && datum.epoch === epoch ? datum.start : null"
+              - calculate: "datum.kind === 'epoch' && datum.epoch === epoch ? datum.start : null"
                 as: picked_start
-              - calculate: "datum.name === 'epoch' && datum.epoch === epoch ? datum.end : null"
+              - calculate: "datum.kind === 'epoch' && datum.epoch === epoch ? datum.end : null"
                 as: picked_end
               - joinaggregate:
                   - {op: min, field: picked_start, as: from}
@@ -252,19 +264,14 @@ panels:
                 as: since
               - calculate: datum.since + datum.seconds
                 as: until
+              # a lane per task and kind, per worker for the data loader workers: "train.dataset.load.w1"
               - calculate: >-
-                  datum.name === 'epoch' ? 'task'
-                  : datum.name === 'init' ? 'dataloader.init'
-                  : datum.name === 'next' ? 'dataloader.next'
-                  : datum.name === 'work' ? 'body'
-                  : datum.name === 'load' || datum.name === 'dataset.load' ? 'dataset.load.w' + datum.worker
-                  : datum.name
+                  datum.kind === 'epoch' ? 'task'
+                  : (isValid(datum.task) ? datum.task + '.' : '') + datum.kind
+                  + (isValid(datum.worker) ? '.w' + datum.worker : '')
                 as: lane
               # the colors: of the task in the task lane (train, validation, ...), one for all the workers
-              - calculate: >-
-                  datum.name === 'epoch' ? datum.task
-                  : isValid(datum.worker) ? 'dataset.load'
-                  : datum.lane
+              - calculate: "datum.kind === 'epoch' ? datum.task : (isValid(datum.task) ? datum.task + '.' : '') + datum.kind"
                 as: what
             params:
               - name: epoch

@@ -12,6 +12,8 @@ Telling an older format apart and changing it is done here, and only here, one m
 a file in the older format (tests/unit/test_migration.py). A migration stays as long as a file that
 needs it may be around: it is cheap when not needed.
 
+``bujang migrate db`` lists (and applies, --write) what the files of a local cache need.
+
 The scheduled jobs (``bujang.models``) live in the host's database: alembic migrates that one.
 """
 

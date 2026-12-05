@@ -9,6 +9,10 @@
 Two units: `bujang-update.service` (oneshot, runs `bujang service update`) and `bujang-update.timer`.
 The timer is Persistent: a run missed while the machine was off happens at the next boot / login, and
 a random delay spreads the runs. Its logs: `journalctl --user -u bujang-update`.
+
+On macOS it is a launchd agent (~/Library/LaunchAgents/bujang.update.plist) with a
+StartCalendarInterval: --on-calendar takes hourly, daily, weekly, HH:MM or `Sun 04:00`, --delay is
+ignored, and a run missed while the Mac sleeps happens at wake.
 """
 
 from __future__ import annotations
@@ -80,6 +84,8 @@ class AutoUpdate(Command):
 
     @staticmethod
     def execute(opts) -> int:
+        if common.backend() == "launchd":
+            return _execute_launchd(opts)
         folder = common.units_folder()
         if opts.uninstall:
             if shutil.which("systemctl") is not None:
@@ -93,16 +99,7 @@ class AutoUpdate(Command):
                 common.systemctl("daemon-reload", check=False)
             return 0
 
-        from ...server.update import install_method
-
-        method = install_method()
-        if method["command"] is None:
-            print(f"[service] WARNING: the timer will not update this installation: {method['hint']}", file=sys.stderr)
-
-        command = [*common.bujang_command(), "service", "update"]
-        for unit in opts.unit:
-            command += ["--unit", unit]
-        service = render_service(command, common.captured_env(opts.env))
+        service = render_service(_update_command(opts), common.captured_env(opts.env))
         timer = render_timer(opts.on_calendar, opts.delay)
         if opts.print:
             print(f"# {folder / f'{UPDATE_UNIT}.service'}\n{service}")
@@ -128,6 +125,37 @@ class AutoUpdate(Command):
             common.systemctl("start", "--no-block", f"{UPDATE_UNIT}.service")
         print(f"[service] logs: journalctl --user -u {UPDATE_UNIT}", file=sys.stderr)
         return 0
+
+
+def _update_command(opts) -> list[str]:
+    from ...server.update import install_method
+
+    method = install_method()
+    if method["command"] is None:
+        print(f"[service] WARNING: the timer will not update this installation: {method['hint']}", file=sys.stderr)
+    command = [*common.bujang_command(), "service", "update"]
+    for unit in opts.unit:
+        command += ["--unit", unit]
+    return command
+
+
+def _execute_launchd(opts) -> int:
+    from . import launchd
+
+    if opts.uninstall:
+        return launchd.uninstall(UPDATE_UNIT)
+    calendar = launchd.calendar(opts.on_calendar)
+    text = launchd.render(UPDATE_UNIT, _update_command(opts), common.captured_env(opts.env), calendar=calendar)
+    if opts.print:
+        print(f"# {launchd.plist_path(UPDATE_UNIT)}\n{text}")
+        return 0
+    if not common.can_manage():
+        print("bujang service: launchctl not found", file=sys.stderr)
+        return 1
+    launchd.install(UPDATE_UNIT, text, start=not opts.no_start)
+    if opts.run_now and not opts.no_start:
+        launchd.start_now(UPDATE_UNIT)
+    return 0
 
 
 COMMANDS = AutoUpdate

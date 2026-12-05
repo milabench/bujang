@@ -13,9 +13,12 @@ from argklass.command import Command, newparser
 
 from . import common
 
+# the startup file a non interactive `ssh host sbatch` reads: bash's ~/.bashrc, zsh's ~/.zshenv (macOS)
+DEFAULT_RCFILE = "~/.zshenv" if sys.platform == "darwin" else "~/.bashrc"
+
 
 class Slurm(Command):
-    """The fake slurm server as a systemd user service, and its shims (sbatch, squeue, ...)"""
+    """The fake slurm server as a user service (systemd / launchd), and its shims (sbatch, squeue, ...)"""
 
     name: str = "slurm"
 
@@ -39,10 +42,10 @@ class Slurm(Command):
         parser.add_argument(
             "--add-to-path",
             nargs="?",
-            const="~/.bashrc",
+            const=DEFAULT_RCFILE,
             default=None,
             metavar="RCFILE",
-            help="put the shims first in PATH, at the top of this shell startup file (~/.bashrc)",
+            help=f"put the shims first in PATH, at the top of this shell startup file ({DEFAULT_RCFILE})",
         )
         cls.set_parser_description(parser)
 
@@ -56,7 +59,7 @@ class Slurm(Command):
 
         if opts.uninstall:
             common.uninstall(opts.name)
-            rcfile = rcfile or Path(os.path.expanduser("~/.bashrc"))
+            rcfile = rcfile or Path(os.path.expanduser(DEFAULT_RCFILE))
             if rcfile.exists():
                 text = rcfile.read_text()
                 cleaned = common.remove_block(text)
@@ -79,7 +82,7 @@ class Slurm(Command):
         # the jobs that call sbatch, squeue, ... reach this server
         env.setdefault("BUJANG_FAKE_SLURM_URL", url)
 
-        text = common.render_unit(f"bujang fake slurm on {url}", command, env)
+        text = common.render(opts.name, f"bujang fake slurm on {url}", command, env)
         if opts.print:
             print(text)
             return 0

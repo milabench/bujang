@@ -118,3 +118,61 @@ def test_update_source_checkout_is_left_alone(fake_update):
     method.update(kind="editable", command=None, hint="git pull")
     assert main(["service", "update"]) == 2
     assert state["ran"] == [] and state["restarted"] == []
+
+
+# ── macOS: launchd agents ───────────────────────────────────────────────
+
+
+@pytest.fixture
+def mac(home, monkeypatch):
+    import plistlib
+
+    from bujang.cli.service import launchd
+
+    tmp, _ = home
+    calls = []
+    monkeypatch.setattr(service, "backend", lambda: "launchd")
+    monkeypatch.setattr(launchd, "launchctl", lambda *args, check=True, quiet=False: calls.append(args) or 0)
+    monkeypatch.setattr(launchd, "is_loaded", lambda name: True)
+    agents = tmp / "Library" / "LaunchAgents"
+    return agents, calls, lambda name: plistlib.loads((agents / f"{name}.plist").read_bytes())
+
+
+def test_launchd_serve_install_and_uninstall(mac):
+    agents, calls, load = mac
+    assert main(["service", "serve", "--port", "9000"]) == 0
+    agent = load("bujang")
+    assert agent["Label"] == "bujang"
+    assert agent["ProgramArguments"][1:6] == ["serve", "--host", "127.0.0.1", "--port", "9000"]
+    assert agent["EnvironmentVariables"]["BUJANG_CONFIG"] == "/etc/bujang"
+    assert "BUJANG_SECRET_TOKEN" not in agent["EnvironmentVariables"]
+    assert agent["KeepAlive"] == {"SuccessfulExit": False} and agent["AbandonProcessGroup"] is True
+    assert agent["StandardOutPath"].endswith("Library/Logs/bujang/bujang.log")
+    assert any(c[0] == "bootstrap" for c in calls)
+
+    assert main(["service", "serve", "--uninstall"]) == 0
+    assert not (agents / "bujang.plist").exists()
+    assert any(c[0] == "bootout" for c in calls)
+
+
+def test_launchd_auto_update(mac, capsys):
+    agents, calls, load = mac
+    assert main(["service", "auto-update", "--print", "--on-calendar", "Sun 04:30"]) == 0
+    out = capsys.readouterr().out
+    assert "StartCalendarInterval" in out and not agents.exists()
+
+    assert main(["service", "auto-update"]) == 0
+    agent = load("bujang.update")
+    assert agent["StartCalendarInterval"] == [{"Hour": 0, "Minute": 0}]
+    assert agent["ProgramArguments"][-2:] == ["service", "update"] and "KeepAlive" not in agent
+
+    with pytest.raises(SystemExit):
+        main(["service", "auto-update", "--on-calendar", "*-*-01 04:00"])
+
+
+def test_launchd_calendar():
+    from bujang.cli.service.launchd import calendar
+
+    assert calendar("weekly") == [{"Weekday": 1, "Hour": 0, "Minute": 0}]
+    assert calendar("*-*-* 04:15:00") == [{"Hour": 4, "Minute": 15}]
+    assert calendar("Mon,Thu 4:00") == [{"Weekday": 1, "Hour": 4, "Minute": 0}, {"Weekday": 4, "Hour": 4, "Minute": 0}]

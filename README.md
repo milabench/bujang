@@ -62,7 +62,7 @@ ControlMaster for clusters with MFA).
 
 ## Install
 
-As a systemd user service that updates itself (installs uv when missing, no sudo):
+As a user service that updates itself, systemd on Linux or launchd on macOS (installs uv when missing, no sudo):
 
 ```bash
 curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash

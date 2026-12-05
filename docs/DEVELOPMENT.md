@@ -26,7 +26,7 @@ It fails if a version differs from the tag.
 A change that breaks job scripts or code using bujang (a renamed environment variable, module or
 function) comes with its rules in `bujang/migrate/versions/unreleased.py`, made with the helpers of
 `bujang/migrate/python.py` and `bujang/migrate/bash.py`, and a test in `tests/unit/test_migrate.py`, so
-that `bujang migrate` takes the users to the new version. At the release, `unreleased.py` becomes
+that `bujang migrate code` takes the users to the new version. At the release, `unreleased.py` becomes
 `v<version>.py` (`v0_1_26.py`, `SINCE = "0.1.26"`, added to `VERSIONS` in
 `bujang/migrate/versions/__init__.py`) and a new empty `unreleased.py` takes its place; a test checks
 that no version module is newer than the package.

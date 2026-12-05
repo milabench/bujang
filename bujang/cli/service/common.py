@@ -1,4 +1,5 @@
-"""What `bujang service serve` and `bujang service slurm` share: the systemd user units."""
+"""What `bujang service serve` and `bujang service slurm` share: the systemd user units on Linux,
+the launchd user agents on macOS (launchd.py)."""
 
 from __future__ import annotations
 
@@ -14,6 +15,11 @@ SLURM_UNIT = "bujang-fakeslurm"
 SECRET_HINTS = ("SECRET", "TOKEN", "PASSWORD", "SESSION", "KEY")
 RC_BEGIN = "# >>> bujang fake slurm shims >>>"
 RC_END = "# <<< bujang fake slurm shims <<<"
+
+
+def backend() -> str:
+    """`launchd` on macOS, `systemd` elsewhere"""
+    return "launchd" if sys.platform == "darwin" else "systemd"
 
 
 def units_folder() -> Path:
@@ -84,6 +90,15 @@ def render_unit(description: str, command: list[str], env: dict[str, str]) -> st
     return "\n".join(lines)
 
 
+def render(name: str, description: str, command: list[str], env: dict[str, str]) -> str:
+    """The service definition of this platform: a systemd unit, or a launchd plist"""
+    if backend() == "launchd":
+        from . import launchd
+
+        return launchd.render(name, command, env)
+    return render_unit(description, command, env)
+
+
 def systemctl(*args: str, check: bool = True) -> int:
     command = ["systemctl", "--user", *args]
     print(f"[service] {' '.join(command)}", file=sys.stderr)
@@ -94,6 +109,10 @@ def systemctl(*args: str, check: bool = True) -> int:
 
 
 def install(name: str, text: str, start: bool) -> int:
+    if backend() == "launchd":
+        from . import launchd
+
+        return launchd.install(name, text, start)
     if shutil.which("systemctl") is None:
         print("bujang service: systemctl not found (systemd only). The unit would be:\n", file=sys.stderr)
         print(text)
@@ -118,6 +137,10 @@ def install(name: str, text: str, start: bool) -> int:
 
 
 def uninstall(name: str) -> int:
+    if backend() == "launchd":
+        from . import launchd
+
+        return launchd.uninstall(name)
     path = units_folder() / f"{name}.service"
     if shutil.which("systemctl") is not None:
         systemctl("disable", "--now", f"{name}.service", check=False)
@@ -129,6 +152,35 @@ def uninstall(name: str) -> int:
     if shutil.which("systemctl") is not None:
         systemctl("daemon-reload", check=False)
     return 0
+
+
+def is_active(name: str) -> bool:
+    if backend() == "launchd":
+        from . import launchd
+
+        return launchd.is_running(name)
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", f"{name}.service"]).returncode == 0
+
+
+def restart(name: str) -> int:
+    if backend() == "launchd":
+        from . import launchd
+
+        return launchd.restart(name)
+    return systemctl("restart", f"{name}.service", check=False)
+
+
+def can_manage() -> bool:
+    """launchctl on macOS, systemctl elsewhere"""
+    return shutil.which("launchctl" if backend() == "launchd" else "systemctl") is not None
+
+
+def logs_hint(name: str) -> str:
+    if backend() == "launchd":
+        from . import launchd
+
+        return f"tail -n 50 {launchd.log_path(name)}"
+    return f"journalctl --user -u {name} -n 50"
 
 
 def _local_url(host: str, port: int) -> str:

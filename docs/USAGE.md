@@ -2,7 +2,7 @@
 
 ## Install
 
-As a service on this machine (Linux, systemd), kept up to date:
+As a service on this machine (Linux with systemd, or macOS with launchd), kept up to date:
 
 ```bash
 curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash
@@ -73,6 +73,14 @@ bujang service status                    # installed / latest version, units, ne
 bujang service auto-update --uninstall
 ```
 
+On macOS the same commands write launchd user agents instead of systemd units:
+`~/Library/LaunchAgents/bujang.plist` (and `bujang.fakeslurm.plist`, `bujang.update.plist`), logs in
+`~/Library/Logs/bujang/<name>.log`, restart with `launchctl kickstart -k gui/$(id -u)/bujang`.
+`--on-calendar` takes `hourly`, `daily`, `weekly`, `HH:MM` or `Sun 04:00` (no `--delay`); a run
+missed while the Mac sleeps happens at wake. The agents start at login and run while you are logged
+in (there is no lingering): on a headless Mac, turn on automatic login. `--add-to-path` of
+`bujang service slurm` defaults to `~/.zshenv`, the file a non interactive zsh reads.
+
 `bujang service update` upgrades with the tool that installed bujang (as the Update button
 below), then restarts the bujang units that are running (`bujang`, `bujang-fakeslurm`, or the
 `--unit` given), only when the version changed, and reports a unit that did not come back
@@ -92,16 +100,17 @@ installed bujang (`uv tool upgrade bujang`, or pip / `uv pip` in a virtual envir
 updated (`git pull`), nor is bujang inside another app (read-only settings). `BUJANG_UPDATE_CHECK=0`
 turns the check off: nothing is sent to PyPI.
 
-### Migrating code and scripts (`bujang migrate`)
+### Migrating to a new version (`bujang migrate`)
 
 A new version can rename what job scripts and training code use (environment variables, modules,
-functions). `bujang migrate` rewrites them for the installed version:
+functions). `bujang migrate code` rewrites them for the installed version:
 
 ```bash
-bujang migrate ~/my_project slurm/          # the diff, and the lines to change by hand
-bujang migrate ~/my_project slurm/ --write  # apply
-bujang migrate . --since 0.1.22 --check     # only the changes after 0.1.22; exit 1 when any (CI)
-bujang migrate --list                       # the rules: version, automatic or by hand
+bujang migrate code ~/my_project slurm/          # the diff, and the lines to change by hand
+bujang migrate code ~/my_project slurm/ --write  # apply
+bujang migrate code . --since 0.1.22 --check     # only the changes after 0.1.22; exit 1 when any (CI)
+bujang migrate code --list                       # the rules of each version: automatic or by hand
+bujang migrate db [--write] [--check]            # state.db and fakeslurm.db of the local cache
 ```
 
 It reads the text files of the paths (`.py`, `.sh`, `.sbatch`, `.md`, `.yaml`, ..., and the files with
@@ -110,6 +119,10 @@ to `BUJANG_JOB_ID`, `bujang.logs` to `bujang.instrumentation.logs`, a bare `setu
 `setup_events(attach_logging=True, instruments=["gpu"])`, ...). A change it cannot make for you
 (`setup_jsonl(...)` with arguments, `read_jsonl`) is listed with its file, line and what to write
 instead. Run it without `--write` first, and on code under version control.
+
+`bujang migrate db` does the same for the SQLite files of the local cache. bujang migrates them itself
+when it opens them; the command says what an older file needs and applies it with `--write`. The index
+of `state.db` (filled from `jobs/`) is left to the server, which rebuilds it when it starts.
 
 ## Job folder and secrets (`bujang init`, `bujang secret`)
 

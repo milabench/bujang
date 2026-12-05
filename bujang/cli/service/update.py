@@ -9,7 +9,7 @@ The upgrade uses the tool that installed bujang (`uv tool upgrade bujang`, pip o
 as the Update button of the UI. The units restarted are the bujang user units that are running
 (`bujang`, `bujang-fakeslurm`, or the ones given with --unit), only when the version changed. Jobs
 keep running: the fake slurm unit uses KillMode=process. `bujang service auto-update` runs this
-command from a systemd timer.
+command from a systemd timer (a launchd agent on macOS).
 """
 
 from __future__ import annotations
@@ -40,27 +40,24 @@ def lock_path() -> str:
 
 
 def unit_active(name: str) -> bool:
-    out = subprocess.run(["systemctl", "--user", "is-active", "--quiet", f"{name}.service"])
-    return out.returncode == 0
+    return common.is_active(name)
 
 
 def restart_units(units: list[str]) -> int:
     """Restart the active units among `units`; 1 when one of them is not running a few seconds later"""
-    import shutil
-
-    if shutil.which("systemctl") is None:
-        log("systemctl not found: restart bujang yourself")
+    if not common.can_manage():
+        log("no systemctl / launchctl: restart bujang yourself")
         return 0
     active = [name for name in units if unit_active(name)]
     if not active:
         log(f"no running unit among {', '.join(units)}: nothing to restart")
         return 0
     for name in active:
-        common.systemctl("restart", f"{name}.service", check=False)
+        common.restart(name)
     time.sleep(SETTLE_SECONDS)
     failed = [name for name in active if not unit_active(name)]
     for name in failed:
-        log(f"{name} is not running after the restart: journalctl --user -u {name} -n 50")
+        log(f"{name} is not running after the restart: {common.logs_hint(name)}")
     return 1 if failed else 0
 
 

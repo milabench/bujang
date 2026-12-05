@@ -1,13 +1,13 @@
-"""`bujang migrate`: rewrite code and job scripts written for an older bujang.
+"""`bujang migrate code`: rewrite code and job scripts written for an older bujang.
 
 The rules are in `bujang.migrate.versions`, one module per version: the automatic ones rewrite the
 files (renamed modules and environment variables, ...), the manual ones point at the lines to change by
 hand. Without --write it only shows the diff.
 
-    bujang migrate ~/my_project slurm/                 # the diff and the lines to change by hand
-    bujang migrate ~/my_project --write                # apply
-    bujang migrate . --since 0.1.22 --check            # only the changes after 0.1.22; exit 1 when any (CI)
-    bujang migrate --list                              # the rules of each version, the unreleased ones last
+    bujang migrate code ~/my_project slurm/            # the diff and the lines to change by hand
+    bujang migrate code ~/my_project --write           # apply
+    bujang migrate code . --since 0.1.22 --check       # only the changes after 0.1.22; exit 1 when any (CI)
+    bujang migrate code --list                         # the rules of each version, the unreleased ones last
 
 Exit code 0, 1 with --check when something is left to migrate.
 """
@@ -17,14 +17,14 @@ from __future__ import annotations
 from argklass.command import Command, newparser
 
 
-class Migrate(Command):
+class Code(Command):
     """Rewrite code and job scripts written for an older bujang (a diff without --write)"""
 
-    name: str = "migrate"
+    name: str = "code"
 
     @staticmethod
     def arguments(subparsers):
-        parser = newparser(subparsers, Migrate)
+        parser = newparser(subparsers, Code)
         parser.add_argument("paths", nargs="*", default=["."], help="files and folders (the current folder)")
         parser.add_argument("--write", action="store_true", help="rewrite the files (default: show the diff)")
         parser.add_argument(
@@ -36,7 +36,7 @@ class Migrate(Command):
 
     @staticmethod
     def execute(args):
-        from .. import migrate
+        from ... import migrate
 
         if args.list:
             for version in migrate.VERSIONS:
@@ -72,4 +72,4 @@ class Migrate(Command):
         return 0
 
 
-COMMANDS = [Migrate]
+COMMANDS = Code

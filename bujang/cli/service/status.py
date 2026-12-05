@@ -37,7 +37,7 @@ def _linger() -> str:
 
 
 class Status(Command):
-    """The installed bujang, the latest release and the state of its systemd user units"""
+    """The installed bujang, the latest release and the state of its user services"""
 
     name: str = "status"
 
@@ -60,6 +60,8 @@ class Status(Command):
             except Exception as exc:
                 print(f"latest     unknown (cannot reach PyPI: {type(exc).__name__})")
 
+        if common.backend() == "launchd":
+            return _launchd_status()
         if shutil.which("systemctl") is None:
             print("systemd    not found: no units")
             return 0
@@ -83,6 +85,27 @@ class Status(Command):
             print(f"{'auto-update':<18} off (bujang service auto-update)")
         print(f"{'linger':<18} {_linger()}  (yes: the units keep running after logout)")
         return 0
+
+
+def _launchd_status() -> int:
+    from . import launchd
+
+    for name in (common.SERVE_UNIT, common.SLURM_UNIT, UPDATE_UNIT):
+        label = "auto-update" if name == UPDATE_UNIT else name
+        if not launchd.plist_path(name).exists():
+            hint = "  (bujang service auto-update)" if name == UPDATE_UNIT else ""
+            print(f"{label:<18} not installed{hint}")
+            continue
+        info = launchd.info(name)
+        if not info:
+            print(f"{label:<18} not loaded ({launchd.plist_path(name)})")
+            continue
+        pid = f", pid {info['pid']}" if info.get("pid") else ""
+        last = info.get("last exit code", "never exited")
+        print(f"{label:<18} {info.get('state', '?')}{pid}, last exit: {last}")
+    print(f"{'logs':<18} {launchd.log_path('<name>')}")
+    print(f"{'linger':<18} n/a on macOS: the agents run while you are logged in")
+    return 0
 
 
 COMMANDS = Status

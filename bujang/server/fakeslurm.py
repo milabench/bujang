@@ -100,7 +100,16 @@ def _alive(pid) -> bool:
     try:
         with open(f"/proc/{int(pid)}/stat") as fp:
             return fp.read().rpartition(")")[2].split()[0] != "Z"
+    except FileNotFoundError:
+        if os.path.isdir("/proc"):
+            return True
     except (OSError, IndexError):
+        return True
+    # no /proc (macOS): ask ps for the state
+    try:
+        out = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
+        return not out.stdout.strip().startswith("Z")
+    except (OSError, subprocess.SubprocessError):
         return True
 
 

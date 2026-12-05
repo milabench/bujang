@@ -31,7 +31,7 @@ export const ClipText: React.FC<TextProps & { text?: string | null; maxW?: TextP
 /** The widths of the clipped columns: ids, display names, short values (cluster, user, ...) */
 export const CLIP = {
     id: 'clamp(8ch, 14vw, 36ch)',
-    name: 'clamp(10ch, 22vw, 48ch)',
+    name: 'clamp(10ch, 18vw, 48ch)',
     badge: 'clamp(6ch, 10vw, 20ch)',
     short: 'clamp(6ch, 8vw, 18ch)',
 } as const;

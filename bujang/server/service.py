@@ -53,7 +53,7 @@ from .janitor import Janitor
 from .organize import JOBS, PIPELINE_KIND, Organize, load_organizers, migrate, write_run_meta
 from .paths import safe_path
 from .periodic import Periodic, PeriodicTask
-from .pipeline import JobNode, Pipeline, Scheduler, resolve_label, script_arguments
+from .pipeline import JobNode, Pipeline, Scheduler, resolve_label, script_arguments, script_label
 from .projects import Projects, split_scope
 from .routes import ROUTES, Reply, RequestInfo, Route
 from .scheduled import CHECKER_JOB_ID, ScheduledJobs
@@ -1831,7 +1831,8 @@ class Bujang:
                 self._save_experiment(meta_dir, data.get("experiment"))
                 self._save_project(meta_dir, data.get("project"))
                 overview.save_template_name(meta_dir, data.get("template"))
-                self._save_label(meta_dir, label)
+                # no label: the job shows under the name of its script
+                self._save_label(meta_dir, label or script_label(data.get("template")))
                 self._organize_job(jr_job_id)
 
                 return {
@@ -2035,7 +2036,8 @@ class Bujang:
             self._save_experiment(meta_dir, data.get("experiment"))
             self._save_project(meta_dir, data.get("project"))
             overview.save_template_name(meta_dir, data.get("template"))
-            self._save_label(meta_dir, label)
+            # no label: the job shows under the name of its script
+            self._save_label(meta_dir, label or script_label(data.get("template")))
             self._organize_job(jr_job_id)
 
             return {

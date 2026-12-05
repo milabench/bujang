@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Tooltip } from '../components/tooltip'
 import { CLIP, ClipText } from '../components/ClipText'
+import { statusPalette } from '../jobStatus'
 import {
     Box,
     Heading,
@@ -55,17 +56,14 @@ import { usePageTitle } from '../hooks/usePageTitle';
 
 // Step states: sacct/squeue states for slurm steps (HELD = waiting on an ssh step),
 // runner states for ssh steps (data mover)
-const stepStateColor = (state?: string): string => {
-    switch (state) {
-        case 'COMPLETED': return 'green';
-        case 'RUNNING': case 'COMPLETING': case 'CONFIGURING': return 'blue';
-        case 'PENDING': case 'HELD': case 'STARTING': case 'SUBMITTED': case 'REQUEUED': return 'yellow';
-        case 'FAILED': case 'DEPENDENCY_FAILED': case 'TIMEOUT': case 'OUT_OF_MEMORY':
-        case 'NODE_FAIL': case 'BOOT_FAIL': case 'DEADLINE': case 'PREEMPTED': return 'red';
-        case 'CANCELLED': return 'gray';
-        default: return 'gray';
-    }
+/** the label of a step without the step name it starts with ("sweep EPOCHS=1" of step "sweep" -> "EPOCHS=1") */
+const labelRest = (label: string, name: string): string => {
+    const rest = label.startsWith(`${name} `) ? label.slice(name.length + 1).trim() : label;
+    return rest || label;
 };
+
+// the colors of the jobs list (jobStatus.ts)
+const stepStateColor = (state?: string): string => statusPalette(state);
 
 const runStateColor = (status?: string, state?: string): string => {
     if (status === 'submitting') return 'yellow';
@@ -331,9 +329,10 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                     {sweepKeys.length === 1 ? sweepKeys[0] : 'Sweep'}
                                 </Table.ColumnHeader>
                             )}
-                            <Table.ColumnHeader>Runs on</Table.ColumnHeader>
+                            {/* small screens: shown in the details of the step (below the table) only */}
+                            <Table.ColumnHeader hideBelow="xl">Runs on</Table.ColumnHeader>
                             <Table.ColumnHeader>State</Table.ColumnHeader>
-                            <Table.ColumnHeader>Job folder</Table.ColumnHeader>
+                            <Table.ColumnHeader hideBelow="2xl">Job folder</Table.ColumnHeader>
                         </Table.Row>
                     </Table.Header>
                     <Table.Body>
@@ -374,13 +373,26 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                         {/* the step name shows the step below the table, the job folder opens the job page */}
                                         <Tooltip content={step.step} disabled={name === step.step}>
                                             {step.job_id ? (
-                                                <Link asChild colorPalette="blue" variant="underline" fontWeight={isSelected ? 'semibold' : undefined}>
-                                                    <button type="button" onClick={() => pickStep(step.job_id!)}>{name}</button>
+                                                <Link asChild colorPalette="blue" variant="underline" fontWeight={isSelected ? 'semibold' : undefined} verticalAlign="bottom">
+                                                    <button type="button" onClick={() => pickStep(step.job_id!)}>
+                                                        <ClipText as="span" display="inline-block" verticalAlign="bottom" text={name} maxW={CLIP.short} />
+                                                    </button>
                                                 </Link>
-                                            ) : <Text as="span">{name}</Text>}
+                                            ) : <ClipText as="span" display="inline-block" verticalAlign="bottom" text={name} maxW={CLIP.short} />}
                                         </Tooltip>
+                                        {/* the display name, clipped (the full label on hover), without the step name it repeats */}
                                         {step.job_label && (
-                                            <Text as="span" ml={2} fontFamily="body" color="var(--color-text-muted)">{step.job_label}</Text>
+                                            <ClipText
+                                                as="span"
+                                                display="inline-block"
+                                                verticalAlign="bottom"
+                                                ml={2}
+                                                fontFamily="body"
+                                                color="var(--color-text-muted)"
+                                                text={labelRest(step.job_label, name ?? '')}
+                                                title={step.job_label}
+                                                maxW={CLIP.name}
+                                            />
                                         )}
                                     </Table.Cell>
                                     {sweepKeys.length > 0 && (
@@ -390,16 +402,24 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                                 : <Text as="span" color="var(--color-text-muted)">-</Text>}
                                         </Table.Cell>
                                     )}
-                                    <Table.Cell fontSize="xs" whiteSpace="nowrap">
+                                    <Table.Cell fontSize="xs" whiteSpace="nowrap" hideBelow="xl">
                                         {step.executor === 'ssh' ? `ssh ${step.host}` : `slurm ${step.slurm_jobid ?? '-'}`}
-                                        <Text as="span" color="var(--color-text-muted)"> ({step.profile})</Text>
+                                        <ClipText
+                                            as="span"
+                                            display="inline-block"
+                                            verticalAlign="bottom"
+                                            ml={1}
+                                            color="var(--color-text-muted)"
+                                            text={`(${step.profile})`}
+                                            maxW={CLIP.short}
+                                        />
                                     </Table.Cell>
                                     <Table.Cell>
                                         <Badge colorPalette={stepStateColor(step.state)}>{step.state || 'UNKNOWN'}</Badge>
                                     </Table.Cell>
-                                    <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)">
+                                    <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)" hideBelow="2xl">
                                         <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>
-                                            <ClipText text={step.job_id} maxW={CLIP.id} />
+                                            <ClipText text={step.job_id} maxW={CLIP.badge} />
                                         </JobLogsLink>
                                     </Table.Cell>
                                 </Table.Row>
@@ -935,11 +955,11 @@ export const PipelineDetailsView: React.FC = () => {
                                                         <Table.Cell pl={`${12 + row.depth * 20}px`} whiteSpace="nowrap" fontSize={row.kind === 'group' ? 'sm' : 'xs'} fontFamily={row.kind === 'group' ? undefined : 'mono'}>
                                                             <Text as="span" display="inline-block" minW="1.6em" color="var(--color-text-muted)" fontFamily="mono" fontSize="xs">{row.marker}</Text>
                                                             {node?.type === 'job'
-                                                                ? (node.label || node.script)
-                                                                : <><Badge size="sm" variant="outline" mr={2} textTransform="capitalize">{node?.type}</Badge><Text as="span" fontWeight="semibold">{node?.name}</Text></>}
+                                                                ? <ClipText as="span" display="inline-block" verticalAlign="bottom" text={node.label || node.script} maxW={CLIP.name} />
+                                                                : <><Badge size="sm" variant="outline" mr={2} textTransform="capitalize">{node?.type}</Badge><ClipText as="span" display="inline-block" verticalAlign="bottom" fontWeight="semibold" text={node?.name} maxW={CLIP.name} /></>}
                                                         </Table.Cell>
                                                         <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)">
-                                                            {node?.type === 'job' ? node.profile : `${countJobs(node!)} steps`}
+                                                            {node?.type === 'job' ? <ClipText text={node.profile} maxW={CLIP.id} /> : `${countJobs(node!)} steps`}
                                                         </Table.Cell>
                                                     </Table.Row>
                                                 );

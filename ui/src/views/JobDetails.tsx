@@ -37,28 +37,7 @@ import {
 import type { SlurmJob, SlurmJobDetail } from '../types';
 
 import { NO_JOB_ID, NO_JOB_STATE } from '../constants';
-
-const getStatusColor = (status: string) => {
-    switch (status?.toLowerCase()) {
-        case 'running':
-        case 'r':
-            return 'green';
-        case 'pending':
-        case 'pd':
-            return 'yellow';
-        case 'completed':
-        case 'cd':
-            return 'blue';
-        case 'failed':
-        case 'f':
-            return 'red';
-        case 'cancelled':
-        case 'ca':
-            return 'gray';
-        default:
-            return 'gray';
-    }
-};
+import { statusPalette } from '../jobStatus';
 
 const getStatusIcon = (status: string) => {
     switch (status?.toLowerCase()) {
@@ -237,7 +216,7 @@ export const JobDetailsView: React.FC = () => {
                             <Heading size="md">Job Summary</Heading>
                             <HStack>
                                 {getStatusIcon(jobInfo?.job_state?.[0] || job?.job_state?.[0] || '')}
-                                <Badge colorScheme={getStatusColor(jobInfo?.job_state?.[0] || job?.job_state?.[0] || '')}>
+                                <Badge colorPalette={statusPalette(jobInfo?.job_state?.[0] || job?.job_state?.[0] || '')}>
                                     {jobInfo?.job_state?.[0] || job?.job_state?.[0] || NO_JOB_ID}
                                 </Badge>
                             </HStack>
@@ -370,7 +349,7 @@ const JobDetailsTabs: React.FC<{
                                         </Box>
                                         <Box>
                                             <Text fontWeight="bold">Status</Text>
-                                            <Badge colorScheme={getStatusColor(jobInfo.job_state?.[0] || '')}>
+                                            <Badge colorPalette={statusPalette(jobInfo.job_state?.[0] || '')}>
                                                 {jobInfo.job_state?.[0] || NO_JOB_STATE}
                                             </Badge>
                                         </Box>

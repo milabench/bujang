@@ -41,6 +41,7 @@ import { JobImportantStar } from './JobMarks';
 import { AgentBadge } from './AgentActivityView';
 import { COMPACT_ROWS, NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
 import type { AgentTag, PersitedJobInfo, SlurmJob } from '../types';
+import { statusPalette } from '../jobStatus';
 
 /** One row of the jobs table: a job in squeue, a job folder, or both (same jr job id) */
 export interface JobRow {
@@ -162,46 +163,32 @@ export const mergeRows = (active: SlurmJob[], persisted: PersitedJobInfo[]): Job
     return [...live, ...byJr.values()];
 };
 
-const getStatusColor = (status: string) => {
-    switch (status?.toLowerCase()) {
-        case 'running':
-        case 'r':
-            return 'green';
-        case 'pending':
-        case 'pd':
-            return 'yellow';
-        case 'held':
-            return 'orange';
-        case 'completed':
-        case 'cd':
-            return 'blue';
-        case 'failed':
-        case 'f':
-            return 'red';
-        default:
-            return 'gray';
-    }
-};
-
+/** the icon of a state, in the color of its badge */
 const getStatusIcon = (status: string) => {
-    switch (status?.toLowerCase()) {
-        case 'running':
-        case 'r':
-            return <LuCircleCheck color="var(--color-status-running)" />;
-        case 'pending':
-        case 'pd':
-            return <LuClock color="var(--color-status-pending)" />;
-        case 'held':
-            return <LuPause color="var(--color-status-pending)" />;
-        case 'completed':
-        case 'cd':
-            return <LuCircleCheck color="var(--color-status-completed)" />;
-        case 'failed':
-        case 'f':
-            return <LuTriangleAlert color="var(--color-status-failed)" />;
-        default:
-            return <LuInfo color="var(--color-status-cancelled)" />;
-    }
+    const icon = (() => {
+        switch (status?.toLowerCase()) {
+            case 'running':
+            case 'r':
+            case 'completed':
+            case 'cd':
+                return <LuCircleCheck />;
+            case 'pending':
+            case 'pd':
+                return <LuClock />;
+            case 'held':
+                return <LuPause />;
+            case 'failed':
+            case 'f':
+                return <LuTriangleAlert />;
+            default:
+                return <LuInfo />;
+        }
+    })();
+    return (
+        <Box as="span" display="inline-flex" color={`${statusPalette(status)}.fg`}>
+            {icon}
+        </Box>
+    );
 };
 
 const isLive = (status: string) => ['running', 'pending', 'held', 'r', 'pd'].includes(status.toLowerCase());
@@ -239,7 +226,7 @@ const formatAge = (seconds: number) => {
 
 // --- header: filters | sort ----------------------------------------------------------------------
 
-type ColumnId = 'jobId' | 'jrJobId' | 'name' | 'pipeline' | 'status' | 'cluster' | 'partition' | 'user' | 'time';
+type ColumnId = 'jobId' | 'pipeline' | 'name' | 'status' | 'cluster' | 'partition' | 'user' | 'time';
 
 interface Column {
     id: ColumnId;
@@ -251,7 +238,24 @@ interface Column {
     /** what the filter looks at */
     text: (r: JobRow) => string;
     sort: (r: JobRow) => string | number | null;
+    /** shown in the header in place of the label, without sort nor filter (the label is its tooltip) */
+    icon?: React.ReactNode;
+    /** hidden on small screens (below this breakpoint) */
+    hideBelow?: typeof SMALL_SCREEN;
 }
+
+/** below it (1536px: the side panel takes ~220px), the columns that matter less (partition, user, time) are hidden */
+const SMALL_SCREEN = '2xl' as const;
+
+/** the job id shown: the random part of the bujang job id (<job name>_<8 hex>), else the Slurm id */
+const shortJobId = (r: JobRow): string => {
+    const match = r.jrJobId?.match(/_([0-9a-f]{8})$/);
+    if (match) return match[1];
+    return r.jrJobId || r.jobId;
+};
+
+const jobIdTitle = (r: JobRow): string =>
+    [r.jrJobId && `bujang ${r.jrJobId}`, r.jobId && r.jobId !== NO_JOB_ID && `Slurm ${r.jobId}`].filter(Boolean).join('\n');
 
 /**
  * every state a job can show: slurm's job states (squeue/sacct), plus HELD (a PENDING job on hold),
@@ -267,22 +271,30 @@ const JOB_STATES = [
 ];
 
 const COLUMNS: Column[] = [
-    { id: 'jobId', label: 'Job ID', filter: 'text', text: (r) => r.jobId, sort: (r) => (Number.isFinite(+r.jobId) ? +r.jobId : r.jobId) },
-    { id: 'jrJobId', label: 'JR Job ID', filter: 'text', text: (r) => r.jrJobId ?? '', sort: (r) => r.jrJobId },
+    {
+        id: 'jobId',
+        label: 'Job ID',
+        filter: 'text',
+        // the filter finds a job by its bujang id or its Slurm id
+        text: (r) => [r.jrJobId ?? '', r.jobId].join(' '),
+        sort: (r) => (Number.isFinite(+r.jobId) ? +r.jobId : r.jrJobId ?? r.jobId),
+    },
+    {
+        id: 'pipeline',
+        label: 'Pipeline',
+        // a narrow column: the icon only, no sort nor filter in the header
+        icon: <LuWorkflow />,
+        filter: null,
+        text: (r) => (r.pipeline ? `${r.pipeline.name} ${r.pipeline.run_id}` : ''),
+        // the jobs outside a pipeline last
+        sort: (r) => r.pipeline?.run_id ?? null,
+    },
     {
         id: 'name',
         label: 'Name',
         filter: 'text',
         text: (r) => [r.name, ...r.groups].join(' '),
         sort: (r) => r.name,
-    },
-    {
-        id: 'pipeline',
-        label: 'Pipeline',
-        filter: 'text',
-        text: (r) => (r.pipeline ? `${r.pipeline.name} ${r.pipeline.run_id}` : ''),
-        // the jobs outside a pipeline last
-        sort: (r) => r.pipeline?.run_id ?? null,
     },
     {
         id: 'status',
@@ -293,9 +305,9 @@ const COLUMNS: Column[] = [
         sort: (r) => r.status,
     },
     { id: 'cluster', label: 'Cluster', filter: 'values', text: (r) => r.cluster, sort: (r) => r.cluster },
-    { id: 'partition', label: 'Partition', filter: 'values', text: (r) => r.partition, sort: (r) => r.partition },
-    { id: 'user', label: 'User', filter: 'text', text: (r) => r.user, sort: (r) => r.user },
-    { id: 'time', label: 'Time', filter: null, text: (r) => r.timeLimit, sort: (r) => r.timeLimitMin },
+    { id: 'partition', label: 'Partition', filter: 'values', text: (r) => r.partition, sort: (r) => r.partition, hideBelow: SMALL_SCREEN },
+    { id: 'user', label: 'User', filter: 'text', text: (r) => r.user, sort: (r) => r.user, hideBelow: SMALL_SCREEN },
+    { id: 'time', label: 'Time', filter: null, text: (r) => r.timeLimit, sort: (r) => r.timeLimitMin, hideBelow: SMALL_SCREEN },
 ];
 
 type Sort = { column: ColumnId; dir: 'asc' | 'desc' } | null;
@@ -587,10 +599,16 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
                                             key={c.id}
                                             {...headerCell}
                                             py={2}
-                                            pl={i === 0 ? 6 : 4}
-                                            pr={4}
+                                            pl={i === 0 ? { base: 3, [SMALL_SCREEN]: 5 } : { base: 2, [SMALL_SCREEN]: 3 }}
+                                            pr={c.icon ? 2 : { base: 2, [SMALL_SCREEN]: 3 }}
+                                            hideBelow={c.hideBelow}
                                             aria-sort={sort?.column === c.id ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
                                         >
+                                            {c.icon ? (
+                                                <Box as="span" display="inline-flex" title={c.label} aria-label={c.label}>
+                                                    {c.icon}
+                                                </Box>
+                                            ) : (
                                             <HStack gap={1}>
                                                 <HStack
                                                     as="button"
@@ -618,9 +636,10 @@ export const JobsTable: React.FC<JobsTableProps & { cardProps?: React.ComponentP
                                                     />
                                                 )}
                                             </HStack>
+                                            )}
                                         </Table.ColumnHeader>
                                     ))}
-                                    <Table.ColumnHeader {...headerCell} py={2} px={4}>
+                                    <Table.ColumnHeader {...headerCell} py={2} px={{ base: 2, [SMALL_SCREEN]: 3 }}>
                                         <HStack gap={1}>
                                             <span>Actions</span>
                                             {filtering && (
@@ -683,7 +702,7 @@ const JobRowView: React.FC<{
     onGroup: (group: string) => void;
 }> = ({ row, striped, logsPath, pipelinePath, onCancel, onRelease, onRerun, onGroup }) => (
     <Table.Row _hover={{ bg: 'var(--color-bg-hover)' }} bg={striped ? 'var(--color-bg-stripe)' : 'transparent'}>
-        <Table.Cell pl={6} pr={4}>
+        <Table.Cell pl={{ base: 3, [SMALL_SCREEN]: 5 }} pr={{ base: 2, [SMALL_SCREEN]: 3 }}>
             <HStack gap={2}>
                 {/* first thing of the row: the important jobs stand out */}
                 {row.persisted && row.jrJobId && <JobImportantStar jrJobId={row.jrJobId} important={row.important} />}
@@ -704,21 +723,30 @@ const JobRowView: React.FC<{
                 <Box as="span" display="inline-flex" w="1em" flexShrink={0}>
                     <AgentBadge tag={row.agent} />
                 </Box>
-                <Text fontWeight="semibold" color="var(--color-text)">
-                    {row.jobId}
-                </Text>
+                {/* the random part of the bujang id (the full id and the Slurm id on hover) */}
+                <ClipText
+                    text={shortJobId(row)}
+                    title={jobIdTitle(row)}
+                    maxW={CLIP.short}
+                    fontFamily="mono"
+                    fontWeight="semibold"
+                    color="var(--color-text)"
+                />
             </HStack>
         </Table.Cell>
-        {/* ids and names shrink with the window, then are clipped (the full text on hover): a long one
-            never pushes the table past the screen */}
-        <Table.Cell>
-            <ClipText
-                text={row.jrJobId}
-                maxW={CLIP.id}
-                fontFamily="mono"
-                fontSize="clamp(0.65rem, 0.8vw, 0.875rem)"
-                color="var(--color-text-muted)"
-            />
+        {/* names shrink with the window, then are clipped (the full text on hover): a long one never
+            pushes the table past the screen */}
+        {/* a step of a pipeline: its icon opens the run */}
+        <Table.Cell pr={2}>
+            {row.pipeline && pipelinePath && (
+                <Tooltip content={`Open the run ${row.pipeline.run_id} of the pipeline ${row.pipeline.name}`} showArrow>
+                    <Link to={pipelinePath} aria-label={`Pipeline run ${row.pipeline.run_id}`}>
+                        <Box as="span" display="inline-flex" color="var(--color-link, var(--color-primary))">
+                            <LuWorkflow />
+                        </Box>
+                    </Link>
+                </Tooltip>
+            )}
         </Table.Cell>
         <Table.Cell>
             <HStack gap={2} flexWrap="wrap" maxW={CLIP.name}>
@@ -748,33 +776,21 @@ const JobRowView: React.FC<{
             </HStack>
         </Table.Cell>
         <Table.Cell>
-            {row.pipeline && pipelinePath && (
-                <Tooltip content={`Open the run ${row.pipeline.run_id} of the pipeline ${row.pipeline.name}`} showArrow>
-                    <Link to={pipelinePath}>
-                        <Badge size="sm" variant="subtle" colorPalette="blue" maxW={CLIP.id}>
-                            <LuWorkflow style={{ flexShrink: 0 }} />
-                            <ClipText text={row.pipeline.run_id} maxW="100%" fontFamily="mono" title={undefined} />
-                        </Badge>
-                    </Link>
-                </Tooltip>
-            )}
-        </Table.Cell>
-        <Table.Cell>
             <HStack gap={2}>
                 {getStatusIcon(row.status)}
-                <Badge colorScheme={getStatusColor(row.status)}>{row.status}</Badge>
+                <Badge colorPalette={statusPalette(row.status)}>{row.status}</Badge>
             </HStack>
         </Table.Cell>
         <Table.Cell>
             <ClipText text={row.cluster} maxW={CLIP.short} color="var(--color-text)" fontSize="sm" />
         </Table.Cell>
-        <Table.Cell>
+        <Table.Cell hideBelow={SMALL_SCREEN}>
             <ClipText text={row.partition} maxW={CLIP.short} color="var(--color-text)" />
         </Table.Cell>
-        <Table.Cell>
+        <Table.Cell hideBelow={SMALL_SCREEN}>
             <ClipText text={row.user} maxW={CLIP.short} color="var(--color-text)" />
         </Table.Cell>
-        <Table.Cell>
+        <Table.Cell hideBelow={SMALL_SCREEN}>
             <Text color="var(--color-text)">{row.timeLimit}</Text>
         </Table.Cell>
         <Table.Cell>

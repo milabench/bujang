@@ -170,6 +170,14 @@ def resolve_label(script, template=None) -> tuple[str, str | None]:
     return script, label
 
 
+def script_label(template) -> str | None:
+    """The display name of a job without a label: the name of its script ("myrepo:mila/train.sh" -> "train")"""
+    if not isinstance(template, str) or not template.strip():
+        return None
+    stem = os.path.splitext(template.rpartition(":")[2].rpartition("/")[2])[0].strip()
+    return stem[:LABEL_MAX] or None
+
+
 def inherit_labels(node, label=None):
     """Give the jobs under a node the `label` of their nearest group (parallel / sequential) that has
     one; a job's own label wins. Group labels are templates too, resolved with each job's arguments."""

@@ -28,37 +28,16 @@ import { JobSubmissionForm } from './JobSubmit';
 import type { JobSubmissionInitialData } from './JobSubmit';
 import { LogDisplay } from './LogDisplay';
 import { JobDataOverview } from './JobDataOverview';
-import { JobGroupsButton, JobImportantButton } from './JobMarks';
+import { JobGroupsButton } from './JobMarks';
 import { NO_JOB_ID } from '../constants';
 import type { SlurmJobDetail, ApiError } from '../types';
+import { statusPalette } from '../jobStatus';
 
 type JobLogsViewProps = Record<string, never>;
 type JobLogsTab = 'logs' | 'overview';
 
 // Seconds before a failed automatic early sync is tried again (a failure can be immediate)
 const AUTO_SYNC_RETRY = 5;
-
-const getStatusColor = (status: string) => {
-    switch (status?.toLowerCase()) {
-        case 'running':
-        case 'r':
-            return 'green';
-        case 'pending':
-        case 'pd':
-            return 'yellow';
-        case 'completed':
-        case 'cd':
-            return 'blue';
-        case 'failed':
-        case 'f':
-            return 'red';
-        case 'cancelled':
-        case 'ca':
-            return 'gray';
-        default:
-            return 'gray';
-    }
-};
 
 function isStateTerminal(state: string) {
     return [
@@ -651,9 +630,10 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         <Box p={6} className="job-logs-view" h="100%" display="flex" flexDirection="column">
             <VStack align="stretch" gap={3} h="100%" flex="1" minH={0}>
                 {/* Header */}
-                <HStack justify="space-between">
-                    <HStack gap={3}>
-                        <Heading size="lg" mb={2}>Job Logs</Heading>
+                {/* narrow windows: the buttons wrap under the title instead of being cut */}
+                <HStack justify="space-between" flexWrap="wrap" rowGap={2}>
+                    <HStack gap={3} flexShrink={0}>
+                        <Heading size="lg" mb={2} whiteSpace="nowrap">Job Logs</Heading>
                         {/* 40px high like the outline buttons of the header: 32px items, 3px padding, 1px border */}
                         <SegmentGroup.Root
                             size="sm"
@@ -670,8 +650,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                             <SegmentGroup.Indicator bg="var(--color-primary)" boxShadow="none" />
                             <SegmentGroup.Items
                                 items={[{ value: 'overview', label: 'Overview' }, { value: 'logs', label: 'Logs' }]}
-                                px={5}
-                                minW="96px"
+                                px={3}
                                 justifyContent="center"
                                 color="var(--color-text-muted)"
                                 _hover={{ color: 'var(--color-text)' }}
@@ -696,15 +675,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                             </Tooltip>
                         )}
                     </HStack>
-                    <HStack gap={3}>
-                        <Button
-                            variant="outline"
-                            onClick={handleRefresh}
-                            loading={statusLoading}
-                        >
-                            <LuRefreshCw />
-                            Refresh Now
-                        </Button>
+                    <HStack gap={3} flexWrap="wrap" rowGap={2}>
                         <HStack gap={0}>
                             <Button
                                 variant="outline"
@@ -729,14 +700,26 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                 <LuPencil />
                             </Button>
                         </HStack>
+                        {/* [Refresh | Early Sync | Auto]: what brings the job's state and files here */}
                         <HStack gap={0}>
+                            <Button
+                                variant="outline"
+                                onClick={handleRefresh}
+                                loading={statusLoading}
+                                borderRightRadius={0}
+                                title="Refresh the status of the job now"
+                            >
+                                <LuRefreshCw />
+                                Refresh
+                            </Button>
                             <Button
                                 variant="outline"
                                 colorScheme="orange"
                                 onClick={handleEarlySync}
                                 loading={isEarlySync}
                                 disabled={!slurmJobId || slurmJobId === '-' || isJobTerminal}
-                                borderRightRadius={0}
+                                borderRadius={0}
+                                borderLeft="none"
                             >
                                 <LuClock />
                                 Early Sync
@@ -788,7 +771,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                 Cancel Job
                             </Button>
                         )}
-                        {jrJobId && <JobImportantButton jrJobId={jrJobId} />}
+                        {/* Important is the built-in group: one button for both */}
                         {jrJobId && <JobGroupsButton jrJobId={jrJobId} />}
                         <Button
                             asChild
@@ -875,7 +858,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
 
                             {jobStatus && (
                                 <WrapItem>
-                                    <Badge colorScheme={getStatusColor(jobStatus)}>
+                                    <Badge colorPalette={statusPalette(jobStatus)}>
                                         {jobStatus}
                                     </Badge>
                                     {jobStatusData?.reason && jobStatus.toUpperCase() === 'PENDING' && (

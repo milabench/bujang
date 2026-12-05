@@ -17,8 +17,9 @@ import {
     Icon,
     Dialog,
     Code,
+    IconButton,
 } from '@chakra-ui/react';
-import { LuCheck, LuX, LuLock, LuCalendar, LuPaperclip, LuChevronDown, LuChevronUp, LuBookOpen, LuWorkflow } from 'react-icons/lu';
+import { LuCheck, LuX, LuLock, LuCalendar, LuPaperclip, LuChevronDown, LuChevronUp, LuBookOpen, LuWorkflow, LuPanelLeftClose, LuPanelLeftOpen, LuSave } from 'react-icons/lu';
 import { toaster } from '../toast';
 import { MonacoEditor } from '../components/MonacoEditor';
 import type { MonacoCodeEditor } from '../components/MonacoEditor';
@@ -267,6 +268,8 @@ function loadSavedSelection(): SavedSelection {
 }
 
 const SLURM_OPEN_KEY = 'bujang-submit-slurm-open';
+// the left column (Slurm, arguments, files) hidden: the script editor takes the whole width
+const LEFT_HIDDEN_KEY = 'bujang-submit-left-hidden';
 
 function saveSelection(selection: SavedSelection): void {
     try {
@@ -331,6 +334,14 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
     const toggleSlurmOpen = (on: boolean) => {
         try { localStorage.setItem(SLURM_OPEN_KEY, on ? '1' : '0'); } catch { /* this page only */ }
         setSlurmOpen(on);
+    };
+    const [leftHidden, setLeftHidden] = useState<boolean>(() => {
+        try { return localStorage.getItem(LEFT_HIDDEN_KEY) === '1'; } catch { return false; }
+    });
+    const toggleLeftHidden = () => {
+        const next = !leftHidden;
+        try { localStorage.setItem(LEFT_HIDDEN_KEY, next ? '1' : '0'); } catch { /* this page only */ }
+        setLeftHidden(next);
     };
     // sbatch arguments without a form field (--gpus, --tmp, ...), space separated
     const [extraArgs, setExtraArgs] = useState<string>('');
@@ -942,9 +953,21 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
         <Box width="100%" height="100%" p={6} bg="var(--color-bg-page)">
             <VStack align="stretch" gap={6} height="100%">
                 <HStack justify="space-between" align="center" mb={2} gap={4} flexWrap="wrap">
-                    <Heading size="lg" fontWeight="bold" color="var(--color-text)" flexShrink={0}>
-                        {initialData ? 'Edit & Resubmit Job' : 'Submit New Job'}
-                    </Heading>
+                    <HStack gap={2} flexShrink={0}>
+                        <IconButton
+                            aria-label={leftHidden ? 'Show the Slurm options' : 'Hide the Slurm options'}
+                            title={leftHidden ? 'Show the Slurm options, the script arguments and the files' : 'Hide the left column: the script takes the whole width'}
+                            variant="ghost"
+                            size="sm"
+                            onClick={toggleLeftHidden}
+                            aria-pressed={leftHidden}
+                        >
+                            {leftHidden ? <LuPanelLeftOpen /> : <LuPanelLeftClose />}
+                        </IconButton>
+                        <Heading size="lg" fontWeight="bold" color="var(--color-text)">
+                            {initialData ? 'Edit & Resubmit Job' : 'Submit New Job'}
+                        </Heading>
+                    </HStack>
 
                     <HStack gap={2} flex={1} justify="flex-end" minW={0} flexWrap="wrap">
                         {/* resubmitting one job: no schedule nor sweep */}
@@ -1001,9 +1024,10 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                     </HStack>
                 </HStack>
 
-                <Grid templateColumns="repeat(2, 1fr)" gap={6} width="100%" flex="1" overflow="hidden">
-                    {/* Left Column - Slurm Options */}
-                    <VStack align="stretch" gap={4} overflowY="auto" pr={2}>
+                {/* minmax(0, 1fr): a wide field does not push its column past the screen */}
+                <Grid templateColumns={leftHidden ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))'} gap={6} width="100%" flex="1" overflow="hidden">
+                    {/* Left Column - Slurm Options; hidden, not unmounted: the fields keep what was typed */}
+                    <VStack align="stretch" gap={4} overflowY="auto" pr={2} display={leftHidden ? 'none' : 'flex'}>
                         {/* Slurm: profile (always shown), then arguments and dependency (collapsible) */}
                         <Card.Root
                             bg="var(--color-bg-card)"
@@ -1030,8 +1054,9 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                                         {slurmOpen ? 'Less' : 'Arguments'}
                                     </Button>
                                 </HStack>
-                                <HStack gap={4} align="center">
-                                    <HStack gap={2} align="center" flex={3} minW={0}>
+                                {/* narrow column: the profile goes under the cluster instead of out of the card */}
+                                <HStack gap={4} rowGap={3} align="center" flexWrap="wrap">
+                                    <HStack gap={2} align="center" flex="1 1 140px" minW="140px">
                                         <Text fontSize="sm" fontWeight="medium" color="var(--color-text)" whiteSpace="nowrap">Cluster:</Text>
                                         <NativeSelect.Root size="md" flex={1}>
                                             <NativeSelect.Field
@@ -1047,9 +1072,9 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                                             </NativeSelect.Field>
                                         </NativeSelect.Root>
                                     </HStack>
-                                    <HStack gap={2} align="center" flex={6} minW={0}>
+                                    <HStack gap={2} align="center" flex="2 1 260px" minW={0}>
                                         <Text fontSize="sm" fontWeight="medium" color="var(--color-text)" whiteSpace="nowrap">Profile:</Text>
-                                        <Box flex={1} minW="200px">
+                                        <Box flex={1} minW="80px">
                                             <AutocompleteInput
                                                 value={selectedProfile}
                                                 onChange={setSelectedProfile}
@@ -1080,8 +1105,9 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                                             size="md"
                                             fontWeight="medium"
                                             flexShrink={0}
+                                            title="Save the Slurm settings of this form as a profile"
                                         >
-                                            Save Profile
+                                            <LuSave /> Save
                                         </Button>
                                     </HStack>
                                 </HStack>

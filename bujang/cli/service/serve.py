@@ -13,7 +13,7 @@ from . import common
 
 
 class Serve(Command):
-    """`bujang serve` as a systemd user service"""
+    """`bujang serve` as a user service (systemd on Linux, launchd on macOS)"""
 
     name: str = "serve"
 
@@ -53,7 +53,7 @@ class Serve(Command):
             command.append("--fake-slurm")
 
         url = common._local_url(opts.host, opts.port)
-        text = common.render_unit(f"bujang server on {url}", command, common.captured_env(opts.env))
+        text = common.render(opts.name, f"bujang server on {url}", command, common.captured_env(opts.env))
         if opts.print:
             print(text)
             return 0

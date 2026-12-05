@@ -1,0 +1,643 @@
+1
+00:00:00,300 --> 00:00:02,980
+This is every job I ran this week.
+
+2
+00:00:02,980 --> 00:00:06,133
+Three clusters, one page, updating live.
+
+3
+00:00:10,300 --> 00:00:15,489
+Each job comes with its logs and its metrics, already plotted.
+
+4
+00:00:15,489 --> 00:00:18,000
+And all of it is on my laptop.
+
+5
+00:00:18,300 --> 00:00:21,007
+Here is how most of us do it.
+
+6
+00:00:21,007 --> 00:00:27,073
+ssh to a login node, sbatch, squeue in a loop, scp the logs back.
+
+7
+00:00:27,073 --> 00:00:29,967
+Then again on the next cluster.
+
+8
+00:00:30,300 --> 00:00:33,844
+bujang does the same thing, from your laptop.
+
+9
+00:00:33,844 --> 00:00:35,498
+It uses your own ssh.
+
+10
+00:00:35,498 --> 00:00:40,933
+You don't deploy a server, and nothing gets installed on the cluster.
+
+11
+00:00:40,933 --> 00:00:43,217
+Let's set it up from scratch.
+
+12
+00:00:48,300 --> 00:00:50,205
+Installing is one command.
+
+13
+00:00:50,205 --> 00:00:54,381
+The script installs uv if you don't have it, then bujang.
+
+14
+00:00:54,381 --> 00:00:54,967
+No sudo.
+
+15
+00:00:54,967 --> 00:01:00,974
+The extras flag adds the Mila plugin: ready-made configs for the Mila and Alliance
+
+16
+00:01:00,974 --> 00:01:01,633
+clusters.
+
+17
+00:01:13,300 --> 00:01:17,506
+It runs as a systemd user service and updates itself.
+
+18
+00:01:17,506 --> 00:01:20,522
+Run the same command again to upgrade.
+
+19
+00:01:20,522 --> 00:01:23,300
+Your config and your jobs are kept.
+
+20
+00:01:28,300 --> 00:01:34,114
+If you'd rather manage it yourself: uv tool install, then bujang init and bujang
+
+21
+00:01:34,114 --> 00:01:34,550
+serve.
+
+22
+00:01:38,300 --> 00:01:41,499
+bujang init asks one thing: the job folder.
+
+23
+00:01:41,499 --> 00:01:47,005
+That's the folder on your laptop where every job of every cluster ends up.
+
+24
+00:01:47,005 --> 00:01:48,717
+Scripts, logs, outputs.
+
+25
+00:01:56,300 --> 00:01:59,116
+The UI is on localhost, port 8765.
+
+26
+00:01:59,116 --> 00:02:05,989
+The setup guide goes through the first steps, one page each, and checks what it can
+
+27
+00:02:05,989 --> 00:02:06,818
+by itself.
+
+28
+00:02:06,818 --> 00:02:09,633
+The rest of this video follows it.
+
+29
+00:02:16,300 --> 00:02:19,210
+Before we leave the terminal: secrets.
+
+30
+00:02:19,210 --> 00:02:22,656
+bujang secret add asks for the value, hidden.
+
+31
+00:02:22,656 --> 00:02:27,327
+A script uses it as secrets dot name, in double curly braces.
+
+32
+00:02:27,327 --> 00:02:30,467
+It's filled in when the job is submitted.
+
+33
+00:02:38,300 --> 00:02:43,606
+In the submitted job, you see the placeholder, never the token.
+
+34
+00:02:43,606 --> 00:02:46,217
+Not in the UI, not in the logs.
+
+35
+00:02:53,300 --> 00:02:58,262
+bujang drives clusters the way you do: over ssh, with your account.
+
+36
+00:02:58,262 --> 00:03:03,446
+The one requirement is that ssh to the cluster works without a prompt.
+
+37
+00:03:03,446 --> 00:03:09,000
+Jobs are submitted on the login node, and the results come back with rsync.
+
+38
+00:03:09,300 --> 00:03:13,414
+The Mila plugin ships the ssh config of its clusters.
+
+39
+00:03:13,414 --> 00:03:15,432
+bujang ssh show prints it.
+
+40
+00:03:15,432 --> 00:03:17,217
+Nothing is written yet.
+
+41
+00:03:21,300 --> 00:03:25,070
+install adds it at the end of your ssh config.
+
+42
+00:03:25,070 --> 00:03:28,923
+It backs the file up first and prints the diff.
+
+43
+00:03:28,923 --> 00:03:35,234
+If you already have entries for these hosts, yours win: bujang never edits or
+
+44
+00:03:35,234 --> 00:03:36,300
+removes them.
+
+45
+00:03:46,300 --> 00:03:49,217
+Running install again replaces this block.
+
+46
+00:03:49,217 --> 00:03:50,883
+That's how updates work.
+
+47
+00:03:50,883 --> 00:03:52,550
+And remove takes it out.
+
+48
+00:03:56,300 --> 00:04:00,054
+bujang ssh test connects to every cluster, read only.
+
+49
+00:04:00,054 --> 00:04:03,879
+It checks the connection, Slurm and the remote folder.
+
+50
+00:04:03,879 --> 00:04:08,129
+Failures are told apart: here, fir wants a two-factor login.
+
+51
+00:04:08,129 --> 00:04:10,467
+Nothing is wrong with the config.
+
+52
+00:04:18,300 --> 00:04:21,969
+Clusters with MFA use a shared ControlMaster connection.
+
+53
+00:04:21,969 --> 00:04:27,210
+Click Connect, answer the prompt once, and the connection stays open, for bujang
+
+54
+00:04:27,210 --> 00:04:28,717
+and for your terminals.
+
+55
+00:04:36,300 --> 00:04:38,383
+Test again: every cluster passes.
+
+56
+00:04:42,300 --> 00:04:46,835
+The same steps are on the settings page, with buttons.
+
+57
+00:04:46,835 --> 00:04:49,102
+Each card has its own link.
+
+58
+00:04:49,102 --> 00:04:53,133
+Send it to a student who's stuck on their setup.
+
+59
+00:05:03,300 --> 00:05:07,942
+Let's submit a first job: hello world, which comes with bujang.
+
+60
+00:05:07,942 --> 00:05:11,036
+A job script is an ordinary sbatch script.
+
+61
+00:05:11,036 --> 00:05:15,383
+The export lines of its Arguments section become this form.
+
+62
+00:05:25,300 --> 00:05:30,222
+Change a value here and it's written into the script on submit.
+
+63
+00:05:30,222 --> 00:05:35,300
+The arguments are also saved with the job, to compare runs later.
+
+64
+00:05:39,300 --> 00:05:44,115
+The profile picks the cluster and the sbatch arguments: partition, GPUs, time.
+
+65
+00:05:44,115 --> 00:05:46,954
+Same script, another profile, another cluster.
+
+66
+00:05:46,954 --> 00:05:49,300
+Nothing to copy, nothing to reinstall.
+
+67
+00:05:57,300 --> 00:05:57,857
+Submit.
+
+68
+00:05:57,857 --> 00:06:04,059
+bujang sends the job folder to the cluster, runs sbatch on the login node, and
+
+69
+00:06:04,059 --> 00:06:05,331
+follows the job.
+
+70
+00:06:05,331 --> 00:06:07,717
+The log streams while it runs.
+
+71
+00:06:15,300 --> 00:06:19,830
+Now real training: MNIST, from the bujang example repository.
+
+72
+00:06:19,830 --> 00:06:24,953
+Set the epochs and the learning rate, and give it an experiment name.
+
+73
+00:06:24,953 --> 00:06:30,300
+Every run of the sweep is grouped under it, whatever cluster it runs on.
+
+74
+00:06:37,300 --> 00:06:42,104
+For the next values, rerun the job and change one argument.
+
+75
+00:06:42,104 --> 00:06:44,383
+Three runs in a few seconds.
+
+76
+00:06:49,300 --> 00:06:54,143
+A classic problem: on many clusters, compute nodes have no internet.
+
+77
+00:06:54,143 --> 00:06:57,633
+The job can't pip install, or download a dataset.
+
+78
+00:07:01,300 --> 00:07:03,012
+A pipeline solves it.
+
+79
+00:07:03,012 --> 00:07:09,371
+The first step does the setup where there is internet: here on lynx, a CPU job
+
+80
+00:07:09,371 --> 00:07:13,121
+going through a SOCKS proxy to the login node.
+
+81
+00:07:13,121 --> 00:07:19,235
+The training job waits in the GPU queue, held, and starts only if the setup
+
+82
+00:07:19,235 --> 00:07:20,050
+succeeded.
+
+83
+00:07:26,300 --> 00:07:31,717
+On trillium, the setup runs over ssh on the data mover node instead.
+
+84
+00:07:36,300 --> 00:07:42,420
+Pipelines also fan out and back in: one preparation, three training branches, one
+
+85
+00:07:42,420 --> 00:07:42,948
+report.
+
+86
+00:07:42,948 --> 00:07:49,143
+With a learning rate of zero, one branch fails, and you see exactly what that does
+
+87
+00:07:49,143 --> 00:07:50,050
+to the rest.
+
+88
+00:07:58,300 --> 00:08:04,024
+And everything else you'd expect: jobs on a schedule, job arrays, cancel, rerun,
+
+89
+00:08:04,024 --> 00:08:05,383
+release a held job.
+
+90
+00:08:15,300 --> 00:08:16,978
+Back to the MNIST run.
+
+91
+00:08:16,978 --> 00:08:23,230
+The Overview tab already plots the loss, the accuracy, the throughput, and the GPU
+
+92
+00:08:23,230 --> 00:08:24,450
+load and memory.
+
+93
+00:08:24,450 --> 00:08:26,967
+I didn't write any plotting code.
+
+94
+00:08:33,300 --> 00:08:39,436
+This is all it takes in the training script: setup_jsonl, then one event call per
+
+95
+00:08:39,436 --> 00:08:39,815
+step.
+
+96
+00:08:39,815 --> 00:08:45,952
+It writes JSON lines to the job's output folder, using the standard library only.
+
+97
+00:08:45,952 --> 00:08:48,300
+The GPU sampling comes with it.
+
+98
+00:08:55,300 --> 00:08:56,664
+Logs are searchable.
+
+99
+00:08:56,664 --> 00:09:02,118
+When something crashes, search for the error instead of scrolling a ten thousand
+
+100
+00:09:02,118 --> 00:09:02,800
+line file.
+
+101
+00:09:07,300 --> 00:09:13,270
+Everything is a folder on my laptop: the script as it was submitted, its arguments,
+
+102
+00:09:13,270 --> 00:09:16,650
+the logs, the Slurm accounting and the outputs.
+
+103
+00:09:16,650 --> 00:09:18,089
+Scratch gets purged.
+
+104
+00:09:18,089 --> 00:09:19,383
+This copy doesn't.
+
+105
+00:09:27,300 --> 00:09:32,805
+Next to it, views made of symlinks: by cluster, by experiment, by group.
+
+106
+00:09:32,805 --> 00:09:35,633
+Plain folders that any tool can open.
+
+107
+00:09:42,300 --> 00:09:48,976
+The experiment page puts the runs of the sweep side by side, from every cluster at
+
+108
+00:09:48,976 --> 00:09:49,383
+once.
+
+109
+00:10:00,300 --> 00:10:02,103
+You choose the charts.
+
+110
+00:10:02,103 --> 00:10:05,300
+The layout is saved for the next sweep.
+
+111
+00:10:12,300 --> 00:10:18,550
+Any HTML report or image the job writes to its output shows up here too.
+
+112
+00:10:22,300 --> 00:10:28,579
+And when an experiment is over, the janitor archives it and cleans up the cluster
+
+113
+00:10:28,579 --> 00:10:28,967
+side.
+
+114
+00:10:37,300 --> 00:10:40,641
+Most of us already have a research repository.
+
+115
+00:10:40,641 --> 00:10:45,217
+Here's one: a training script, a model, and no bujang anywhere.
+
+116
+00:10:47,300 --> 00:10:50,860
+Register it as a project: a name and the path.
+
+117
+00:10:50,860 --> 00:10:57,050
+bujang makes one folder in the repo, called bujang, and keeps everything for the
+
+118
+00:10:57,050 --> 00:10:58,133
+project there.
+
+119
+00:11:02,300 --> 00:11:07,570
+Links to the jobs, the experiments, and the configuration: profiles, clusters,
+
+120
+00:11:07,570 --> 00:11:08,111
+scripts.
+
+121
+00:11:08,111 --> 00:11:10,949
+The links only make sense on this machine.
+
+122
+00:11:10,949 --> 00:11:14,800
+The configuration is meant to be committed with the code.
+
+123
+00:11:20,300 --> 00:11:23,733
+Let's move the launch script into the repo.
+
+124
+00:11:23,733 --> 00:11:27,805
+Same layout: an Arguments section, then the script.
+
+125
+00:11:27,805 --> 00:11:32,835
+It shows up in the UI right away, as myrepo colon train dot sh.
+
+126
+00:11:32,835 --> 00:11:33,633
+No reload.
+
+127
+00:11:42,300 --> 00:11:46,095
+Then the instrumentation, in the existing training loop.
+
+128
+00:11:46,095 --> 00:11:47,722
+The diff is three lines.
+
+129
+00:11:47,722 --> 00:11:52,737
+In the job, pip install bujang with no dependencies: it doesn't touch your
+
+130
+00:11:52,737 --> 00:11:53,550
+environment.
+
+131
+00:12:00,300 --> 00:12:02,862
+Profiles can live in the repo too.
+
+132
+00:12:02,862 --> 00:12:07,383
+A collaborator who clones it gets the same resource choices.
+
+133
+00:12:12,300 --> 00:12:14,608
+Submit with the project selected.
+
+134
+00:12:14,608 --> 00:12:20,132
+The runs show up inside the repository, grouped by experiment, and you open the
+
+135
+00:12:20,132 --> 00:12:22,300
+results right from your editor.
+
+136
+00:12:32,300 --> 00:12:35,203
+Each run records the commit it used.
+
+137
+00:12:35,203 --> 00:12:39,800
+A result always points back to the code that produced it.
+
+138
+00:12:42,300 --> 00:12:46,883
+Add bujang slash jobs to your gitignore, and commit the rest.
+
+139
+00:12:52,300 --> 00:12:58,334
+A colleague clones the repo, registers it on their own bujang, and runs the same
+
+140
+00:12:58,334 --> 00:13:01,050
+script on their own cluster account.
+
+141
+00:13:10,300 --> 00:13:12,671
+bujang has a built-in MCP server.
+
+142
+00:13:12,671 --> 00:13:15,257
+One command connects a coding agent.
+
+143
+00:13:15,257 --> 00:13:16,550
+Here, Claude Code.
+
+144
+00:13:22,300 --> 00:13:28,693
+From inside the project, I ask: run a learning rate sweep of train.sh on lynx,
+
+145
+00:13:28,693 --> 00:13:32,300
+three values, and tell me which one is best.
+
+146
+00:13:34,300 --> 00:13:37,326
+On the right, the Agent Activity page.
+
+147
+00:13:37,326 --> 00:13:39,874
+The agent writes its plan first.
+
+148
+00:13:39,874 --> 00:13:44,174
+It finds the project and uses its script and profiles.
+
+149
+00:13:44,174 --> 00:13:50,624
+It knows that lynx has no internet on the compute nodes, so it plans a setup step
+
+150
+00:13:50,624 --> 00:13:52,217
+before the training.
+
+151
+00:14:04,300 --> 00:14:10,157
+Its jobs are ordinary jobs: tagged with the project, grouped in an experiment, and
+
+152
+00:14:10,157 --> 00:14:11,800
+visible like any other.
+
+153
+00:14:18,300 --> 00:14:24,002
+When the jobs finish, it reads their data and writes down what it found.
+
+154
+00:14:24,002 --> 00:14:27,883
+And it never sees a secret, only the placeholder.
+
+155
+00:14:38,300 --> 00:14:43,300
+Anything it did, I can cancel or rerun from the same page.
+
+156
+00:14:46,300 --> 00:14:52,692
+To recap: one install, your own ssh, jobs on every cluster from one place, results
+
+157
+00:14:52,692 --> 00:14:58,383
+on your laptop and in your repository, and an agent for the routine part.
+
+158
+00:15:06,300 --> 00:15:11,065
+The docs, the source and the example repository are linked below.
+
+159
+00:15:11,065 --> 00:15:14,217
+Start with hello world on your own cluster.
+
+160
+00:15:20,300 --> 00:15:26,633
+If your cluster isn't covered yet, the Mila plugin is a good model to write one.
+
+161
+00:15:26,633 --> 00:15:28,217
+Thanks for watching.

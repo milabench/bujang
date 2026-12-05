@@ -1,4 +1,4 @@
-"""Rewrite code and job scripts written for an older bujang: ``bujang migrate <paths>``.
+"""Rewrite code and job scripts written for an older bujang: ``bujang migrate code <paths>``.
 
 * `base`: the engine (`Rule`, `migrate_text` for one file, `migrate` for files and folders)
 * `python`: the helpers of the rules for Python code (renamed modules, calls, imported names)

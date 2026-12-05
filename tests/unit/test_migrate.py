@@ -98,17 +98,17 @@ def test_files_and_cli(tmp_path, capsys):
         str(tmp_path / "jobs" / "run.sh"),
     ]
     # a diff, nothing written
-    assert main(["migrate", str(tmp_path), "--check"]) == 1
+    assert main(["migrate", "code", str(tmp_path), "--check"]) == 1
     out = capsys.readouterr().out
     assert "+export BUJANG_JOB_LABEL" in out and "2 file(s) to rewrite" in out
     assert "JR_JOB_LABEL" in (tmp_path / "jobs" / "run.sh").read_text()
 
-    assert main(["migrate", str(tmp_path), "--write"]) == 0
+    assert main(["migrate", "code", str(tmp_path), "--write"]) == 0
     assert "JR_" not in (tmp_path / "jobs" / "launcher").read_text()
-    assert main(["migrate", str(tmp_path), "--check"]) == 0
+    assert main(["migrate", "code", str(tmp_path), "--check"]) == 0
     assert (tmp_path / ".venv" / "x.py").read_text() == "import bujang.logs\n"
 
-    assert main(["migrate", "--list"]) == 0
+    assert main(["migrate", "code", "--list"]) == 0
     out = capsys.readouterr().out
     assert "0.1.25: The JR_ names" in out and "    auto    JR_* names are BUJANG_* names" in out
     assert out.rstrip().endswith("(none yet)") or "unreleased:" in out
@@ -143,3 +143,30 @@ def test_helpers():
     script = "  source old.sh\necho $OLD_A ${OLD_B} $OLD_AB\n"
     assert migrate_text(script, "run", rules).new == "echo $NEW_A ${NEW_B} $OLD_AB\n"
     assert all(isinstance(r.pattern, re.Pattern) for r in rules)
+
+
+def test_db(tmp_path, capsys, monkeypatch):
+    """bujang migrate db: what an older state.db needs, applied with --write (the index left to the server)"""
+    import sqlite3
+
+    from bujang.server.state import StateDB
+
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("BUJANG_LOCAL_CACHE", str(cache))
+    StateDB(str(cache / "state.db")).close_all()
+    db = sqlite3.connect(cache / "state.db")
+    db.execute("ALTER TABLE task_runs DROP COLUMN bytes_in")
+    db.execute("INSERT INTO kv (key, value) VALUES ('index_version', '0') ON CONFLICT(key) DO UPDATE SET value='0'")
+    db.commit()
+    db.close()
+
+    assert main(["migrate", "db", "--check"]) == 1
+    out = capsys.readouterr().out
+    assert "needs m001_task_runs_bytes" in out and "needs index_version (done by the server" in out
+
+    assert main(["migrate", "db", "--write"]) == 0
+    out = capsys.readouterr().out
+    assert "migrated (m001_task_runs_bytes)" in out and "m001" not in out.split("migrated")[1].split("\n", 1)[1]
+    # the index is the server's: its rebuild is still pending
+    assert main(["migrate", "db", "--check"]) == 1
+    assert "needs m001" not in capsys.readouterr().out

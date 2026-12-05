@@ -91,8 +91,8 @@ references to the projects it came from). New settings go in the table of `docs/
 * Renaming or removing what job scripts or user code use (a `BUJANG_*` variable, a module or function of
   `bujang.instrumentation`, ...) comes with its rules in `bujang/migrate/versions/unreleased.py`
   (helpers of `bujang/migrate/python.py` and `bash.py`: automatic when a regex rewrite is safe, a hint
-  otherwise) and a test in `tests/unit/test_migrate.py`. No compatibility aliases: `bujang migrate` is
-  how users move to the new version. A release turns `unreleased.py` into `v<version>.py`
+  otherwise) and a test in `tests/unit/test_migrate.py`. No compatibility aliases: `bujang migrate code`
+  is how users move to the new version. A release turns `unreleased.py` into `v<version>.py`
   (docs/DEVELOPMENT.md).
 
 ## Mistakes made before (do not repeat)

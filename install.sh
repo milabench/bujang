@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# bujang installer: installs bujang and runs it as a systemd user service, kept up to date.
+# bujang installer: installs bujang and runs it as a user service, kept up to date
+# (systemd on Linux, a launchd agent in ~/Library/LaunchAgents on macOS).
 #
 #   curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash
 #   curl -LsSf https://raw.githubusercontent.com/milabench/bujang/main/install.sh | bash -s -- --extras mila --port 8765
@@ -10,7 +11,7 @@
 #   3. `bujang init` with a job folder, the first time only
 #   4. `bujang service serve`: ~/.config/systemd/user/bujang.service, enabled and started
 #   5. `bujang service auto-update`: a daily timer running `bujang service update`
-#   6. `loginctl enable-linger`, so the service keeps running after you log out
+#   6. `loginctl enable-linger`, so the service keeps running after you log out (Linux only)
 #
 # Safe to re-run: upgrades bujang, rewrites the units, keeps the config, the job folder and the secrets.
 # Remove everything: install.sh --uninstall (the job folder and ~/.config/bujang stay).
@@ -45,8 +46,9 @@ usage: install.sh [options]
   --job-folder PATH    job folder for \`bujang init\` (first install: ~/bujang/jobs)
   --fake-slurm         also serve the fake slurm API (clusters with \`ssh: local\`)
   --on-calendar WHEN   when to check for updates, systemd OnCalendar= ($ON_CALENDAR)
+                       (macOS: hourly, daily, weekly, HH:MM or 'Sun 04:00')
   --no-auto-update     no update timer (remove an existing one)
-  --no-linger          do not enable lingering (the service stops at logout)
+  --no-linger          do not enable lingering (the service stops at logout; Linux only)
   --uninstall          stop and remove the units and the bujang tool
 USAGE
 }
@@ -72,9 +74,22 @@ done
 # ── Pre-flight ────────────────────────────────────────────
 
 [ "$(id -u)" -ne 0 ] || fail "run it as the user who submits the jobs, not root: bujang uses your ssh config and keys"
-command -v systemctl >/dev/null || fail "systemctl not found: bujang runs as a systemd user service (run \`bujang serve\` by hand instead)"
-systemctl --user show-environment >/dev/null 2>&1 \
-    || fail "no systemd user manager for $(id -un) (an ssh session without one? try: loginctl enable-linger $(id -un))"
+if [ "$(uname -s)" = Darwin ]; then
+    MACOS=true
+    LINGER=false
+    command -v launchctl >/dev/null || fail "launchctl not found"
+    launchctl print "gui/$(id -u)" >/dev/null 2>&1 \
+        || fail "no GUI session for $(id -un): log in on the Mac (screen sharing works), launchd user agents need it"
+    case "$ON_CALENDAR" in
+        hourly|daily|weekly|*:*) ;;
+        *) fail "--on-calendar $ON_CALENDAR: on macOS use hourly, daily, weekly, HH:MM or 'Sun 04:00'" ;;
+    esac
+else
+    MACOS=false
+    command -v systemctl >/dev/null || fail "systemctl not found: bujang runs as a systemd user service (run \`bujang serve\` by hand instead)"
+    systemctl --user show-environment >/dev/null 2>&1 \
+        || fail "no systemd user manager for $(id -un) (an ssh session without one? try: loginctl enable-linger $(id -un))"
+fi
 
 USER_PATH="$PATH"
 export PATH="$HOME/.local/bin:$PATH"
@@ -162,9 +177,16 @@ echo ""
 echo "  Useful commands:"
 echo "    bujang service status                  # versions, units, next update"
 echo "    bujang service update                  # update now"
+if $MACOS; then
+echo "    launchctl kickstart -k gui/$(id -u)/bujang   # restart        "
+echo "    tail -f ~/Library/Logs/bujang/bujang.log                    # server logs"
+echo "    cat ~/Library/Logs/bujang/bujang-update.log                 # update logs"
+echo "    (a LaunchAgent runs while you are logged in on the Mac)"
+else
 echo "    systemctl --user restart bujang        # restart"
 echo "    journalctl --user -u bujang -f         # server logs"
 echo "    journalctl --user -u bujang-update     # update logs"
+fi
 echo "    bujang ssh install && bujang ssh test  # set up the clusters"
 echo "    claude mcp add --transport http bujang http://$URL_HOST:$PORT/mcp"
 case ":$USER_PATH:" in

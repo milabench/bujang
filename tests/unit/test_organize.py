@@ -351,7 +351,7 @@ def test_mcp_tools_send_the_experiment(monkeypatch):
     monkeypatch.setattr(mcp_server, "_profiles", lambda cluster, tool=None: [{"name": "cpu", "sbatch_args": ["-c1"]}])
     reason = "a test of the experiment field"
     mcp_server.submit_job(cluster="alpha", reason=reason, script="x", profile="cpu", experiment="e1")
-    mcp_server.run_pipeline(reason=reason, definition={"type": "job"}, experiment="e1")
+    mcp_server.run_pipeline(reason=reason, definition={"type": "job", "script": "x.sh"}, experiment="e1")
     assert sent[0] == ("/submit", {"cluster": "alpha", "script": "x", "sbatch_args": ["-c1"], "experiment": "e1"})
     assert sent[1][1]["experiment"] == "e1"
 

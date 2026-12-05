@@ -31,6 +31,7 @@ from datetime import datetime
 
 import yaml
 
+from .. import names as N
 from .. import sshcheck
 from ..config import BujangConfig
 from ..errors import BujangError
@@ -1715,7 +1716,7 @@ class Bujang:
             # its id and its Slurm name
             script_content, label = resolve_label(data.get("script", ""), data.get("label"))
             jr_job_id = S.generate_unique_job_name(data)
-            job_name = data.get("job_name") or jr_job_id
+            job_name = N.id_part(data["job_name"]) if data.get("job_name") else jr_job_id
             remote_dir = f"{self.remote_folder()}/{jr_job_id}"
             remote_script = f"{remote_dir}/script.sbatch"
 
@@ -2775,6 +2776,11 @@ class Bujang:
             try:
                 S.check_placeholders(body.get("script", ""))
                 _check_experiment(body.get("experiment"))
+                N.check_job_name(body.get("job_name"))
+                N.check_line(body.get("label"), "label")
+                N.check_sbatch_args(body.get("sbatch_args"))
+                if body.get("cluster") is not None:
+                    N.check_name(body.get("cluster"), "cluster")
                 # a script of a project (<project>:<name>) tags the job with it
                 if not body.get("project") and split_scope(body.get("template") or "")[0]:
                     body = {**body, "project": split_scope(body["template"])[0]}
@@ -2995,6 +3001,10 @@ class Bujang:
 
             if not template_name:
                 return {"error": "Template name is required"}, 400
+            try:
+                N.check_ref(template_name, "template name", (".sh", ".sbatch", ".bash"))
+            except ValueError as e:
+                return {"error": str(e)}, 400
 
             if not content:
                 return {"error": "Template content is required"}, 400
@@ -3096,6 +3106,17 @@ class Bujang:
 
             if not profile_name:
                 return {"error": "Profile name is required"}, 400
+            try:
+                if not isinstance(profile_name, str) or profile_name.count(":") > 1:
+                    raise ValueError(f"profile name {profile_name!r}: expected <name> or <project>:<name>")
+                N.check_name(split_scope(profile_name)[1], "profile name")
+                N.check_sbatch_args(sbatch_args)
+                if cluster is not None:
+                    N.check_name(cluster, "cluster")
+                    if cluster not in self.clusters:
+                        raise ValueError(f"cluster {cluster!r}: unknown ({', '.join(sorted(self.clusters))})")
+            except ValueError as e:
+                return {"error": str(e)}, 400
 
             # <project>:<name>: the profiles.yaml of the project
             project, bare = split_scope(profile_name)
@@ -3795,6 +3816,14 @@ class Bujang:
         try:
             data = body
             pipeline_name = data.get("name")
+            try:
+                N.check_pipeline_name(pipeline_name)
+                description = data.get("description")
+                if description is not None and (not isinstance(description, str) or len(description) > 5000):
+                    raise ValueError("description: text, 5000 characters at most")
+                N.check_pipeline(data.get("definition"))
+            except ValueError as e:
+                return {"error": str(e)}, 400
 
             with open(self.templates.pipeline_save_path(pipeline_name), "w") as fp:
                 json.dump(data, fp, indent=2)
@@ -3940,6 +3969,7 @@ class Bujang:
         try:
             _check_experiment(experiment)
             self._check_project(project)
+            N.check_pipeline(definition)
         except ValueError as e:
             return {"error": str(e)}, 400
         # context: reserved for values shared by the jobs of the run
@@ -3948,7 +3978,8 @@ class Bujang:
             if not isinstance(pipeline, Pipeline):
                 pipeline = Pipeline(definition.get("name", "pipeline"), pipeline)
 
-            pipeline.job_id = S.generate_unique_job_name({"job_name": pipeline.name})
+            # the run id names its folders: [A-Za-z0-9._-] whatever the pipeline is called
+            pipeline.job_id = S.generate_unique_job_name({"job_name": N.id_part(pipeline.name, "pipeline")})
             pipeline.template = template
             pipeline.experiment = experiment or None
             pipeline.project = project or None

@@ -26,6 +26,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toaster } from '../toast';
 import { Tooltip } from '../components/tooltip';
 import { MonacoEditor } from '../components/MonacoEditor';
+import { CLIP, ClipText } from '../components/ClipText';
 import {
     getScheduledJobs,
     deleteScheduledJob,
@@ -93,11 +94,11 @@ const RunHistory: React.FC<{ jobId: number }> = ({ jobId }) => {
                             {r.jr_job_id && r.slurm_job_id ? (
                                 <Link asChild colorPalette="blue">
                                     <RouterLink to={paths.jobLogs(r.slurm_job_id, r.jr_job_id)}>
-                                        {r.jr_job_id}
+                                        <ClipText text={r.jr_job_id} maxW={CLIP.id} />
                                     </RouterLink>
                                 </Link>
                             ) : (
-                                r.jr_job_id || '—'
+                                <ClipText text={r.jr_job_id || '—'} maxW={CLIP.id} />
                             )}
                         </Table.Cell>
                         <Table.Cell>
@@ -546,7 +547,7 @@ export const ScheduledJobsView: React.FC = () => {
                                         </Table.Cell>
                                         <Table.Cell fontWeight="medium">
                                             <HStack gap={2}>
-                                                <Text>{job.name}</Text>
+                                                <ClipText text={job.name} maxW={CLIP.name} />
                                                 {job.outdated && (
                                                     <Tooltip content={`Template "${job.source_template}" has changed since this job's script was loaded.`} showArrow>
                                                         <Badge colorPalette="orange" variant="solid">Outdated</Badge>

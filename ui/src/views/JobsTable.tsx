@@ -36,6 +36,7 @@ import {
 } from 'react-icons/lu';
 import { useBujangPaths } from '../context';
 import { Tooltip } from '../components/tooltip';
+import { CLIP, ClipText } from '../components/ClipText';
 import { JobImportantStar } from './JobMarks';
 import { AgentBadge } from './AgentActivityView';
 import { COMPACT_ROWS, NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
@@ -708,25 +709,27 @@ const JobRowView: React.FC<{
                 </Text>
             </HStack>
         </Table.Cell>
-        {/* the id shrinks with the window, then is clipped (the full id in the tooltip) */}
-        <Table.Cell maxW="clamp(6ch, 14vw, 36ch)">
-            <Text
+        {/* ids and names shrink with the window, then are clipped (the full text on hover): a long one
+            never pushes the table past the screen */}
+        <Table.Cell>
+            <ClipText
+                text={row.jrJobId}
+                maxW={CLIP.id}
                 fontFamily="mono"
                 fontSize="clamp(0.65rem, 0.8vw, 0.875rem)"
                 color="var(--color-text-muted)"
-                truncate
-                title={row.jrJobId ?? undefined}
-            >
-                {row.jrJobId}
-            </Text>
+            />
         </Table.Cell>
         <Table.Cell>
-            <HStack gap={2} flexWrap="wrap">
+            <HStack gap={2} flexWrap="wrap" maxW={CLIP.name}>
                 {/* the name opens the logs (away from cancel at the end of the row: no misclick) */}
-                <Link to={logsPath} title="View Logs">
-                    <Text color="var(--color-text)" _hover={{ textDecoration: 'underline', color: 'var(--color-link, var(--color-primary))' }}>
-                        {row.name}
-                    </Text>
+                <Link to={logsPath} title={`View Logs: ${row.name}`} style={{ minWidth: 0, maxWidth: '100%' }}>
+                    <ClipText
+                        text={row.name}
+                        maxW={CLIP.name}
+                        color="var(--color-text)"
+                        _hover={{ textDecoration: 'underline', color: 'var(--color-link, var(--color-primary))' }}
+                    />
                 </Link>
                 {row.groups.map((g) => (
                     <Badge
@@ -737,8 +740,9 @@ const JobRowView: React.FC<{
                         cursor="pointer"
                         title={`Only the jobs of the group ${g}`}
                         onClick={() => onGroup(g)}
+                        maxW={CLIP.badge}
                     >
-                        {g}
+                        <ClipText text={g} maxW="100%" />
                     </Badge>
                 ))}
             </HStack>
@@ -747,11 +751,9 @@ const JobRowView: React.FC<{
             {row.pipeline && pipelinePath && (
                 <Tooltip content={`Open the run ${row.pipeline.run_id} of the pipeline ${row.pipeline.name}`} showArrow>
                     <Link to={pipelinePath}>
-                        <Badge size="sm" variant="subtle" colorPalette="blue">
-                            <LuWorkflow />
-                            <Text as="span" fontFamily="mono">
-                                {row.pipeline.run_id}
-                            </Text>
+                        <Badge size="sm" variant="subtle" colorPalette="blue" maxW={CLIP.id}>
+                            <LuWorkflow style={{ flexShrink: 0 }} />
+                            <ClipText text={row.pipeline.run_id} maxW="100%" fontFamily="mono" title={undefined} />
                         </Badge>
                     </Link>
                 </Tooltip>
@@ -764,15 +766,13 @@ const JobRowView: React.FC<{
             </HStack>
         </Table.Cell>
         <Table.Cell>
-            <Text color="var(--color-text)" fontSize="sm">
-                {row.cluster}
-            </Text>
+            <ClipText text={row.cluster} maxW={CLIP.short} color="var(--color-text)" fontSize="sm" />
         </Table.Cell>
         <Table.Cell>
-            <Text color="var(--color-text)">{row.partition}</Text>
+            <ClipText text={row.partition} maxW={CLIP.short} color="var(--color-text)" />
         </Table.Cell>
         <Table.Cell>
-            <Text color="var(--color-text)">{row.user}</Text>
+            <ClipText text={row.user} maxW={CLIP.short} color="var(--color-text)" />
         </Table.Cell>
         <Table.Cell>
             <Text color="var(--color-text)">{row.timeLimit}</Text>

@@ -8,6 +8,7 @@ import shlex
 from dataclasses import dataclass, field
 
 from ..constant import AFTER_OK
+from ..names import id_part
 from .slurm import _after_header, _block, restore_placeholders
 
 #
@@ -88,7 +89,7 @@ def _with_pipeline_env(script, pipeline, job, log):
     env = (
         "# --- jobrunner pipeline ---\n"
         f"export BUJANG_PIPELINE_ID={pipeline.job_id}\n"
-        f"export BUJANG_PIPELINE_NAME={pipeline.name}\n"
+        f"export BUJANG_PIPELINE_NAME={shlex.quote(str(pipeline.name))}\n"
         f"export BUJANG_PIPELINE_STEP={job.step}\n"
         f'export BUJANG_PIPELINE_LOG="$(eval echo {log})"\n'
         'echo "$(date -Is) [$BUJANG_PIPELINE_STEP] started on $(hostname -s)${SLURM_JOB_ID:+ (slurm $SLURM_JOB_ID)}"'
@@ -373,7 +374,9 @@ class Job(JobNode):
         # the label, resolved with the arguments of this step (its env applied): the submission
         # finds it in the script. The job name (id prefix, Slurm name) is the run and the script
         script, label = resolve_label(script, self.label or self.parent_label)
-        job_name = f"{pipeline.name}.{os.path.splitext(self.script)[0]}"
+        # only [A-Za-z0-9._-]: "mila/mnist" or "myrepo:mila/train.sh" would make nested / odd folders
+        stem = os.path.splitext(self.script.rpartition(":")[2].rpartition("/")[2])[0]
+        job_name = f"{id_part(pipeline.name, 'pipeline', 40)}.{id_part(stem, 'step', 23)}"
 
         if self.executor == "ssh":
             hosts = profile.get("hosts") or []

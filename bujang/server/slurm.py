@@ -27,6 +27,8 @@ from dataclasses import dataclass
 
 import yaml
 
+from ..names import id_part
+
 # `ssh` of a cluster that is this machine (no ssh, the fake slurm)
 LOCAL = "local"
 
@@ -158,12 +160,13 @@ def generate_unique_job_name(job_data=None, from_job_id=None):
     unique_id = str(uuid.uuid4())[:8]
 
     if from_job_id is not None:
-        return f"{from_job_id[:-9]}_{unique_id}"
+        return f"{id_part(from_job_id[:-9])}_{unique_id}"
 
     if job_data is not None:
-        # If a job name is provided, use that and add a unique identifier
+        # If a job name is provided, use that and add a unique identifier. The id names folders (here and
+        # on the cluster) and goes in shell commands: whatever the name, only [A-Za-z0-9._-]
         if job_name := job_data.get("job_name", None):
-            return f"{job_name}_{unique_id}"
+            return f"{id_part(job_name)}_{unique_id}"
 
     return unique_id
 

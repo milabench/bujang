@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Tooltip } from '../components/tooltip'
+import { CLIP, ClipText } from '../components/ClipText'
 import {
     Box,
     Heading,
@@ -348,7 +349,7 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                         <Table.Cell pl={`${12 + row.depth * 20}px`} whiteSpace="nowrap">
                                             {indent}
                                             <Badge size="sm" variant="outline" mr={2} textTransform="capitalize">{row.node.type}</Badge>
-                                            <Text as="span" fontWeight="semibold" fontSize="sm">{row.node.name}</Text>
+                                            <ClipText as="span" display="inline-block" verticalAlign="bottom" text={row.node.name} maxW={CLIP.name} fontWeight="semibold" fontSize="sm" />
                                         </Table.Cell>
                                         <Table.Cell colSpan={sweepKeys.length > 0 ? 4 : 3} fontSize="xs" color="var(--color-text-muted)">
                                             {groupSummary(row.steps)}
@@ -397,7 +398,9 @@ const PipelineRunProgress: React.FC<{ runId: string }> = ({ runId }) => {
                                         <Badge colorPalette={stepStateColor(step.state)}>{step.state || 'UNKNOWN'}</Badge>
                                     </Table.Cell>
                                     <Table.Cell fontFamily="mono" fontSize="xs" color="var(--color-text-muted)">
-                                        <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>{step.job_id}</JobLogsLink>
+                                        <JobLogsLink jobId={step.job_id} slurmJobId={step.executor === 'ssh' ? null : step.slurm_jobid}>
+                                            <ClipText text={step.job_id} maxW={CLIP.id} />
+                                        </JobLogsLink>
                                     </Table.Cell>
                                 </Table.Row>
                             );
@@ -715,7 +718,9 @@ export const PipelinesView: React.FC = () => {
                                                 >
                                                     <Table.Cell fontWeight="semibold">
                                                         <Link asChild color="var(--color-text)">
-                                                            <RouterLink to={paths.pipelineDetails(name)} onClick={(e) => e.stopPropagation()}>{name}</RouterLink>
+                                                            <RouterLink to={paths.pipelineDetails(name)} onClick={(e) => e.stopPropagation()}>
+                                                                <ClipText text={name} maxW={CLIP.name} />
+                                                            </RouterLink>
                                                         </Link>
                                                     </Table.Cell>
                                                     <Table.Cell textAlign="end" px={4}>

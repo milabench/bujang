@@ -159,7 +159,10 @@ def test_short_replies(monkeypatch):
     )
     out = mcp_server.submit_job(cluster="alpha", reason=reason, script="x", sbatch_args=["-c1"])
     assert set(out) == {"jr_job_id", "job_id", "ui"}
-    assert mcp_server.run_pipeline(reason=reason, definition={"type": "job"}) == {"run_id": "r", "name": "p"}
+    assert mcp_server.run_pipeline(reason=reason, definition={"type": "job", "script": "x.sh"}) == {
+        "run_id": "r",
+        "name": "p",
+    }
 
     def get(path, tool, **kw):
         assert path == "/pipeline/runs/r"

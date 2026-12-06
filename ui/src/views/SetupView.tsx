@@ -569,7 +569,7 @@ export const SetupView: React.FC = () => {
         switch (current) {
             case 'welcome': return <WelcomeStep info={info} />;
             case 'folders': return <FoldersCard info={info} />;
-            case 'ssh': return <SshCard info={info} />;
+            case 'ssh': return <SshCard info={info} testOne />;
             case 'connect': return <ConnectStep connections={connections} isLoading={connectionsLoading} />;
             case 'first-job': return <FirstJobStep info={info} jobCount={jobs?.length} />;
             case 'secrets': return <SecretsCard writable={info.writable} />;

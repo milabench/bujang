@@ -494,10 +494,21 @@ The built-in validators:
 
 | Check | Severity | Finds |
 | --- | --- | --- |
-| `log-errors` | error | log records at error or critical level, or with an exception |
+| `log-errors` | error | log records at error or critical level, or with an exception; the same error on several ranks is one issue naming the rank where it happened first |
 | `non-finite` | error | NaN or infinite values in an event's data (a diverged loss) |
-| `stalled` | warning | no new event for 20 min |
-| `gpu-idle` | warning | every GPU idle for 10 min after being busy |
+| `stalled` | warning | no training event for 20 min, or 3 times the longest gap seen between two (log records and instrument samples do not count) |
+| `hung` | warning | the GPUs busy but no training event for as long: a collective waiting forever (NCCL keeps the GPUs at 100%) |
+| `gpu-idle` | warning | every GPU idle for 10 min after being busy, or some of them while the others work |
+| `gpu-imbalance` | warning | a GPU's mean load over 5 min 40 points under the busiest one |
+| `gpu-limits` | warning | a GPU's memory 98% full, or at 87 °C or more |
+| `dataloader-bound` | warning | the loop waits for its batches more than 25% of the time (`TimedIterator` spans) |
+| `rate-drop` | warning | the throughput of a window of batches under 70% of the best window |
+| `straggler` | warning | a rank waits for its data much more than the others (the `timing` events of every rank) |
+| `restarts` | warning | the run went back to its first step (no checkpoint resumed), or started over 3 times |
+
+The rank of a record is `data.rank` (`static={"rank": rank}`), else the `.<rank>.jsonl` of its file
+(`rank_of`). The progress checks need training events while the run goes: a job writing only at the end
+of long epochs should write a `progress` event every few minutes.
 
 ```python
 from bujang.instrumentation.validation import Validation

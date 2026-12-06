@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import contextvars
 import dataclasses
+import functools
 import json
 import logging
 import mimetypes
@@ -36,6 +37,7 @@ from .. import sshcheck
 from ..config import BujangConfig
 from ..errors import BujangError
 from ..instrumentation import reader as D
+from ..instrumentation.reader import live as live_data
 from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
 from ..organizer.projects import PROJECT_FILE, ProjectsOrganizer
@@ -278,6 +280,8 @@ class Bujang:
         self._in_git: bool | None = None
         # schema of the data files of the artifact folders (GET /jobs/<jr>/data)
         self.data_schemas = D.SchemaCache()
+        # the JSON lines files kept parsed in memory, read as they grow (the data_tail_reader setting)
+        self._live_data: live_data.LiveData | None = None
         # the data processors of the plugins, tried before the JSONL one (Plugin.data_processors)
         self.data_processors = data_processors(self.config_sources.plugins)
         self.scheduled = ScheduledJobs(self)
@@ -3445,6 +3449,41 @@ class Bujang:
         job_dir, roots = self._artifact_roots(jr_job_id)
         return D.list_files(job_dir, roots, MAX_ARTIFACTS, self.data_processors)
 
+    def live_data(self) -> live_data.LiveData | None:
+        """The tail reader of the data files when the data_tail_reader setting is on (followed at each call: the
+        settings page turns it on and off without a restart), else None"""
+        if not self.config.data_tail_reader:
+            self._live_data = None
+            return None
+        max_rows = int(self.config.data_tail_max_rows or live_data.MAX_ROWS)
+        if self._live_data is None or self._live_data.max_rows != max_rows:
+            self._live_data = live_data.LiveData(max_rows=max_rows)
+        return self._live_data
+
+    def _file_schema(self, path: str) -> dict:
+        processor = D.processor_for(path, self.data_processors)
+        live = self.live_data()
+        if live is not None and processor is not None and live_data.tails(processor):
+            return live.schema(path, processor)
+        return self.data_schemas.get(path, processor)
+
+    def _rows_options(self, order, limit=None) -> dict | None:
+        """The `latest` and `read` arguments of D.rows for `order` (latest, first, None: the data_rows_latest
+        setting); None when `order` is not one of them"""
+        if order in (None, ""):
+            latest = bool(self.config.data_rows_latest)
+        elif order in ("latest", "first"):
+            latest = order == "latest"
+        else:
+            return None
+        live = self.live_data()
+        read = None
+        if live is not None:
+            # the rows in memory are the last ones of each file: the first ones, or more of them, read the file
+            enough = latest and int(limit or D.files.DEFAULT_ROWS) <= live.max_file_rows
+            read = functools.partial(live.read, complete=not enough)
+        return {"latest": latest, "read": read}
+
     def data_list(self, jr_job_id):
         """The data files of the artifact folders of a job, with their schema: events, fields (cached)"""
         if not _SAFE_ID.fullmatch(jr_job_id or ""):
@@ -3457,7 +3496,7 @@ class Bujang:
         for rel, path in self._data_files(jr_job_id):
             try:
                 stat = os.stat(path)
-                schema = self.data_schemas.get(path, D.processor_for(path, self.data_processors))
+                schema = self._file_schema(path)
             except Exception as err:
                 log.debug("data schema of %s failed", path, exc_info=True)
                 files.append({"path": rel, "error": str(err)})
@@ -3470,14 +3509,17 @@ class Bujang:
             "truncated": len(files) >= MAX_ARTIFACTS,
         }
 
-    def data_rows(self, jr_job_id, files=None, event=None, fields=None, limit=None, require=None, role=None):
+    def data_rows(
+        self, jr_job_id, files=None, event=None, fields=None, limit=None, require=None, role=None, order=None
+    ):
         """The rows of the data files of a job as a JSON array (a Vega-Lite / Altair data url).
 
         `files`: comma separated paths or glob patterns (relative to the job folder, all files when
         absent); `event`: comma separated events to keep; `role`: comma separated roles to keep
         (metric, log, other: `log` for the log view); `fields`: comma separated dotted fields to
         keep; `require`: comma separated dotted fields a row must have; `limit`: the number of rows
-        (default 50000). Each row has `_file` and `_name`.
+        (default 50000); `order`: "latest" (the last `limit` rows) or "first", the data_rows_latest setting when
+        absent. Each row has `_file` and `_name`.
         """
         if not _SAFE_ID.fullmatch(jr_job_id or ""):
             return {"error": "Invalid job id"}, 400
@@ -3485,6 +3527,9 @@ class Bujang:
             limit = int(limit) if limit else None
         except ValueError:
             return {"error": "Invalid limit"}, 400
+        options = self._rows_options(order, limit)
+        if options is None:
+            return {"error": "Invalid order (latest or first)"}, 400
         selected = D.select(self._data_files(jr_job_id), files)
         return D.rows(
             selected,
@@ -3494,6 +3539,7 @@ class Bujang:
             require=require,
             roles=role,
             processors=self.data_processors,
+            **options,
         )
 
     #
@@ -3627,7 +3673,7 @@ class Bujang:
         }
 
     def collection_rows(
-        self, organizer, value, files=None, event=None, fields=None, limit=None, require=None, role=None
+        self, organizer, value, files=None, event=None, fields=None, limit=None, require=None, role=None, order=None
     ):
         """GET /collections/<organizer>/<value>/data/rows: the rows of the data files of its jobs (as GET
         /jobs/<jr>/data/rows, `files` as "<job id>/<path>"), each with `_job`, `_label` and `args`"""
@@ -3635,6 +3681,9 @@ class Bujang:
             limit = int(limit) if limit else None
         except ValueError:
             return {"error": "Invalid limit"}, 400
+        options = self._rows_options(order, limit)
+        if options is None:
+            return {"error": "Invalid order (latest or first)"}, 400
         rows = self._collection_jobs(organizer, value)
         info = {r["jr_job_id"]: (r.get("label"), self._job_arguments(r["folder"])) for r in rows}
         every = [(f"{jr}/{rel}", path) for jr in info for rel, path in self._data_files(jr)]
@@ -3652,6 +3701,7 @@ class Bujang:
             require=of_files(require),
             roles=role,
             processors=self.data_processors,
+            **options,
         )
         for row in out:
             jr = str(row.get("_file") or "").split("/", 1)[0]

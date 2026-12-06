@@ -13,6 +13,7 @@ Where each step runs
   - GPU profiles: only for work that uses the GPU.
 * Prefer existing templates, pipelines and profiles (`list_templates`, `list_pipelines`) over handwritten scripts; write a new one only when none fits.
 * Write training scripts to survive preemption: checkpoint regularly and resume from the latest checkpoint on restart.
+* Before submitting a training script that does not use `bujang.instrumentation`, read `instrumentation_guide` and instrument it: the job page then plots it, and the checks of its JSONL files catch failures while it runs.
 
 Secrets
 * `list_secrets` gives the names of the secrets; use one in a script as `{{ secrets.NAME }}`. You never see a value: outputs show `{{ secrets.NAME }}` in its place. Do not try to print, encode or copy a secret out of a job.

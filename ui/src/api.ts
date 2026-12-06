@@ -619,6 +619,9 @@ export interface JobDataRowsQuery {
     /** only the rows having these fields */
     require?: string[];
     limit?: number;
+    /** which rows when there are more than `limit`: the last ones ('latest') or the first ones; the server's
+     *  data_rows_latest setting when absent */
+    order?: 'latest' | 'first';
 }
 
 const rowsParams = (query: JobDataRowsQuery): URLSearchParams => {
@@ -629,6 +632,7 @@ const rowsParams = (query: JobDataRowsQuery): URLSearchParams => {
     if (query.fields?.length) params.set('fields', query.fields.join(','));
     if (query.require?.length) params.set('require', query.require.join(','));
     if (query.limit) params.set('limit', String(query.limit));
+    if (query.order) params.set('order', query.order);
     return params;
 };
 

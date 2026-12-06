@@ -20,6 +20,10 @@ Events (times in epoch seconds, durations in seconds):
   a lane per worker).
 * ``rate``: the throughput of a batch, ``rate`` items/s between ``start`` and ``end`` (wait included)
 * ``lap``: the code went through a point, ``elapsed`` seconds after the creation of the iterator
+* ``timing``: written by **every** rank at the end of each pass over the loader, on the clock of the CPU (no
+  synchronization): ``batches``, ``items`` (of this rank), ``wait`` (seconds waiting for batches), ``elapsed``
+  (from the start of the pass to the end of its last batch), ``rank``. A rank waiting much more than the others
+  holds them back (the ``straggler`` check of `bujang.instrumentation.validation`).
 """
 
 from __future__ import annotations
@@ -143,6 +147,8 @@ class TimedIterator:
         self._init: tuple[float, float] | None = None
         self._anchor: tuple[Any, float] | None = None
         self._current = None
+        # the end of the body of the last batch, on the clock of the CPU
+        self._last_end: float | None = None
 
     def __getattr__(self, name):
         if name == "loader":  # not set yet (copy, pickle)
@@ -205,6 +211,7 @@ class TimedIterator:
                 start = self._event()
                 yield batch
                 end = self._event()
+                self._last_end = time.time()
                 self._batches.append(_Batch(self.batch_id, size, wait, previous, start, end))
                 previous = end
                 self.batch_id += 1
@@ -244,6 +251,7 @@ class TimedIterator:
     def _push(self, reduce: bool) -> None:
         batches, self._batches = self._batches, []
         init, self._init = self._init, None
+        self._timing(batches)
         sizes = self._sizes(batches, reduce)
         if self.rank != 0:
             return
@@ -273,6 +281,21 @@ class TimedIterator:
                 if batch.wait is not None:
                     self._span(NEXT, *batch.wait, batch=batch.id)
                 self._span(BODY, start, end, batch=batch.id)
+
+    def _timing(self, batches: list[_Batch]) -> None:
+        """The ``timing`` event of this rank for the pass that ends (CPU clock only)"""
+        last_end, self._last_end = self._last_end, None
+        if not batches or self._anchor is None or last_end is None:
+            return
+        wait = sum(b.wait[1] - b.wait[0] for b in batches if b.wait is not None)
+        self._write(
+            "timing",
+            rank=self.rank,
+            batches=len(batches),
+            items=sum(b.size for b in batches),
+            wait=wait,
+            elapsed=last_end - self._anchor[1],
+        )
 
     def _span(self, name: str, start: float, end: float, **values) -> None:
         self._write("span", name=name, start=start, end=end, seconds=end - start, **values)

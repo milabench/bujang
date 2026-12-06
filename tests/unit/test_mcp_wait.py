@@ -128,6 +128,8 @@ def test_job_data(bujang, tmp_path):
     assert {e["event"] for e in file["events"]} >= {"result"}
 
     out = m.job_data("job_a", event="result", fields="name,rate,mem.peak", limit=3)
+    assert out["count"] == 3 and out["truncated"] and [r["name"] for r in out["rows"]] == ["b2", "b3", "b4"]
+    out = m.job_data("job_a", event="result", fields="name,rate,mem.peak", limit=3, order="first")
     assert out["count"] == 3 and out["truncated"]
     assert out["rows"][1]["name"] == "b1" and out["rows"][1]["rate"] == 1.5
     assert out["rows"][1]["mem"] == {"peak": 101} and out["rows"][1]["_file"] == "output/results.jsonl"

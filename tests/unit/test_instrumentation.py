@@ -134,6 +134,12 @@ def test_timed_iterator():
     # the laps of both epochs, the one after the last epoch too
     laps = [lap["name"] for lap in _by_type(events, "lap")]
     assert laps == ["iter_create", "iter_start", "iter_end", "epoch_end"] * 2
+    # one timing per pass: the waits of the batches (not the first, fetched by init), on the CPU clock
+    timings = _by_type(events, "timing")
+    assert len(timings) == 2
+    for timing in timings:
+        assert timing["rank"] == 0 and timing["batches"] == 3 and timing["items"] == 24
+        assert 0.03 < timing["wait"] < timing["elapsed"] < 1
 
 
 def test_timed_iterator_stops_early():
@@ -146,11 +152,11 @@ def test_timed_iterator_stops_early():
     for _ in TimedIterator(Loader(), push=push, max_spans=1):
         pass
     assert len(_by_type(events, "span", name="body")) == 1 and len(_by_type(events, "rate")) == 3
-    # only rank 0 writes
+    # only rank 0 writes, but the timing of each rank
     events.clear()
     for _ in TimedIterator(Loader(), push=push, rank=1):
         pass
-    assert events == []
+    assert [t for t, _ in events] == ["timing"]
     # an empty loader
     assert list(TimedIterator([], push=push)) == []
 

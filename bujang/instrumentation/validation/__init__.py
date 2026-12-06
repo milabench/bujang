@@ -42,6 +42,7 @@ from __future__ import annotations
 import copy
 import fnmatch
 import os
+import re
 import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
@@ -73,6 +74,21 @@ class Issue:
     def __str__(self) -> str:
         where = f" ({self.file})" if self.file else ""
         return f"[{self.severity}] {self.check}: {self.message}{where}"
+
+
+# data.3.jsonl, log.12.ndjson: the rank `default_path` adds with several processes
+_RANK_FILE = re.compile(r"\.(\d+)\.(?:jsonl|ndjson)$")
+
+
+def rank_of(path: str | None, record: Any = None) -> int | None:
+    """The rank of the process that wrote `record` of `path`: ``data.rank`` (``static={"rank": rank}``), else
+    the rank in the file name (``data.3.jsonl``), else None (one process)"""
+    data = record.get("data") if isinstance(record, dict) else None
+    value = data.get("rank") if isinstance(data, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    found = _RANK_FILE.search(os.path.basename(path or ""))
+    return int(found.group(1)) if found else None
 
 
 class Validator:
@@ -225,5 +241,6 @@ __all__ = [
     "Validator",
     "default_validators",
     "instantiate",
+    "rank_of",
     "validate",
 ]

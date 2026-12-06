@@ -12,8 +12,8 @@ import fnmatch
 import logging
 import os
 import threading
-from collections import OrderedDict
-from collections.abc import Iterable
+from collections import OrderedDict, deque
+from collections.abc import Callable, Iterable
 
 from .base import METRIC, ROLES, DataProcessor
 from .jsonl import JSONL
@@ -111,18 +111,21 @@ class _Field:
         return out
 
 
-def scan(path: str, processor: DataProcessor | None = None) -> dict:
-    """Schema of a data file (read by `processor`, else the default one that takes it, else JSONL): its
-    events with their role, row count and fields"""
-    processor = processor or processor_for(path) or JSONL
-    groups: dict[str, dict] = {}
-    rows = 0
-    for event, row in processor.read(path):
-        rows += 1
-        group = groups.get(event)
+class SchemaBuilder:
+    """The schema of the rows of a file, built row by row (`add`): what `scan` gives, kept up to date by a
+    reader that only reads what was added to the file (`bujang.instrumentation.reader.live`)"""
+
+    def __init__(self, processor: DataProcessor):
+        self.processor = processor
+        self.groups: dict[str, dict] = {}
+        self.rows = 0
+
+    def add(self, event: str, row: dict) -> None:
+        self.rows += 1
+        group = self.groups.get(event)
         if group is None:
-            role = processor.role(event, row)
-            group = groups[event] = {"count": 0, "fields": {}, "truncated": False, "role": role}
+            role = self.processor.role(event, row)
+            group = self.groups[event] = {"count": 0, "fields": {}, "truncated": False, "role": role}
         group["count"] += 1
         fields = group["fields"]
         for name, value in _leaves(row):
@@ -133,20 +136,32 @@ def scan(path: str, processor: DataProcessor | None = None) -> dict:
                     continue
                 field = fields[name] = _Field()
             field.add(value)
-    return {
-        "processor": processor.name,
-        "rows": rows,
-        "events": [
-            {
-                "event": event,
-                "role": group["role"] if group["role"] in ROLES else METRIC,
-                "count": group["count"],
-                "truncated": group["truncated"],
-                "fields": [f.to_json(name) for name, f in group["fields"].items() if f.kind is not None],
-            }
-            for event, group in groups.items()
-        ],
-    }
+
+    def to_json(self) -> dict:
+        return {
+            "processor": self.processor.name,
+            "rows": self.rows,
+            "events": [
+                {
+                    "event": event,
+                    "role": group["role"] if group["role"] in ROLES else METRIC,
+                    "count": group["count"],
+                    "truncated": group["truncated"],
+                    "fields": [f.to_json(name) for name, f in group["fields"].items() if f.kind is not None],
+                }
+                for event, group in self.groups.items()
+            ],
+        }
+
+
+def scan(path: str, processor: DataProcessor | None = None) -> dict:
+    """Schema of a data file (read by `processor`, else the default one that takes it, else JSONL): its
+    events with their role, row count and fields"""
+    processor = processor or processor_for(path) or JSONL
+    builder = SchemaBuilder(processor)
+    for event, row in processor.read(path):
+        builder.add(event, row)
+    return builder.to_json()
 
 
 class SchemaCache:
@@ -243,6 +258,11 @@ def _names(value) -> list[str] | None:
     return [v.strip() for v in (value or "").split(",") if v.strip()] or None
 
 
+def _time(row) -> float:
+    value = row.get("time")
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else float("-inf")
+
+
 def rows(
     files: list[tuple[str, str]],
     events=None,
@@ -251,42 +271,76 @@ def rows(
     require=None,
     roles=None,
     processors=(),
+    latest: bool = False,
+    read: Callable[[str, DataProcessor], Iterable[tuple[str, dict]]] | None = None,
 ) -> list[dict]:
     """The rows of `files`, with `_file` (path relative to the job folder) and `_name` (file name
     without suffix); only the `events`, the `roles` (comma separated) and the `fields` (dotted
     names) when given, only the rows that have every `require` field (the rows that cannot be
     plotted do not eat the limit). Each file is read by its processor (`processor_for`: `processors`
-    before the JSONL one)."""
+    before the JSONL one).
+
+    At most `limit` rows: the first ones, or with `latest` the last ones (the latest `time` over the files), in the
+    order of the files. `read(path, processor)`: the (event, row) pairs of a file instead of ``processor.read``
+    (rows kept in memory, `bujang.instrumentation.reader.live`); they are copied, never changed."""
     events = set(_names(events) or ()) or None
     roles = set(_names(roles) or ()) or None
     fields = _names(fields)
     require = _names(require)
     limit = max(1, min(int(limit or DEFAULT_ROWS), MAX_ROWS))
+
+    def finish(event, row, rel, name):
+        if fields is not None:
+            row = project(row, fields)
+            if event:
+                row["type"] = event
+        else:
+            row = dict(row)
+            if event:
+                row.setdefault("type", event)  # a chart of several events tells them apart by it
+        row["_file"] = rel
+        row["_name"] = name
+        return row
+
     out = []
+    # latest: per file, its last `limit` rows
+    kept: list[tuple[str, str, deque]] = []
     for rel, path in files:
         processor = processor_for(path, processors) or JSONL
         name = processor.stem(os.path.basename(rel))
+        last: deque = deque(maxlen=limit)
         try:
-            for event, row in processor.read(path):
+            source = read(path, processor) if read is not None else processor.read(path)
+            for event, row in source:
                 if events is not None and event not in events:
                     continue
                 if roles is not None and processor.role(event, row) not in roles:
                     continue
                 if require is not None and any(_get(row, name) is None for name in require):
                     continue
-                if fields is not None:
-                    row = project(row, fields)
-                    if event:
-                        row["type"] = event
-                elif event:
-                    row.setdefault("type", event)  # a chart of several events tells them apart by it
-                row["_file"] = rel
-                row["_name"] = name
-                out.append(row)
+                if latest:
+                    last.append((event, row))
+                    continue
+                out.append(finish(event, row, rel, name))
                 if len(out) >= limit:
                     return out
         except OSError:
             log.debug("data rows: cannot read %s", path, exc_info=True)
         except Exception as exc:  # a processor of a plugin: the other files are still read
             log.warning("data processor %s failed on %s: %s", processor.name, path, exc)
-    return out
+        if latest and last:
+            kept.append((rel, name, last))
+    if not latest:
+        return out
+    if sum(len(last) for _, _, last in kept) > limit:
+        # the `limit` latest over the files
+        order = sorted(
+            ((_time(row), f, i) for f, (_, _, last) in enumerate(kept) for i, (_, row) in enumerate(last)),
+            key=lambda item: item[0],
+        )
+        chosen = {(f, i) for _, f, i in order[-limit:]}
+        kept = [
+            (rel, name, [item for i, item in enumerate(last) if (f, i) in chosen])
+            for f, (rel, name, last) in enumerate(kept)
+        ]
+    return [finish(event, row, rel, name) for rel, name, last in kept for event, row in last]

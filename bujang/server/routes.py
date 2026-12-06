@@ -86,7 +86,7 @@ ROUTES: list[Route] = [
         "GET",
         "/jobs/{jr_job_id}/data/rows",
         "data_rows",
-        query=("files", "event", "fields", "limit", "require", "role"),
+        query=("files", "event", "fields", "limit", "require", "role", "order"),
     ),
     # Layout of the Overview tab: the one of a job (and where it comes from), the saved ones
     Route("GET", "/jobs/{jr_job_id}/overview/layout", "overview_layout"),
@@ -98,7 +98,7 @@ ROUTES: list[Route] = [
         "GET",
         "/collections/{organizer}/{value}/data/rows",
         "collection_rows",
-        query=("files", "event", "fields", "limit", "require", "role"),
+        query=("files", "event", "fields", "limit", "require", "role", "order"),
     ),
     Route("GET", "/collections/{organizer}/{value}/overview/layout", "collection_overview_layout"),
     Route("POST", "/overview/layouts", "overview_layouts_save", body=True),

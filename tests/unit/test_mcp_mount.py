@@ -260,3 +260,14 @@ def test_attached_paths_reach_the_job_folder(app, tmp_path):
         job_dir = app.state.bujang.job_dir(out["jr_job_id"])
         with open(f"{job_dir}/input/in/train.csv") as fp:
             assert fp.read() == "a,b"
+
+
+def test_instrumentation_guide():
+    """The skill shipped in the package, without its front matter, and listed as a tool"""
+    from bujang import mcp_server
+
+    text = mcp_server.instrumentation_guide()
+    assert text.startswith("# Instrument a training script for bujang")
+    assert "TimedIterator" in text and "setup_events" in text and "name: bujang-instrument" not in text
+    assert "instrumentation_guide" in {fn.__name__ for fn in mcp_server._TOOLS}
+    assert "instrumentation_guide" in mcp_server.default_instructions()

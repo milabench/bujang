@@ -14,9 +14,21 @@ import pytest
 from bujang.instrumentation import logs, writer
 from bujang.instrumentation.reader.jsonl import JSONL
 from bujang.instrumentation.reader.tail import HEAD, FolderTail, JsonlTail
-from bujang.instrumentation.validation import Issue, Validation, Validator, validate
+from bujang.instrumentation.validation import Issue, Validation, Validator, rank_of, validate
 from bujang.instrumentation.validation.__main__ import main
-from bujang.instrumentation.validation.checks import GpuIdle, LogErrors, NonFinite, Stalled
+from bujang.instrumentation.validation.checks import (
+    BUILTIN,
+    DataLoaderBound,
+    GpuIdle,
+    GpuImbalance,
+    GpuLimits,
+    LogErrors,
+    NonFinite,
+    RateDrop,
+    Restarts,
+    Stalled,
+    Stragglers,
+)
 from bujang.plugin import Plugin
 from bujang.plugin import validators as plugin_validators
 
@@ -296,10 +308,12 @@ def test_gpu_idle():
 
 def test_log_errors_limit():
     check = LogErrors(limit=2)
-    records = [{"time": t, "level": "error", "message": f"e{t}"} for t in range(5)]
-    assert len(list(check.check("f", records))) == 2
+    records = [{"time": t, "level": "error", "message": f"error {chr(97 + t)}"} for t in range(5)]
+    list(check.check("f", records))
+    assert len(list(check.poll(0))) == 2
     check.reset("f")
-    assert len(list(check.check("f", records[:1]))) == 1
+    list(check.check("f", records[:1]))
+    assert len(list(check.poll(0))) == 1
 
 
 def test_a_failing_validator_is_reported_and_skipped(tmp_path):
@@ -328,8 +342,9 @@ def test_plugin_validators():
             return [Custom, NonFinite(ignore=()), "not one"]
 
     found = plugin_validators([Mine()])
-    assert found[:4] == [LogErrors, NonFinite, Stalled, GpuIdle] and found[4] is Custom
-    assert len(found) == 6
+    n = len(BUILTIN)
+    assert found[:n] == BUILTIN and found[n] is Custom
+    assert len(found) == n + 2
     assert plugin_validators([Mine()], builtin=False)[0] is Custom
 
 
@@ -340,3 +355,146 @@ def test_validate_and_cli(tmp_path, capsys):
     assert main([str(tmp_path), "--json"]) == 1
     assert json.loads(capsys.readouterr().out.strip())["check"] == "log-errors"
     assert main([str(tmp_path), "--watch", "0", "--exit-on", "warning"]) == 1
+
+
+def _gpu(t, load, device=0, **more):
+    return {"time": t, "type": "gpu", "data": {"device": device, "load": load, **more}}
+
+
+def test_rank_of():
+    assert rank_of("out/data.3.jsonl") == 3 and rank_of("log.12.ndjson") == 12
+    assert rank_of("data.jsonl") is None and rank_of("load.train.w0.jsonl") is None
+    assert rank_of("data.jsonl", {"data": {"rank": 5}}) == 5
+
+
+def test_same_error_on_every_rank_is_one_issue(tmp_path):
+    message = "Watchdog caught collective operation timeout: WorkNCCL(SeqNum=12) ran for 600031 ms"
+    for rank in range(8):
+        # rank 5 is the first one
+        _append(
+            tmp_path / f"log.{rank}.jsonl",
+            {"time": 10 + abs(rank - 5), "type": "log", "level": "error", "logger": "nccl", "message": message},
+        )
+    validation = Validation(tmp_path)
+    [issue] = validation.run()
+    assert issue.data["rank"] == 5 and issue.data["ranks"] == list(range(8))
+    assert "(rank 5 first, then 0-4, 6-7)" in issue.message and issue.file == "log.5.jsonl"
+    # a rank synced later: the same issue
+    _append(
+        tmp_path / "log.8.jsonl", {"time": 30, "type": "log", "level": "error", "logger": "nccl", "message": message}
+    )
+    assert validation.run() == []
+
+
+def test_stalled_ignores_the_instruments_and_learns_the_gaps():
+    stalled = Stalled(after=60)
+    stalled.check("data.jsonl", [{"time": 0, "type": "train"}])
+    list(stalled.poll(0))
+    # the GPUs and the logs go on: not progress
+    stalled.check("gpu.jsonl", [_gpu(100, 1.0)])
+    stalled.check("log.jsonl", [{"time": 100, "type": "log", "level": "info", "message": "x"}])
+    assert [i.check for i in stalled.poll(100)] == ["stalled"]
+    # events every 1000 s (end of the epochs): wait 3000 s before reporting
+    stalled = Stalled(after=60)
+    stalled.check("data.jsonl", [{"time": 0, "type": "train"}, {"time": 1000, "type": "train"}])
+    list(stalled.poll(0))
+    assert list(stalled.poll(2000)) == []
+    assert [i.check for i in stalled.poll(3100)] == ["stalled"]
+
+
+def test_hung_job_with_busy_gpus(tmp_path):
+    """The training stops writing, NCCL keeps the 8 GPUs at 100%"""
+    _append(tmp_path / "data.0.jsonl", {"time": 0, "type": "train", "data": {"loss": 0.4}})
+    validation = Validation(tmp_path)
+    found = []
+    for minute in range(0, 61, 5):
+        _append(tmp_path / "gpu.0.jsonl", *[_gpu(minute * 60, 1.0, device) for device in range(8)])
+        found += validation.run(now=minute * 60)
+    assert {i.check for i in found} == {"hung", "stalled"}
+    [hung] = [i for i in found if i.check == "hung"]
+    assert "NCCL" in hung.message
+
+
+def test_some_gpus_idle():
+    idle = GpuIdle(after=600)
+    issues = []
+    for minute in range(0, 61, 5):
+        issues += idle.check("gpu.0.jsonl", [_gpu(minute * 60, 0.0 if d == 3 else 1.0, d) for d in range(8)])
+    [issue] = issues
+    assert issue.message.startswith("GPU 3 (gpu.0.jsonl) idle") and "7 other GPU(s) work" in issue.message
+    # GPU 3 works again, then GPU 3 and 5 stop
+    assert list(idle.check("gpu.0.jsonl", [_gpu(3700, 1.0, d) for d in range(8)])) == []
+    issues = []
+    for minute in range(62, 90, 2):
+        issues += idle.check("gpu.0.jsonl", [_gpu(minute * 60, 0.0 if d in (3, 5) else 1.0, d) for d in range(8)])
+    assert len(issues) == 1 and "GPU 5" in issues[0].message
+
+
+def test_dataloader_bound():
+    check = DataLoaderBound(share=0.25, batches=10)
+
+    def spans(wait, body, n=10):
+        for i in range(n):
+            yield {"type": "span", "data": {"task": "train", "name": "dataloader.next", "seconds": wait}}
+            yield {"type": "span", "data": {"task": "train", "name": "body", "seconds": body}}
+
+    assert list(check.check("data.jsonl", list(spans(0.01, 0.1)))) == []
+    [issue] = check.check("data.jsonl", list(spans(0.1, 0.1)))
+    assert "waits for its data 50%" in issue.message
+    assert list(check.check("data.jsonl", list(spans(0.1, 0.1)))) == []
+
+
+def test_rate_drop():
+    check = RateDrop(drop=0.3, batches=5)
+
+    def rates(value, n=5):
+        return [{"type": "rate", "time": i, "data": {"task": "train", "rate": value}} for i in range(n)]
+
+    # warm up, then the best
+    assert list(check.check("d", rates(10) + rates(100) + rates(90))) == []
+    [issue] = check.check("d", rates(50))
+    assert "50% of the best" in issue.message
+    # still low: not again; back up, then low again: reported again
+    assert len(list(check.check("d", rates(50) + rates(95) + rates(50)))) == 1
+
+
+def test_stragglers(tmp_path):
+    for rank in range(4):
+        wait = 3.0 if rank == 2 else 0.2
+        _append(
+            tmp_path / f"data.{rank}.jsonl",
+            {"time": 1, "type": "timing", "data": {"task": "train", "wait": wait, "elapsed": 10.0, "rank": rank}},
+        )
+    [issue] = Validation(tmp_path, [Stragglers]).run()
+    assert issue.data["rank"] == 2 and issue.message.startswith("rank 2 waits for its data 30%")
+
+
+def test_gpu_imbalance_and_limits():
+    check = GpuImbalance(gap=0.4, window=300)
+    issues = []
+    for t in range(0, 400, 10):
+        issues += check.check("gpu.0.jsonl", [_gpu(t, 0.95, 0), _gpu(t, 0.4, 1), _gpu(t, 0.9, 2)])
+    [issue] = issues
+    assert "GPU 1 (gpu.0.jsonl) 40%" in issue.message
+
+    limits = GpuLimits()
+    sample = _gpu(1, 1.0, 0, memory_used=79500, memory_total=80000, temperature=90)
+    # once per GPU and kind (same key: Validation reports it once)
+    keys = {i.key for i in limits.check("gpu.0.jsonl", [sample, sample])}
+    assert sorted(k.split(":")[-2] for k in keys) == ["memory", "temperature"]
+
+
+def test_restarts():
+    check = Restarts(limit=2)
+
+    def train(step):
+        return {"time": step, "type": "train", "data": {"step": step}}
+
+    # resumed from a checkpoint (step 50): not reported alone
+    assert list(check.check("d", [train(0), train(100), train(50)])) == []
+    # back to the start: reported, and that makes 2 restarts
+    issues = list(check.check("d", [train(200), train(0)]))
+    assert [i.message for i in issues] == [
+        "train step went back from 200 to 0: the run started over without its checkpoint",
+        "the run started over 2 times",
+    ]

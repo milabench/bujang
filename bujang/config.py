@@ -164,6 +164,16 @@ class BujangConfig:
     # Deliver the artifacts with a sandbox Content-Security-Policy: the scripts of an HTML report run, in
     # an origin of their own, with no access to the bujang API. False: reports are trusted
     artifact_sandbox: bool = True
+    # Data files of the jobs (GET /jobs/<jr>/data and /data/rows, the plots): the JSON lines files kept parsed in
+    # memory and read as they grow, each sync costs only the lines it added (bujang.instrumentation.reader.live).
+    # False: each request reads the files again (their schema cached until a file changes)
+    data_tail_reader: bool = False
+    # Rows the tail reader keeps in memory, in all, about 1.7 KB each (the files read least recently are dropped,
+    # read again when asked); each file keeps its last 100000
+    data_tail_max_rows: int = 500_000
+    # GET .../data/rows gives at most `limit` rows (50000 by default): the latest ones (True: a running job's plots
+    # follow it) or the first ones (False); a request chooses with ?order=latest or ?order=first
+    data_rows_latest: bool = True
 
     # /job/save/<jr>/<message>: `git push <save_push>` after committing the job folder
     save_push: str = "origin main"

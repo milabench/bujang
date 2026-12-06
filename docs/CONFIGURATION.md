@@ -178,6 +178,9 @@ environment variable. The common ones:
 | `project_folder` | `bujang` | folder made inside a registered repository for the links to its jobs (the default of the Projects page) |
 | `organizers` | `clusters`, `experiments`, `groups`, `projects`, then the plugins' | views of `jobs/`, see [Job folder](JOB_FOLDER.md) |
 | `artifact_dirs` | `output` | job sub-folders the UI may serve |
+| `data_rows_latest` | `true` | the plots get at most `limit` rows of the data files (50000 by default): the latest ones, so a running job's plots follow it; `false`: the first ones. A request chooses with `?order=latest` or `?order=first` |
+| `data_tail_reader` | `false` | keep the JSON lines data files parsed in memory and read only what each sync added (the schema of a 60 MB file: 8 ms after a sync instead of 4 s); `false`: each request reads the files again. Turned on and off without a restart |
+| `data_tail_max_rows` | `500000` | rows the tail reader keeps in memory, about 1.7 KB each (the files read least recently are dropped); each file keeps its last 100000, a request for more reads the file |
 | `secrets_dir` | the job folder | where `secrets.toml` / `.secrets` live |
 
 Other environment variables: `BUJANG_CONFIG` (extra files or directories, `:` separated, same as

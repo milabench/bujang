@@ -1260,6 +1260,7 @@ def job_data(
     require: str | None = None,
     role: str | None = None,
     limit: int = 200,
+    order: Literal["latest", "first"] = "latest",
 ) -> dict:
     """Structured results of a job: the rows of the data files it wrote in its artifact folders
     (output/, and those of the artifact_dirs setting), synced from the cluster.
@@ -1268,7 +1269,8 @@ def job_data(
     fields}]}]}, to pick from. Then the rows: `event` (comma separated events), `fields` (comma
     separated dotted names, keeps only them), `files` (comma separated paths or globs relative to the
     job folder), `require` (fields a row must have), `role` (metric, log, other), at most `limit` rows
-    (1000). Each row has `_file` and `_name` (its file). `truncated: true`: there are more rows.
+    (1000): the last ones (`order` "latest", what a running job wrote last) or the first ones. Each row has `_file`
+    and `_name` (its file). `truncated: true`: there are more rows.
     """
     from urllib.parse import urlencode
 
@@ -1280,11 +1282,36 @@ def job_data(
 
     limit = max(1, min(limit, DATA_ROWS_MAX))
     query = {"event": event, "fields": fields, "files": files, "require": require, "role": role, "limit": limit + 1}
+    query["order"] = "first" if order == "first" else "latest"
     query = urlencode({k: v for k, v in query.items() if v})
     rows = _get(f"/jobs/{jr}/data/rows?{query}", "job_data")
     if not isinstance(rows, list):
         raise AgentToolError(f"unexpected answer for the rows of {jr_job_id}: {str(rows)[:200]}")
-    return {"rows": rows[:limit], "count": min(len(rows), limit), "truncated": len(rows) > limit}
+    kept = rows[:limit] if order == "first" else rows[-limit:]
+    return {"rows": kept, "count": len(kept), "truncated": len(rows) > limit}
+
+
+SKILLS_DIR = os.path.join(os.path.dirname(__file__), "skills")
+
+
+def skill_text(name: str) -> str:
+    """The body of the skill `name` (bujang/skills/<name>/SKILL.md), without its front matter"""
+    with open(os.path.join(SKILLS_DIR, name, "SKILL.md"), encoding="utf-8") as fp:
+        text = fp.read()
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end >= 0:
+            text = text[end + 4 :]
+    return text.strip()
+
+
+@tool
+def instrumentation_guide() -> str:
+    """How to instrument a training script with bujang.instrumentation before submitting it: the event
+    writer, the logging handler, GPU sampling, TimedIterator on the data loader, TimedDataset on the dataset,
+    progress events and training metrics, and how to check the result. Read it when asked to migrate, port
+    or instrument code for bujang, or before submitting a training script that does not import bujang."""
+    return skill_text("bujang-instrument")
 
 
 @tool

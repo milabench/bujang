@@ -28,6 +28,7 @@ import {
     LuKeyRound,
     LuLock,
     LuPlugZap,
+    LuRefreshCw,
     LuSettings,
     LuTerminal,
     LuTrash2,
@@ -37,6 +38,7 @@ import {
     deleteSlurmSecret,
     getSettings,
     getSettingsSecrets,
+    getUpdateCheck,
     getSshSettings,
     installSshConfig,
     planSshConfig,
@@ -57,12 +59,14 @@ import type {
     SshHostMerge, SshPluginStatus,
     SshSettings,
     SshTestResponse,
+    UpdateCheck,
 } from '../types';
 import { toaster } from '../toast';
 import { Tooltip } from '../components/tooltip';
 import { LinkableCard, Steps, useHashScroll } from '../components/LinkableCard';
 import { useBujangPaths } from '../context';
 import { usePageTitle } from '../hooks/usePageTitle';
+import { useSshConnectGate } from '../components/SshConnectDialog';
 
 export const SETTINGS_KEY = ['bujang-settings'];
 
@@ -194,6 +198,47 @@ const ReadOnlyNote: React.FC<{ reason: string | null }> = ({ reason }) => (
 
 // ─── General ────────────────────────────────────────────────────────
 
+/**
+ * The version, and a button asking PyPI now (the server asks once a day). The answer is the one the
+ * side panel reads: when a newer bujang is out, its Update button shows at once.
+ */
+const VersionCheck: React.FC<{ version: string }> = ({ version }) => {
+    const queryClient = useQueryClient();
+    const check = useMutation<UpdateCheck, ApiError>({
+        mutationFn: () => getUpdateCheck(true),
+        onSuccess: (data) => queryClient.setQueryData(['bujang-update'], data),
+        onError: fail('Could not check for updates'),
+    });
+    const data = check.data;
+    let result: React.ReactNode = null;
+    if (data && !data.enabled) {
+        result = <Text fontSize="sm" color="var(--color-text-muted)">the check is off (BUJANG_UPDATE_CHECK=0)</Text>;
+    } else if (data?.error) {
+        result = <Text fontSize="sm" color="var(--color-status-failed)">cannot reach PyPI: {data.error}</Text>;
+    } else if (data?.update_available && data.latest) {
+        const command = data.install.command?.join(' ');
+        result = (
+            <Text fontSize="sm" color="var(--color-text)">
+                <Badge colorPalette="blue" mr={2}>v{data.latest} available</Badge>
+                {data.can_update
+                    ? 'update with the button of the side panel'
+                    : <>{data.reason ?? ''}{command && <> run <Mono>{command}</Mono></>}</>}
+            </Text>
+        );
+    } else if (data) {
+        result = <Badge colorPalette="green">up to date</Badge>;
+    }
+    return (
+        <HStack gap={3} wrap="wrap">
+            <Mono>{version}</Mono>
+            <Button size="xs" variant="outline" onClick={() => check.mutate()} loading={check.isPending} loadingText="Checking">
+                <LuRefreshCw /> Check for updates
+            </Button>
+            {result}
+        </HStack>
+    );
+};
+
 const GeneralCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
     const g = info.general;
     const mcp = g.mcp;
@@ -206,7 +251,7 @@ const GeneralCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
         <Section id="general" icon={<LuInfo />} title="General">
             <KV
                 rows={[
-                    ['bujang version', <Mono key="v">{g.version}</Mono>],
+                    ['bujang version', <VersionCheck key="v" version={g.version} />],
                     [
                         'Plugins',
                         g.plugins.length ? (
@@ -786,10 +831,18 @@ const SshResults: React.FC<{ results: SshCheckResult[] }> = ({ results }) => (
     </Box>
 );
 
-export const SshCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
+/**
+ * `testOne`: the test starts on one cluster (the default one) instead of all (the setup guide). Testing
+ * one cluster opens its shared connection first when none is open (the login dialog, two-factor prompts
+ * included), then tests through it; all clusters: read only, never prompts.
+ */
+export const SshCard: React.FC<{ info: SettingsInfo; testOne?: boolean }> = ({ info, testOne = false }) => {
     const [fileInput, setFileInput] = useState('');
     const [file, setFile] = useState('');
-    const [cluster, setCluster] = useState('');
+    const [cluster, setCluster] = useState(() =>
+        testOne ? (info.general.default_cluster || info.general.clusters[0] || '') : '',
+    );
+    const gate = useSshConnectGate();
     const [timeout, setTimeoutValue] = useState(10);
 
     const { data: ssh, isLoading, error, refetch } = useQuery<SshSettings>({
@@ -824,17 +877,11 @@ export const SshCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
                         </>,
                     },
                     {
-                        title: 'Log in once from a terminal',
+                        title: 'Test a connection',
                         body: <>
-                            On clusters with two-factor authentication, run <Code fontSize="xs">ssh &lt;host&gt;</Code> once
-                            and approve the prompt: bujang reuses that connection and never prompts.
-                        </>,
-                    },
-                    {
-                        title: 'Test the connections',
-                        body: <>
-                            <b>Test</b> at the bottom of this card checks ssh, Slurm and the remote folder of each cluster;
-                            each failure comes with a hint.
+                            <b>Test</b> at the bottom of this card checks ssh, Slurm and the remote folder of a cluster;
+                            each failure comes with a hint. On a cluster with two-factor authentication it logs in
+                            first (approve the prompt): bujang then reuses that connection.
                         </>,
                     },
                 ]}
@@ -870,8 +917,9 @@ export const SshCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
             <Box borderTopWidth="1px" borderColor="var(--color-border)" pt={4}>
                 <SubHeading>Test the connections</SubHeading>
                 <Text fontSize="sm" color="var(--color-text-muted)" mb={3}>
-                    Read only and never prompts (BatchMode): on clusters with MFA, run <Code fontSize="xs">ssh &lt;alias&gt;</Code> once
-                    in a terminal first.
+                    One cluster: when its connection is not open yet, you log in first (two-factor prompts included),
+                    then the test runs through that connection. All clusters: read only, never prompts (BatchMode),
+                    so a cluster with MFA passes only once its connection is open.
                 </Text>
                 <HStack gap={2} wrap="wrap">
                     <NativeSelect.Root size="sm" w="200px">
@@ -887,10 +935,17 @@ export const SshCard: React.FC<{ info: SettingsInfo }> = ({ info }) => {
                                onChange={(e) => setTimeoutValue(Math.min(60, Math.max(1, Number(e.target.value) || 10)))} />
                         <Text fontSize="sm" color="var(--color-text-muted)">s</Text>
                     </HStack>
-                    <Button size="sm" colorPalette="blue" loading={test.isPending} loadingText="Testing" onClick={() => test.mutate()}>
+                    <Button
+                        size="sm"
+                        colorPalette="blue"
+                        loading={test.isPending}
+                        loadingText="Testing"
+                        onClick={() => (cluster ? gate.ensure(cluster, () => test.mutate()) : test.mutate())}
+                    >
                         <LuPlugZap /> Test
                     </Button>
                 </HStack>
+                {gate.dialog}
                 {test.data && (
                     <Box mt={3}>
                         <Text fontSize="sm" mb={2} color={test.data.ok ? 'var(--color-status-running)' : 'var(--color-status-failed)'}>

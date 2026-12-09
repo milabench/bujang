@@ -24,6 +24,7 @@ anything on the cluster, run a database server or need admin rights.
    :caption: Getting Started
    :maxdepth: 2
 
+   GettingStarted/quickstart
    GettingStarted/install
    GettingStarted/usage
    GettingStarted/agents

@@ -25,8 +25,8 @@ author = "Mila IDT"
 extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.napoleon",
-    "sphinx_rtd_theme",
-    "notfound.extension",
+    "sphinx_design",
+    "myst_parser",
 ]
 
 autodoc_mock_imports = [
@@ -58,6 +58,18 @@ exclude_patterns = [
 
 # -- Options for HTML output -------------------------------------------------
 
-html_theme = "sphinx_rtd_theme"
+html_theme = "sphinx_book_theme"
 
-html_static_path = []
+html_theme_options = {
+    "repository_url": "https://github.com/milabench/bujang",
+    "path_to_docs": "docs",
+    "use_repository_button": True,
+    "use_edit_page_button": True,
+}
+
+html_static_path = ["_static"]
+
+source_suffix = {
+    ".rst": "restructuredtext",
+    ".md": "markdown",
+}

@@ -10,3 +10,4 @@ bujang/cli/serve/static/
 *.tgz
 .vscode/
 site/
+docs/_build/

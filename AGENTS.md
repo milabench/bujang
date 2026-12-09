@@ -1,6 +1,6 @@
 # Notes for coding agents working on bujang
 
-Read `docs/DESIGN.md` first (layout, rules, the two database layers). This file is the short list of
+Read `docs/Contributing/design.rst` first (layout, rules, the two database layers). This file is the short list of
 what is easy to get wrong.
 
 ## Running things
@@ -24,7 +24,7 @@ what is easy to get wrong.
   shared by the FastAPI and Flask adapters. The `/api/slurm/*` paths and JSON shapes are a contract shared
   with the UI (`ui/src/api.ts`, `ui/src/types.ts`) and the MCP server: change all three together.
 * `bujang.server` imports neither flask nor fastapi.
-* Two databases, on purpose (`docs/DESIGN.md`, "Two database layers"): `models.py` (SQLAlchemy, the
+* Two databases, on purpose (`docs/Contributing/design.rst`, "Two database layers"): `models.py` (SQLAlchemy, the
   scheduled jobs, host-owned, `Base.metadata`) and `server/state.py` (SQLAlchemy Core on its own
   `STATE_METADATA`, `<local_cache>/state.db`, local cache state). New local/background state goes in
   `state.py`: a `Table` in `_KEPT_TABLES` (created when missing), or in `_INDEX_TABLES` for what is derived
@@ -56,7 +56,7 @@ what is easy to get wrong.
   `clusters_in_use(fallback=False)` and skip a cluster when `cluster_connection(cluster)` is not ok (open
   ControlMaster, else a BatchMode probe cached `connection_recheck` s). A new periodic job that talks to the
   clusters checks the same; a Connect login calls `forget_connection(host)`.
-* Background work is a periodic task (`server/periodic.py`, rows of state.db `periodic`, docs/SYNC.md):
+* Background work is a periodic task (`server/periodic.py`, rows of state.db `periodic`, docs/Contributing/sync.rst):
   register a `PeriodicTask` in `Bujang.start()` (per cluster: `_register_cluster_tasks`); the runner claims
   it across processes and times it as `kind="periodic"`. Set `task.discard` when a run had nothing to do.
   Ask for a run with `periodic.request(ids)`. No APScheduler.
@@ -68,7 +68,7 @@ what is easy to get wrong.
   (`output/`), `BUJANG_TMP_DIR` (`/tmp/$SLURM_JOB_ID`), `BUJANG_WORKSPACE_DIR` (`<remote_folder>/../workspace/<run id>`,
   pipeline id or job id, `slurm.workspace_dir`: outside the synced remote folder; the pipeline sends
   `pipeline_id` with each step), `BUJANG_PIPELINE_*`; they are set in
-  `bujang/scripts/hook_start.sh`, `ssh_runner.sh` and `dm_runner.sh`, documented in `docs/SCRIPTS.md`
+  `bujang/scripts/hook_start.sh`, `ssh_runner.sh` and `dm_runner.sh`, documented in `docs/UserGuide/scripts.rst`
   ("Environment of a job") and described to the submit page by `Bujang.job_environment` (GET /job/environment).
   Keep the four in sync.
 
@@ -83,8 +83,8 @@ what is easy to get wrong.
 
 ## Docs
 
-`docs/` is the Read the Docs site (mkdocs nav in `mkdocs.yml`). Describe bujang on its own terms (no
-references to the projects it came from). New settings go in the table of `docs/CONFIGURATION.md`.
+`docs/` is the Read the Docs site (Sphinx, reStructuredText; the toctrees are in `docs/index.rst`). Describe bujang on its own terms (no
+references to the projects it came from). New settings go in the table of `docs/UserGuide/configuration.rst`.
 
 ## Breaking changes
 
@@ -93,7 +93,7 @@ references to the projects it came from). New settings go in the table of `docs/
   (helpers of `bujang/migrate/python.py` and `bash.py`: automatic when a regex rewrite is safe, a hint
   otherwise) and a test in `tests/unit/test_migrate.py`. No compatibility aliases: `bujang migrate code`
   is how users move to the new version. A release turns `unreleased.py` into `v<version>.py`
-  (docs/DEVELOPMENT.md).
+  (docs/Contributing/development.rst).
 
 ## Mistakes made before (do not repeat)
 

@@ -60,6 +60,7 @@ anything on the cluster, run a database server or need admin rights.
    :caption: API
    :maxdepth: 1
 
+   ref-cli
    ref-config
    ref-plugin
    ref-organizer

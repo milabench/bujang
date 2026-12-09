@@ -92,11 +92,182 @@ Run
    Open ``http://127.0.0.1:8765/setup``: the Setup Guide walks through the folders, the ssh
    config, a first login (MFA prompts answered in the page), a first job and an agent.
 
+.. _connect-an-agent:
+
 Connect an agent
 ----------------
 
-.. code-block:: bash
+``bujang serve`` has an MCP endpoint at ``http://127.0.0.1:8765/mcp`` (streamable HTTP). Every
+connection is an agent session, shown on the Agent Activity page; the ``X-Agent-Name`` header names
+the agent there (else the name the client gives, else ``BUJANG_AGENT_NAME``).
 
-   claude mcp add --transport http bujang http://127.0.0.1:8765/mcp --header "X-Agent-Name: my-agent"
+.. tab-set::
 
-See :doc:`/GettingStarted/agents` for what agents can do.
+   .. tab-item:: Claude Code
+
+      .. code-block:: bash
+
+         claude mcp add --transport http bujang http://127.0.0.1:8765/mcp --header "X-Agent-Name: claude"
+
+      ``--scope project`` writes it to the ``.mcp.json`` of the repository instead, to share it.
+
+   .. tab-item:: Codex
+
+      ``~/.codex/config.toml``:
+
+      .. code-block:: toml
+
+         [mcp_servers.bujang]
+         url = "http://127.0.0.1:8765/mcp"
+         http_headers = { "X-Agent-Name" = "codex" }
+
+   .. tab-item:: Gemini CLI
+
+      ``~/.gemini/settings.json`` (or ``.gemini/settings.json`` in the repository):
+
+      .. code-block:: json
+
+         {
+           "mcpServers": {
+             "bujang": {
+               "httpUrl": "http://127.0.0.1:8765/mcp",
+               "headers": {"X-Agent-Name": "gemini"}
+             }
+           }
+         }
+
+   .. tab-item:: Cursor
+
+      ``~/.cursor/mcp.json`` (or ``.cursor/mcp.json`` in the repository):
+
+      .. code-block:: json
+
+         {
+           "mcpServers": {
+             "bujang": {
+               "url": "http://127.0.0.1:8765/mcp",
+               "headers": {"X-Agent-Name": "cursor"}
+             }
+           }
+         }
+
+   .. tab-item:: VS Code
+
+      ``.vscode/mcp.json`` of the repository (GitHub Copilot agent mode):
+
+      .. code-block:: json
+
+         {
+           "servers": {
+             "bujang": {
+               "type": "http",
+               "url": "http://127.0.0.1:8765/mcp",
+               "headers": {"X-Agent-Name": "copilot"}
+             }
+           }
+         }
+
+   .. tab-item:: opencode
+
+      ``opencode.json`` of the repository (or ``~/.config/opencode/opencode.json``):
+
+      .. code-block:: json
+
+         {
+           "mcp": {
+             "bujang": {
+               "type": "remote",
+               "url": "http://127.0.0.1:8765/mcp",
+               "headers": {"X-Agent-Name": "opencode"}
+             }
+           }
+         }
+
+   .. tab-item:: stdio (any client)
+
+      For a client that only starts MCP servers as commands: a separate process that talks to the
+      bujang server over HTTP, one session per process.
+
+      .. code-block:: json
+
+         {
+           "mcpServers": {
+             "bujang": {
+               "command": "uvx",
+               "args": ["--from", "bujang[mcp]", "python", "-m", "bujang.mcp_server",
+                        "--url", "http://127.0.0.1:8765"],
+               "env": {"BUJANG_AGENT_NAME": "my-agent"}
+             }
+           }
+         }
+
+.. note::
+
+   The file formats above are the clients' own and change with their versions: when one does not
+   load, check the client's MCP documentation for a streamable HTTP server with headers.
+
+Where the server runs
+~~~~~~~~~~~~~~~~~~~~~
+
+.. tab-set::
+
+   .. tab-item:: This machine
+
+      The default: ``bujang serve`` listens on ``127.0.0.1``, the agent connects to
+      ``http://127.0.0.1:8765/mcp``.
+
+   .. tab-item:: Another machine
+
+      bujang runs on a workstation, the agent on a laptop. Keep the server on ``127.0.0.1`` (anyone
+      who reaches the endpoint can submit jobs) and forward the port over ssh:
+
+      .. code-block:: bash
+
+         ssh -N -L 8765:127.0.0.1:8765 workstation
+
+      then use ``http://127.0.0.1:8765/mcp`` as above.
+
+   .. tab-item:: Embedded / own port
+
+      A host app mounts the endpoint itself (``mcp_server.mount(app, ...)``), or runs it on its own
+      port (``mcp_server.serve_in_background(app)``, ``BUJANG_MCP_PORT``, 5002 by default), or as a
+      standalone HTTP process:
+
+      .. code-block:: bash
+
+         python -m bujang.mcp_server --http --url http://127.0.0.1:8765 --port 5002
+
+      See :doc:`/GettingStarted/agents`.
+
+What the agent may do
+~~~~~~~~~~~~~~~~~~~~~
+
+Environment variables of the process that serves the endpoint (``bujang serve``, or the
+``bujang.mcp_server`` process):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Variable
+     - Effect
+   * - ``BUJANG_MCP_READONLY=1``
+     - monitoring only: no submit, cancel, rerun, nor saved templates, pipelines and profiles
+   * - ``BUJANG_MCP_CLUSTERS=mila,fir``
+     - the clusters the agent may submit to (all by default)
+   * - ``BUJANG_MCP_CANCEL_ANY=1``
+     - the agent may cancel jobs it did not submit
+   * - ``BUJANG_MCP_WAIT_MAX=240``
+     - longest ``wait_for_jobs`` call, in seconds (under the client's tool timeout)
+   * - ``BUJANG_MCP_INSTRUCTIONS``
+     - what the agents are told when they connect (also the ``mcp_instructions`` setting, Settings
+       page, Agents card)
+   * - ``BUJANG_SERVE_MCP=0``
+     - no MCP endpoint at all (``bujang serve --no-mcp``)
+
+.. tip::
+
+   Jobs take longer than a tool call. ``wait_for_jobs`` waits a few minutes, then gives a
+   ``bujang wait <ids> --url ...`` command: an agent that can run background shell tasks (Claude
+   Code, for example) runs it, ends its turn, and is called back when a job ends.
+
+See :doc:`/GettingStarted/agents` for the tools and what agents can do.

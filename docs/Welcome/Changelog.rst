@@ -55,3 +55,57 @@ Changelog
 * **0.1.2**: bujang init; bujang secret add; npm package @milabench/bujang
 * **0.1.1**: release: publish bujang-mila from its own environment (pypi-mila)
 * **0.1.0**: Slurm job management library
+
+Before bujang
+-------------
+
+bujang started as the job runner of milabench's web server, then moved with that server to the
+milabench dashboard, and was split out of it into a library of its own. Its API still says where
+it comes from: the routes are under ``/api/slurm``, a job folder is a ``jr_job_id`` (job runner).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 15 70
+
+   * - Date
+     - Where
+     - What
+   * - 2025-03-13
+     - milabench
+     - Configurable ``sbatch`` profiles for ``milabench schedule``.
+   * - 2025-04-14
+     - milabench
+     - A push server and a view server (``milabench/web``): the web app the job runner grows in.
+   * - 2025-08-21
+     - milabench
+     - ``milabench/web/slurm.py``, the first job runner: submit and cancel over ssh, ``squeue`` /
+       ``sacct``, logs, templates and profiles, a local cache of the job folders kept with rsync.
+   * - 2025-08-26
+     - milabench
+     - Pipelines of Slurm jobs.
+   * - 2025-09-10
+     - milabench
+     - Push a job's results to the dashboard; skip the rsync when the local cache is up to date.
+   * - 2025-10-31
+     - dashboard
+     - The server code, the job runner with it, moves to its own repository (milabench removes it on
+       2025-11-04).
+   * - 2026-06-08
+     - dashboard
+     - New job submission view, secrets for the job scripts, a first step towards several clusters.
+   * - 2026-06-15
+     - dashboard
+     - Scheduled jobs.
+   * - 2026-09-15
+     - dashboard
+     - Better secrets management.
+   * - 2026-10-27
+     - dashboard
+     - Several clusters; compute nodes without internet reach it through the login node.
+   * - 2026-11-26
+     - dashboard
+     - An MCP interface for the job runner, and the agent activity.
+   * - 2026-11-29
+     - bujang
+     - 0.1.0: the job runner becomes bujang, a library of its own. The dashboard removes its Slurm
+       plugin and uses bujang instead.

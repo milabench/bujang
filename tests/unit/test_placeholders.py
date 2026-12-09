@@ -285,7 +285,7 @@ def test_scheduled_template_diff_ignores_inserted_blocks(tmp_path):
 # The expanded examples are valid bash, and the blocks do what they say
 #
 def _examples():
-    roots = [Path(DEFAULTS_DIR) / "scripts", ROOT / "contrib" / "bujang-mila" / "bujang_mila" / "config" / "scripts"]
+    roots = [Path(DEFAULTS_DIR) / "scripts", ROOT / "plugins" / "bujang-mila" / "bujang_mila" / "config" / "scripts"]
     return sorted(p for root in roots for p in root.rglob("*.sh"))
 
 

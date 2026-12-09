@@ -486,7 +486,7 @@ def test_examples_need_no_secrets():
 
     from bujang.server.secrets import SecretStore, resolve_secrets
 
-    roots = [Path(__file__).parents[2] / "bujang" / "defaults", Path(__file__).parents[2] / "contrib" / "bujang-mila"]
+    roots = [Path(__file__).parents[2] / "bujang" / "defaults", Path(__file__).parents[2] / "plugins" / "bujang-mila"]
     scripts = [p for root in roots for p in root.rglob("*.sh")]
     assert scripts
     for path in scripts:

@@ -102,4 +102,4 @@ your extensions, or put ``extensions`` on ``BujangProvider`` in an app of your o
 layout uses ``<BujangProvider extensions={[mylab]}>`` and puts ``extensionRouteElements(useBujangExtensions())``
 next to ``bujangRouteElements()`` and ``extensionNavItems(...)`` in its menu.
 
-A complete example, one of each extension point: ``contrib/bujang-example-ui``.
+A complete example, one of each extension point: ``plugins/bujang-example-ui``.

@@ -19,7 +19,7 @@ there instead of serving the bundled build (``.vscode/settings.json`` makes VS C
 Release
 -------
 
-Bump the version in ``pyproject.toml``, ``bujang/__init__.py``, ``contrib/bujang-mila/pyproject.toml``
+Bump the version in ``pyproject.toml``, ``bujang/__init__.py``, ``plugins/bujang-mila/pyproject.toml``
 and ``ui/package.json`` (+ ``npm install`` for the lock file), check with
 ``python .github/scripts/check_version.py``, then push a tag ``v<version>``.
 ``.github/workflows/release.yml`` builds ``bujang-ui-<version>.tgz`` (``npm pack``), the standalone UI,

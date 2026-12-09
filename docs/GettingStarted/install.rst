@@ -65,7 +65,7 @@ Use bujang inside my own app
 The React views are the npm package ``@milabench/bujang`` (``"@milabench/bujang": "^0.1.1"``). See
 :doc:`/Contributing/embedding`.
 
-Extras: ``flask`` (the Flask adapter), ``mila`` (``contrib/bujang-mila``), ``instrumentation`` (voir,
+Extras: ``flask`` (the Flask adapter), ``mila`` (``plugins/bujang-mila``), ``instrumentation`` (voir,
 the GPU monitoring of the job scripts), ``mcp`` (``requests``, for the standalone MCP process),
 ``dev``.
 

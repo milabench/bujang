@@ -7,5 +7,5 @@ recursive-include bujang/scripts *.sh
 recursive-include bujang/skills *.md
 recursive-include tests *.py
 prune ui
-prune contrib
+prune plugins
 global-exclude __pycache__ *.py[cod]

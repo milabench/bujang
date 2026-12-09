@@ -18,8 +18,8 @@ def versions() -> dict[str, str]:
     return {
         "pyproject.toml": tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"],
         "bujang/__init__.py": re.search(r'__version__ = "([^"]+)"', init).group(1),
-        "contrib/bujang-mila/pyproject.toml": tomllib.loads(
-            (ROOT / "contrib" / "bujang-mila" / "pyproject.toml").read_text()
+        "plugins/bujang-mila/pyproject.toml": tomllib.loads(
+            (ROOT / "plugins" / "bujang-mila" / "pyproject.toml").read_text()
         )["project"]["version"],
         "ui/package.json": json.loads((ROOT / "ui" / "package.json").read_text())["version"],
         "ui/package-lock.json": json.loads((ROOT / "ui" / "package-lock.json").read_text())["version"],

@@ -1,9 +1,6 @@
 Configuration
 =============
 
-Configuration
-=============
-
 bujang reads its configuration from three places. Most setups only touch the first one.
 
 .. code-block:: text

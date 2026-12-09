@@ -1,76 +1,170 @@
 Usage
 =====
 
-Run the default server
-----------------------
+Cheatsheet: what you might want to do, and how. Most of it is also in the UI: the **Setup Guide**
+(``/setup``) and the **Settings** page (``/settings``) run the same code with buttons.
+
+
+Walk through the first setup
+----------------------------
+
+Open ``http://127.0.0.1:8765/setup``. One step per page: the folders, the ssh config of the
+clusters, a first login (MFA prompts answered in the page), a first job (``hello_world.sh``,
+followed until it ends), secrets, and an agent. Each step has its link: ``<server>/setup#connect``.
+
+
+Start the server
+----------------
 
 .. code-block:: bash
 
-   bujang init                          # pick the job folder (asks; default: the current folder)
-   bujang secret add HF_TOKEN           # hidden prompt; scripts use {{ secrets.HF_TOKEN }}
-   bujang serve                         # http://127.0.0.1:8765: API + UI + MCP endpoint at /mcp
-   bujang serve --config ~/clusters.yaml --port 8080
-   bujang serve --no-mcp                # without the MCP endpoint
-   bujang cleanup --dry-run             # old job folders of the local cache without data
-   bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2   # ~/.ssh/config entries
-   bujang ssh test                      # can bujang reach every cluster?
+   bujang serve                                     # http://127.0.0.1:8765: API + UI + MCP endpoint at /mcp
+   bujang serve --port 8080 --config ~/clusters.yaml
+   bujang serve --no-mcp                            # without the MCP endpoint
+   bujang serve --fake-slurm                        # + the fake Slurm of a local cluster
 
-Job folder and secrets (``bujang init``, ``bujang secret``)
------------------------------------------------------------
 
-``bujang init`` picks the job folder, the folder of this machine where bujang mirrors every job
-(logs, outputs, metadata) and keeps its database and secrets. It writes ``local_cache`` to
-``~/.config/bujang/config.yaml``, the user file every command and server reads, and creates the
-folder. ``--job-folder PATH`` skips the question, ``--workdir`` sets the remote folder of the
-clusters that do not give their own ``remote_folder``. ``BUJANG_LOCAL_CACHE`` still wins over the
-file. Jobs already in the old folder are not moved.
+Pick, or change, the job folder
+-------------------------------
 
-``bujang secret add NAME`` stores a secret in ``<job folder>/.secrets`` (mode 0600), where the
-server reads it; job scripts use it as ``{{ secrets.NAME }}``. The value comes from a hidden
-prompt (asked twice), or from stdin with ``--stdin`` (``pass show hf | bujang secret add HF_TOKEN --stdin``), never from the command line. An existing secret is kept unless ``--force``. An
-environment variable of the same name wins over the file: the command warns about it.
+.. code-block:: bash
 
-SSH setup (``bujang ssh``)
+   bujang init                                      # asks; default: the current folder
+   bujang init --job-folder ~/bujang/jobs --workdir '~/scratch/bujang' --yes
+
+The job folder is where bujang mirrors every job (logs, outputs, metadata), next to its database and
+secrets. It is written to ``~/.config/bujang/config.yaml`` (``local_cache``);
+``BUJANG_LOCAL_CACHE`` wins over it. Jobs already in the old folder are not moved. ``--workdir`` is
+the folder of the jobs on the clusters that do not set their own ``remote_folder``.
+
+
+Give my job scripts a secret (an API token)
+-------------------------------------------
+
+.. code-block:: bash
+
+   bujang secret add HF_TOKEN                       # hidden prompt, asked twice
+   pass show hf | bujang secret add HF_TOKEN --stdin
+   bujang secret add HF_TOKEN --force               # replace it
+
+Scripts use it as ``{{ secrets.HF_TOKEN }}``, replaced when the job is submitted. It is stored in
+``<job folder>/.secrets`` (mode 0600). An environment variable of the same name wins; Bitwarden and
+your own command work too, see :ref:`secrets`.
+
+
+Set up ssh for a plugin's clusters
+----------------------------------
+
+.. code-block:: bash
+
+   bujang ssh show    --plugin mila                 # print the block it would add
+   bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2 --dry-run
+   bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2
+   bujang ssh remove  --plugin mila                 # undo
+
+* The block goes at the end of ``~/.ssh/config`` between ``# >>> bujang:<plugin> ...`` /
+  ``# <<< bujang:<plugin> <<<`` anchors; installing again updates it.
+* The file is backed up first (``<file>.bujang-<YYYYmmdd-HHMMSS>.bak``, ``--no-backup`` to skip) and
+  the diff is printed.
+* **Your own entries win** and are never edited: the block leaves out the options you set for a host
+  (so yours is the only ``IdentityFile``), and copies the options of a host of yours with another
+  alias but the same ``HostName`` and ``Port``. ``Match`` sections and ``Include``\ d files are not
+  read. ``--dedupe`` removes other copies of the block.
+* The placeholder values (``MILA_USER``) are remembered in the block, else read from your entries,
+  else asked for.
+
+Same on the Settings page: ``<server>/settings#ssh``.
+
+
+Add my own cluster
+------------------
+
+.. code-block:: bash
+
+   bujang cluster add mycluster --remote-folder '~/scratch/bujang' --profile short='--gpus=1 --time=1:00:00'
+   bujang cluster list                              # every cluster, its profiles, the file it comes from
+   bujang cluster remove mycluster
+
+``mycluster`` is a host of your ``~/.ssh/config``. It writes ``~/.config/bujang/cluster-mycluster.yaml``
+and tests the connection. See :doc:`/UserGuide/configuration`.
+
+
+Check that bujang reaches my clusters
+-------------------------------------
+
+.. code-block:: bash
+
+   bujang ssh test                                  # every cluster and data mover
+   bujang ssh test mila --json
+
+Read only. For each host: an open ControlMaster (``ssh -O check``), a connection without prompts
+(auth / MFA, host key, DNS, timeout and refused told apart), the Slurm commands and the remote
+folder. Exit code 0 when every host passes.
+
+
+Log in to a cluster with MFA
+----------------------------
+
+**Connect** on the jobs page (or ``ssh <alias>`` in a terminal) opens the shared connection; the MFA
+prompts are answered in the page. bujang only syncs a cluster it can reach without a prompt: when
+jobs run on one it cannot, the button turns into **Reconnect**.
+
+
+Try bujang without a cluster
+----------------------------
+
+.. code-block:: bash
+
+   bujang serve --fake-slurm
+
+with ``clusters: {here: {ssh: local}}`` in ``~/.config/bujang/config.yaml``: the jobs run on this
+machine, on bujang's fake Slurm. See :doc:`/UserGuide/fakeslurm`.
+
+
+Wait for jobs from a shell
 --------------------------
 
-The same steps, with buttons, are on the Settings page: send someone ``<server>/settings#ssh`` (every
-card of the Settings and Janitor pages has such a link, the icon next to its title copies it).
+.. code-block:: bash
 
-Plugins can ship the ``~/.ssh/config`` entries of their clusters. ``bujang ssh`` manages them:
+   bujang wait train_ab12cd34                       # until the job ends
+   bujang wait train_ab12cd34 eval_ef56ab78 --all --timeout 3600
+
+
+Check a running job's output for problems
+-----------------------------------------
 
 .. code-block:: bash
 
-   bujang ssh show    --plugin mila                    # print the block
-   bujang ssh install --plugin mila --set MILA_USER=me --set ALLIANCE_USER=me2
-   bujang ssh remove  --plugin mila                    # undo
-   bujang ssh test    [CLUSTER ...] [--json]           # connect to each cluster, read only
+   python -m bujang.instrumentation.validation ~/bujang/jobs/train_ab12cd34/output --watch 60 --exit-on error
 
-- ``install`` writes the block between ``# >>> bujang:<plugin> <version> ...`` / ``# <<< bujang:<plugin> <<<``
-  anchors, at the end of the file, and replaces it on the next install (an update). The placeholder values
-  are remembered in the block (``# bujang-vars:``), else read in your own entries (the ``User`` of these hosts,
-  when they agree), prompted for on a terminal, an error otherwise.
-- Every write backs the file up first (``<file>.bujang-<YYYYmmdd-HHMMSS>.bak``, ``--no-backup`` to skip),
-  prints the diff (``--dry-run``: only the diff), keeps the file mode, line endings and everything
-  outside the anchors, and checks each alias with ``ssh -G``.
-- **Your own entries win** and are never edited nor removed: the block stays after them (ssh uses the first
-  value it finds for each option; an update moves the block back to the end), and leaves out the options
-  they set for a host, so that yours is the only ``IdentityFile`` offered. A host of yours with another
-  alias but the same ``HostName`` and ``Port`` counts too: its options are copied in the block, before the
-  plugin's (not its forwards), and refreshed by the next install. ``install`` and the Settings page tell,
-  per host, which options are yours. A bare ``Host *`` still applies, but is not part of the merge;
-  ``Match`` sections and ``Include``\ d files are not read. ``--dedupe`` removes other copies of the block.
-- ``test`` checks, for every cluster and ssh executor host (data movers): an open ControlMaster
-  connection (``ssh -O check``), a connection without prompts (BatchMode; auth / MFA, host key, DNS,
-  timeout and refused are told apart), the Slurm commands and the remote workdir. Exit code 0 when
-  every host passes. On clusters with MFA, log in once first: **Connect** on the jobs page (or ``ssh <alias>`` in a terminal).
+NaN losses, stalls, hung collectives, idle or overheated GPUs, a slow data loader, ... See
+:ref:`validation`.
 
-Setup guide
------------
 
-The **Setup Guide** entry of the UI's side panel (``/setup``) walks a new user through the first setup,
-one step per page: the folders, the ssh config of the clusters, a first login (MFA prompts answered in
-the page), a first job (the built-in ``hello_world.sh``, submitted and followed until it ends), secrets,
-and an agent connected to the MCP endpoint. The folder, SSH and secret steps are the Settings cards
-below. The step list checks what bujang sees by itself (ssh entries installed, a connection open, a job
-in the job folder, an agent session); the other steps get their check once passed with **Next**
-(remembered by the browser). Each step has its link: ``<server>/setup#connect``.
+Rebuild the views of the job folder
+-----------------------------------
+
+.. code-block:: bash
+
+   bujang organize --dry-run                        # what would change
+   bujang organize                                  # clusters/, experiments/, groups/, projects/ links
+
+See :doc:`/UserGuide/job_folder`.
+
+
+Clean up the job folder
+-----------------------
+
+.. code-block:: bash
+
+   bujang cleanup --dry-run                         # job folders older than 7 days without data
+   bujang cleanup --min-age-days 30 --yes
+
+Archiving an experiment and removing the jobs that never ran are on the Janitor page
+(``/janitor#cleanup``), see :ref:`archiving`.
+
+
+Connect a coding agent
+----------------------
+
+See :ref:`connect-an-agent`.

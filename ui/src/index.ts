@@ -27,6 +27,36 @@ export { LogDisplay } from './views/LogDisplay';
 export { JobArtifactsCard } from './views/JobArtifacts';
 export { JobImportantButton, JobGroupsButton, JobImportantStar } from './views/JobMarks';
 
+// Extensions and the standalone app
+export {
+    defineBujangExtension,
+    mergeExtensions,
+    useBujangExtensions,
+    BujangSlot,
+    ExtensionBoundary,
+    extensionCss,
+    extensionNavItems,
+    extensionRouteElements,
+    BUILTIN_BLOCK_KINDS,
+} from './extensions';
+export type {
+    BujangExtension,
+    BujangExtensions,
+    BujangBlockDefinition,
+    BujangBlockProps,
+    ExtensionBlock,
+    BujangPageDefinition,
+    BujangJobTabDefinition,
+    BujangJobTabProps,
+    BujangCardDefinition,
+    BujangCardProps,
+    BujangCardSlot,
+    BujangTheme,
+} from './extensions';
+export { BujangApp } from './app/BujangApp';
+export type { BujangAppProps } from './app/BujangApp';
+export { importExtension, loadServerExtensions, shareModules, SHARED_MODULES } from './app/runtime';
+
 // Provider, paths, routes
 export { BujangProvider, useBujang, useBujangPaths } from './context';
 export type { BujangProviderProps, BujangContextValue } from './context';

@@ -40,6 +40,7 @@ import {
     getJobEnvironment,
     getProjects,
 } from '../api';
+import { BujangSlot } from '../extensions';
 import type { SlurmProfile, SlurmJob, ApiError, ScheduledJob, JobEnvironment } from '../types';
 
 const formatSize = (n: number) =>
@@ -49,6 +50,8 @@ const formatSize = (n: number) =>
 const attachmentName = (file: File) => (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
 
 const ENV_VIEW_KEY = 'bujang-submit-env-view';
+// the job environment card: collapsed (only its title) unless opened, as last left
+const ENV_OPEN_KEY = 'bujang-submit-env-open';
 
 /**
  * What the job finds in its environment: the BUJANG_* variables resolved for the cluster and the job's
@@ -62,10 +65,17 @@ const EnvironmentCard: React.FC<{ cluster: string; name: string }> = ({ cluster,
         try { localStorage.setItem(ENV_VIEW_KEY, v); } catch { /* this page only */ }
         setView(v);
     };
+    const [open, setOpen] = useState<boolean>(() => {
+        try { return localStorage.getItem(ENV_OPEN_KEY) === '1'; } catch { return false; }
+    });
+    const toggleOpen = (on: boolean) => {
+        try { localStorage.setItem(ENV_OPEN_KEY, on ? '1' : '0'); } catch { /* this page only */ }
+        setOpen(on);
+    };
     const { data, error } = useQuery<JobEnvironment, ApiError>({
         queryKey: ['bujang-job-environment', cluster, name],
         queryFn: () => getJobEnvironment(cluster, name),
-        enabled: !!cluster,
+        enabled: !!cluster && open,
         staleTime: 60_000,
         placeholderData: (previous) => previous,
         retry: false,
@@ -79,7 +89,8 @@ const EnvironmentCard: React.FC<{ cluster: string; name: string }> = ({ cluster,
                         <Icon color="var(--color-text-muted)"><LuBookOpen /></Icon>
                         <Heading size="sm" fontWeight="semibold" color="var(--color-text)">Job environment</Heading>
                     </HStack>
-                    <HStack gap={0} borderWidth="1px" borderColor="var(--color-border)" borderRadius="md" overflow="hidden">
+                    <HStack gap={2}>
+                    {open && <HStack gap={0} borderWidth="1px" borderColor="var(--color-border)" borderRadius="md" overflow="hidden">
                         {(['table', 'tree'] as const).map(v => (
                             <Button key={v} size="xs" variant={view === v ? 'solid' : 'ghost'} borderRadius={0}
                                 bg={view === v ? 'var(--color-primary)' : undefined}
@@ -88,8 +99,21 @@ const EnvironmentCard: React.FC<{ cluster: string; name: string }> = ({ cluster,
                                 {v === 'table' ? 'Variables' : 'Folder'}
                             </Button>
                         ))}
+                    </HStack>}
+                    <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => toggleOpen(!open)}
+                        aria-expanded={open}
+                        color="var(--color-text-muted)"
+                        title={open ? 'Hide the job environment' : 'Show the BUJANG_* variables and the job folder'}
+                    >
+                        {open ? <LuChevronUp /> : <LuChevronDown />}
+                        {open ? 'Less' : 'Show'}
+                    </Button>
                     </HStack>
                 </HStack>
+                {open && <>
                 <Text fontSize="xs" color="var(--color-text-muted)">
                     Set by bujang in the <code># {'{START}'}</code> block. Values for a job of <b>{cluster}</b>
                     {data ? <> named <code>{data.job_id}</code> (its last 8 characters are drawn at submission)</> : null}.
@@ -113,6 +137,7 @@ const EnvironmentCard: React.FC<{ cluster: string; name: string }> = ({ cluster,
                         {data.tree.join('\n')}
                     </Box>
                 )}
+                </>}
             </VStack>
         </Card.Root>
     );
@@ -1399,10 +1424,12 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
                         </Card.Root>
 
                         <EnvironmentCard cluster={selectedCluster} name={jobNameValue} />
+                        <BujangSlot slot="submit.left" cluster={selectedCluster} />
                     </VStack>
 
                     {/* Right Column - Script Editor */}
                     <VStack align="stretch" gap={4} height="100%" overflow="hidden">
+                        <BujangSlot slot="submit.right" cluster={selectedCluster} />
                         {/* Template Section */}
                         <Card.Root
                             bg="var(--color-bg-card)"

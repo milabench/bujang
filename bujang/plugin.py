@@ -14,6 +14,10 @@ bringing everything that package adds to bujang. Every part is optional:
   failures, see `bujang.instrumentation.validation`), run after the built-in ones
 * `mcp_instructions()`: a paragraph added to the default instructions of the MCP server (the
   ``mcp_instructions`` setting, when set, replaces them all)
+* `overview_blocks()`: the Overview block kinds it adds, ``{kind: [field names] or None}`` (None: any
+  JSON fields); the server accepts layouts using them, its `ui_extension` draws them
+* `ui_extension`: a built ES module (``defineBujangExtension`` of ``@milabench/bujang``, built with
+  ``bujangExtensionVite``) the bujang UI imports at start up; its folder is served with it (chunks, CSS)
 
 Write one::
 
@@ -71,6 +75,8 @@ class Plugin:
     ssh_config: str | None = None
     # version of the distribution, filled when the plugin is discovered
     version: str | None = None
+    # the built JS module of its UI extension: plugin_dir(__file__, "ui", "index.js")
+    ui_extension: str | None = None
 
     def organizers(self) -> Iterable:
         """`Organizer` subclasses or objects; the `organizers` setting picks them by name"""
@@ -96,6 +102,11 @@ class Plugin:
     def mcp_instructions(self) -> str | None:
         """A short paragraph added to the default instructions of the MCP server"""
         return None
+
+    def overview_blocks(self) -> dict:
+        """Overview block kinds this plugin adds: ``{kind: [its field names besides kind and title]}``, or
+        ``{kind: None}`` to accept any field. Drawn by the plugin's `ui_extension`."""
+        return {}
 
     def __repr__(self):
         return f"{type(self).__name__}({self.name!r})"
@@ -165,3 +176,42 @@ def mcp_paragraphs(plugins: Iterable) -> list[str]:
     return [
         text.strip() for _, text in call_hook(plugins, "mcp_instructions") if isinstance(text, str) and text.strip()
     ]
+
+
+def overview_blocks(plugins: Iterable) -> dict[str, frozenset | None]:
+    """{kind: allowed fields (None: any)} of the `overview_blocks()` of the plugins; a later plugin wins on a
+    kind, an invalid entry is left out with a warning"""
+    found: dict[str, frozenset | None] = {}
+    for plugin, kinds in call_hook(plugins, "overview_blocks"):
+        if not isinstance(kinds, dict):
+            if kinds:
+                log.warning("bujang plugin %s: overview_blocks() must return a dict", plugin.name)
+            continue
+        for kind, fields in kinds.items():
+            if not isinstance(kind, str) or not kind.strip():
+                log.warning("bujang plugin %s: block kind %r is not a name", plugin.name, kind)
+            elif fields is None:
+                found[kind] = None
+            elif isinstance(fields, (list, tuple, set, frozenset)) and all(isinstance(f, str) for f in fields):
+                found[kind] = frozenset(fields)
+            else:
+                log.warning(
+                    "bujang plugin %s: fields of block kind %s must be a list of names or None", plugin.name, kind
+                )
+    return found
+
+
+def ui_extensions(plugins: Iterable) -> list[tuple[Plugin, Path]]:
+    """(plugin, entry file) of the plugins with a `ui_extension` file, in plugin order; a missing file is left
+    out with a warning"""
+    found = []
+    for plugin in plugins or ():
+        entry = getattr(plugin, "ui_extension", None)
+        if not entry:
+            continue
+        path = Path(entry).expanduser()
+        if path.is_file():
+            found.append((plugin, path.resolve()))
+        else:
+            log.warning("bujang plugin %s: ui_extension %s is not a file (not built?)", plugin.name, entry)
+    return found

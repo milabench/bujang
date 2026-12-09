@@ -1059,3 +1059,25 @@ export const janitorPrune = async (): Promise<{ removed: number }> => {
         return response.data;
     } catch (error) { return handleError(error); }
 };
+
+/** A UI extension a plugin of the server ships (Plugin.ui_extension) */
+export interface UiExtensionInfo {
+    name: string;
+    version?: string | null;
+    /** relative to the API prefix */
+    url: string;
+    /** the Overview block kinds the plugin declares */
+    block_kinds?: string[];
+}
+
+export const getUiExtensions = async (): Promise<UiExtensionInfo[]> => {
+    try {
+        const response = await api.get<{ extensions: UiExtensionInfo[] }>('/ui/extensions');
+        return response.data.extensions ?? [];
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+/** The URL the browser imports a UI extension from (apiBase after the baseURL of the axios instance) */
+export const uiExtensionUrl = (url: string): string => `${urlBase()}${url}`;

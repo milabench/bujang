@@ -20,10 +20,15 @@
       "development": "./src/theme.css",
       "default": "./dist/theme.css"
     },
+    "./vite": {
+      "types": "./vite/index.d.ts",
+      "default": "./vite/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "vite",
     "src",
     "README.md"
   ],

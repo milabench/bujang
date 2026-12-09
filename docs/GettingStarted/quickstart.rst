@@ -87,16 +87,27 @@ Run
 
    bujang serve      # http://127.0.0.1:8765: UI + API + MCP endpoint at /mcp
 
-.. figure:: /_static/screenshots/setup.png
-   :alt: The Setup Guide
-   :width: 100%
-
-   The Setup Guide: one step per page, checked against what bujang sees.
-
 .. tip::
 
    Open ``http://127.0.0.1:8765/setup``: the Setup Guide walks through the folders, the ssh
    config, a first login (MFA prompts answered in the page), a first job and an agent.
+
+Submit a job
+------------
+
+Open **Submit Job** (``http://127.0.0.1:8765/jobs/submit``), pick a cluster and a profile, choose a
+script template (``hello_world.sh`` to start) and press **Submit Job**. The arguments of the script
+show as a form; see :doc:`/UserGuide/scripts`.
+
+The job then appears on the **Jobs** page, refreshed every 30 s: its status, cluster, partition and
+time limit, with the steps of a pipeline marked and a rerun button once it has ended. Click a job for
+its logs and plots.
+
+.. figure:: /_static/screenshots/jobs.png
+   :alt: The Jobs page
+   :width: 100%
+
+   The Jobs page: every job of every cluster, filtered by cluster, experiment or project.
 
 .. _connect-an-agent:
 
@@ -172,6 +183,45 @@ the agent there (else the name the client gives, else ``BUJANG_AGENT_NAME``).
              }
            }
          }
+
+   .. tab-item:: Copilot CLI
+
+      .. code-block:: bash
+
+         copilot mcp add --transport http --header "X-Agent-Name: copilot-cli" bujang http://127.0.0.1:8765/mcp
+
+      or ``~/.copilot/mcp-config.json`` (``.mcp.json`` or ``.github/mcp.json`` in the repository):
+
+      .. code-block:: json
+
+         {
+           "mcpServers": {
+             "bujang": {
+               "type": "http",
+               "url": "http://127.0.0.1:8765/mcp",
+               "headers": {"X-Agent-Name": "copilot-cli"},
+               "tools": ["*"]
+             }
+           }
+         }
+
+   .. tab-item:: Antigravity
+
+      ``~/.gemini/config/mcp_config.json`` (or ``.agents/mcp_config.json`` in the repository; in the
+      IDE: agent panel, ``...``, MCP Servers, Manage MCP Servers, View raw config):
+
+      .. code-block:: json
+
+         {
+           "mcpServers": {
+             "bujang": {
+               "serverUrl": "http://127.0.0.1:8765/mcp",
+               "headers": {"X-Agent-Name": "antigravity"}
+             }
+           }
+         }
+
+      The Antigravity CLI: ``agy mcp add --type http -H "X-Agent-Name: antigravity" bujang http://127.0.0.1:8765/mcp``.
 
    .. tab-item:: opencode
 

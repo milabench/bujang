@@ -4,6 +4,12 @@ Settings and Janitor pages
 Settings page
 -------------
 
+.. figure:: /_static/screenshots/settings.png
+   :alt: The Settings page
+   :width: 100%
+
+   The Settings page.
+
 The UI's Settings page (``/settings``) shows and edits what ``bujang init``, ``bujang ssh`` and
 ``bujang secret`` manage, through the same code:
 
@@ -35,6 +41,12 @@ UI's ``<BujangProvider mcpUrl=...>``) so the Agent Activity page shows where age
 
 Janitor page
 ------------
+
+.. figure:: /_static/screenshots/janitor.png
+   :alt: The Janitor page
+   :width: 100%
+
+   The Janitor page: what runs in the background, per cluster, and what it costs.
 
 ``/janitor`` shows what bujang does in the background and what it costs the clusters. Each card has a
 link (the icon next to its title, ``/janitor#clusters``):

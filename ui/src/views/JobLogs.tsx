@@ -190,6 +190,27 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         staleTime: Infinity,
     });
 
+    // Opened without its Slurm id (/joblogs/-/<id>: a submission whose output did not show it, a link
+    // that only knew the bujang id): ask the server until it knows it (the squeue sync finds it), then
+    // put it in the URL
+    const missingSlurmId = !slurmJobId || slurmJobId === NO_JOB_ID;
+    const { data: resolvedJob } = useQuery({
+        queryKey: ['slurm-job-id', jrJobId],
+        queryFn: () => getSlurmJobCluster(jrJobId!),
+        enabled: !!jrJobId && missingSlurmId,
+        refetchInterval: (query) => {
+            const d = query.state.data;
+            // ssh steps have no Slurm id
+            return d && (d.slurm_id || (d.executor && d.executor !== 'slurm')) ? false : 5000;
+        },
+    });
+    useEffect(() => {
+        if (missingSlurmId && jrJobId && resolvedJob?.slurm_id) {
+            const query = searchParams.toString();
+            navigate(`${paths.jobLogs(resolvedJob.slurm_id, jrJobId)}${query ? `?${query}` : ''}`, { replace: true });
+        }
+    }, [missingSlurmId, jrJobId, resolvedJob, navigate, paths, searchParams]);
+
     // Backup job info query for additional details (non-polling)
     const {
         data: jobInfoData,
@@ -375,10 +396,8 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 queryClient.invalidateQueries({ queryKey: ['slurm-job-status-simple'] });
                 queryClient.invalidateQueries({ queryKey: ['slurm-job-info'] });
 
-                // Navigate to the new job logs after a short delay
-                setTimeout(() => {
-                    navigate(paths.jobLogs(result.job_id || NO_JOB_ID, result.jr_job_id || NO_JOB_ID));
-                }, 2000);
+                // the logs of the new job (the toast stays up)
+                if (result.jr_job_id) navigate(paths.jobLogs(result.job_id || NO_JOB_ID, result.jr_job_id));
             } else {
                 toaster.create({
                     title: 'Rerun Failed',

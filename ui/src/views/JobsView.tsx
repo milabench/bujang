@@ -31,6 +31,7 @@ import { SshConnectButton } from '../components/SshConnectDialog';
 import { JobsTable, fromActive, fromPersisted, mergeRows } from './JobsTable';
 import { BujangSlot } from '../extensions';
 import { SETTINGS_KEY } from './SettingsView';
+import { NO_JOB_ID } from '../constants';
 
 interface JobsViewProps {
     /** organizer filters always applied, not shown in the filter bar ({ projects: 'my-repo' }) */
@@ -306,6 +307,8 @@ export const JobsView: React.FC<JobsViewProps> = ({ filters, title, pageTitle, h
             });
             queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
             queryClient.invalidateQueries({ queryKey: ['slurm-persisted-jobs'] });
+            // open the logs of the new job
+            if (data.jr_job_id) navigate(paths.jobLogs(data.job_id || NO_JOB_ID, data.jr_job_id));
         },
         onError: (error: ApiError) => {
             toaster.create({

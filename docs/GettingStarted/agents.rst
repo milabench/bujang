@@ -6,6 +6,12 @@ Agents (MCP server)
    To connect an agent (Claude Code, Codex, Gemini CLI, Cursor, VS Code, opencode, or any stdio
    client), and to limit what it may do, see :ref:`connect-an-agent` in the Quick start.
 
+.. figure:: /_static/screenshots/agent.png
+   :alt: The Agent Activity page
+   :width: 100%
+
+   The Agent Activity page: each agent session, its notes, and the jobs it submitted with the reason it gave.
+
 ``bujang serve`` and ``bujang dev`` serve the MCP endpoint by default, on the same port as the API
 and the UI. Agents submit and monitor jobs through the same code as the UI, and what they do
 shows up on the Agent Activity page. Besides submitting, an agent can save scripts, pipelines and

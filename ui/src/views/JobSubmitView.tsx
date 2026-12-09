@@ -1,6 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useBujangPaths } from '../context';
+import { NO_JOB_ID } from '../constants';
 import { useQuery } from '@tanstack/react-query';
 import { Box, Spinner, VStack, Text } from '@chakra-ui/react';
 import { JobSubmissionForm } from './JobSubmit';
@@ -63,6 +64,8 @@ export const JobSubmitView: React.FC = () => {
             clusters={clusters || []}
             activeJobs={activeJobs || []}
             onClose={() => navigate(paths.jobs())}
+            // open the logs of the new job; the page finds its Slurm id when the submission did not show it
+            onSubmitted={(result) => navigate(result.jr_job_id ? paths.jobLogs(result.job_id || NO_JOB_ID, result.jr_job_id) : paths.jobs())}
             syncUrl
         />
     );

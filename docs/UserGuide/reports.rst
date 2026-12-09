@@ -106,6 +106,12 @@ a processor of the server reads.
 Overview layout
 ---------------
 
+.. figure:: /_static/screenshots/overview.png
+   :alt: The Overview tab of a job
+   :width: 100%
+
+   The Overview tab of an 8-GPU job, with a layout file: progress, losses, throughput, GPUs, Gantt chart and time per lane.
+
 The Overview tab shows panels: the log view (the rows of role ``log``), charts, and the media of the job. Its layout is JSON:
 
 .. code-block:: json
@@ -184,6 +190,12 @@ setting); **Reset** removes the layout saved for the experiment or the script.
 
 Overview of an experiment, a group, a project
 ---------------------------------------------
+
+.. figure:: /_static/screenshots/experiment.png
+   :alt: The Overview of an experiment
+   :width: 100%
+
+   The Overview of an experiment: the compare table of its jobs (arguments, state, step), and the loss and throughput of every job.
 
 The page of an experiment, a group or a project (``/experiments/<name>``, ``/groups/<name>``,
 ``/projects/<name>``) has an **Overview \| Jobs** switch, on the Overview first (``?view=jobs``: the list of its

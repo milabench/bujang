@@ -196,6 +196,26 @@ def validate_slurm_job_id(s_job_id):
 HELD_REASONS = ("JobHeldUser", "JobHeldAdmin")
 
 
+_SUBMITTED = re.compile(r"Submitted batch job (\d+)")
+# sbatch --parsable: "<id>" or "<id>;<cluster>" on a line of its own
+_PARSABLE = re.compile(r"^(\d+)(;\S+)?$")
+
+
+def sbatch_job_id(stdout: str | None) -> str | None:
+    """The Slurm job id in the output of a submission (the prologue, which runs sbatch): "Submitted batch
+    job <id>", or the line `sbatch --parsable` prints; the last one wins (a user prologue may print first)"""
+    if not stdout:
+        return None
+    found = _SUBMITTED.findall(stdout)
+    if found:
+        return found[-1]
+    for line in reversed(stdout.splitlines()):
+        m = _PARSABLE.match(line.strip())
+        if m:
+            return m.group(1)
+    return None
+
+
 def strip_hold(cmd: str) -> str:
     """`cmd` (an sbatch command line) without --hold / -H"""
     return re.sub(r"(?<!\S)(?:--hold|-H)(?!\S)", "", cmd)

@@ -1,6 +1,13 @@
 Changelog
 =========
 
+2026-12-09 (0.1.31)
+-------------------
+
+* **0.1.31**: never answers an MFA prompt (BatchMode for every ssh, a cluster that refused the login waits
+  for one); the jobs page lists the local jobs when a cluster is out of reach; the app mounts again (loading
+  spinner inside ChakraProvider); Slurm id found after the submission; job logs opened on submit
+
 2026-12-05 (0.1.22 to 0.1.30)
 -----------------------------
 

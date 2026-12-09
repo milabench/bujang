@@ -1,4 +1,4 @@
-"""The bujang-mila plugin (contrib/bujang-mila, installed in the dev environment)."""
+"""The bujang-mila plugin (plugins/bujang-mila, installed in the dev environment)."""
 
 import re
 from pathlib import Path
@@ -28,8 +28,9 @@ def test_clusters_come_from_mila(tmp_path):
 
     sources = client.get("/api/slurm/config/sources").json()
     assert "mila" in [p["name"] for p in sources["plugins"]]
-    assert sources["clusters"]["mila"]["source"]["kind"] == "plugin"
-    assert sources["clusters"]["mila"]["source"]["name"] == "mila"
+    # defined by the mila plugin (another installed plugin may add to it after)
+    first = sources["clusters"]["mila"]["sources"][0]
+    assert first["kind"] == "plugin" and first["name"] == "mila"
 
     profiles = client.get("/api/slurm/profiles").json()
     assert any(p["cluster"] == "mila" for p in profiles)

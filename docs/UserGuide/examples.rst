@@ -45,7 +45,7 @@ The built-in profile ``example-cpu`` (``bujang/defaults/profiles.yaml``: 1 core,
 the pipeline on the default cluster. Redefine it in a user file if your cluster needs an account
 or a partition, or pick one of your profiles in the pipeline.
 
-Mila clusters (``contrib/bujang-mila/bujang_mila/config/scripts/``)
+Mila clusters (``plugins/bujang-mila/bujang_mila/config/scripts/``)
 -------------------------------------------------------------------
 
 Installed with ``bujang[mila]``.

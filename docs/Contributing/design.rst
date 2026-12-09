@@ -217,11 +217,12 @@ scripts/pipelines) is a **YAML file**. Python code only discovers and merges the
   Hooks are called with ``bujang.plugin.call_hook``: one that raises is skipped with a warning.
   Plugins run on the serving side only (API, MCP server), never in a job.
   Users get them through extras: ``uv pip install 'bujang[mila]'``, where
-  ``mila = ["bujang-mila"]``. In-repo plugins live in ``contrib/bujang-<name>/``, each a
-  standalone pyproject; the first one is ``contrib/bujang-mila`` (Mila clusters). They are
+  ``mila = ["bujang-mila"]``. In-repo plugins live in ``plugins/bujang-<name>/``, each a
+  standalone pyproject: ``plugins/bujang-mila`` (Mila clusters) and ``plugins/bujang-example-ui`` (a UI
+  extension of each kind, not published). They are
   published to PyPI with bujang by the release workflow, so the extras are plain
   requirements (``mila = ["bujang-mila>=0.1.1"]``); a source checkout installs them from
-  ``contrib/`` (``[tool.uv.sources]``).
+  ``plugins/`` (``[tool.uv.sources]``).
 - **User YAML**: any number of extra files or dirs, given through
   ``BujangConfig(config_paths=[...])``, the env var ``BUJANG_CONFIG`` (os.pathsep-separated),
   ``bujang serve --config path.yaml`` (repeatable), and ``~/.config/bujang/*.yaml`` if present.

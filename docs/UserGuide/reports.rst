@@ -151,7 +151,7 @@ The layout of a job is the first of:
 3. the first **layout file** for it in your config folders, ``~/.config/bujang/layouts/*.yaml`` (see below)
 4. the one of a **plugin**: ``Plugin.overview_layout(job, data)`` (None leaves the job to the next), or a
    layout file ``layouts/*.yaml`` in its config folder
-   (`bujang-mila <https://github.com/milabench/bujang/tree/main/contrib/bujang-mila>`__ has one for its MNIST
+   (`bujang-mila <https://github.com/milabench/bujang/tree/main/plugins/bujang-mila>`__ has one for its MNIST
    example)
 5. the **``overview_layout`` setting** (:doc:`Configuration </UserGuide/configuration>`)
 6. the built-in one, ``bujang/defaults/layouts/default.yaml``: the progress bar (for a job with ``progress``

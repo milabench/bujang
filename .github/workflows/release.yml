@@ -1,6 +1,6 @@
 name: release
 
-# Push a tag v<version> (the version of pyproject.toml, bujang/__init__.py, contrib/bujang-mila and
+# Push a tag v<version> (the version of pyproject.toml, bujang/__init__.py, plugins/bujang-mila and
 # ui/package.json): builds every package, attaches them to a GitHub release of the tag, then
 # publishes bujang and bujang-mila to PyPI and @milabench/bujang to npm (trusted publishing:
 # workflow release.yml, environments pypi, pypi-mila and npm, no token stored in the repository).
@@ -59,7 +59,7 @@ jobs:
         run: |
           rm -rf dist
           uv build
-          uv build contrib/bujang-mila -o dist
+          uv build plugins/bujang-mila -o dist
           ls -l dist
 
       - name: The wheel built from the sdist needs no Node

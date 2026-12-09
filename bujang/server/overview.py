@@ -546,6 +546,12 @@ def _layout(content: dict, data: dict) -> dict:
     return validate({"panels": _events(_expand(content["panels"], job, named), job)})
 
 
+def layout_file(path: str, data: dict) -> dict:
+    """The layout a layout file (``layouts/*.yaml``, `use:` of the built-in panels included) gives a job
+    whatever its ``jobs`` patterns: for a plugin's `overview_layout` (ValueError when it is not valid)"""
+    return _layout(_read_file(path), data)
+
+
 def default_layout(data: dict) -> dict:
     """The built-in layout (DEFAULT_FILE) for the data files of a job (`data`: GET /jobs/<id>/data)"""
     return _layout(_read_file(DEFAULT_FILE), data)

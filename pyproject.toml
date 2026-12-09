@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bujang"
-version = "0.1.31"
+version = "0.1.32"
 description = "Slurm job management (jobs, pipelines, scheduled jobs, agent activity) as a reusable library"
 readme = "README.md"
 license = "MIT"
@@ -43,7 +43,7 @@ instrumentation = [
     "voir[cuda]>=0.2.24",
 ]
 mila = [
-    # on PyPI; a source checkout uses contrib/bujang-mila ([tool.uv.sources] below)
+    # on PyPI; a source checkout uses plugins/bujang-mila ([tool.uv.sources] below)
     "bujang-mila>=0.1.1",
 ]
 dev = [
@@ -71,12 +71,12 @@ include = ["bujang*"]
 "bujang" = ["skills/**/*.md", "defaults/*.yaml", "defaults/*.md", "defaults/layouts/*.yaml", "defaults/scripts/**/*.sh", "defaults/scripts/**/*.json"]
 
 [tool.uv.sources]
-bujang-mila = { path = "contrib/bujang-mila", editable = true }
+bujang-mila = { path = "plugins/bujang-mila", editable = true }
 
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-extend-exclude = ["ui", "contrib/*/build", "build"]
+extend-exclude = ["ui", "plugins/*/build", "build"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]

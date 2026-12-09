@@ -447,8 +447,9 @@ export const JobsView: React.FC<JobsViewProps> = ({ filters, title, pageTitle, h
                         title=""
                         rows={allRows}
                         total={allActiveJobs.length + allPersistedJobs.length - duplicates}
-                        loading={activeJobsLoading || persistedJobsLoading}
-                        error={activeJobsError || persistedJobsError}
+                        loading={persistedJobsLoading}
+                        // squeue failing (a cluster out of reach) does not hide the jobs of the local cache
+                        error={persistedJobsError || (allRows.length === 0 ? activeJobsError : null)}
                         empty="No jobs found"
                         emptyHint="Submit a new job to get started"
                         cardProps={{ flex: '1', minH: '300px', display: 'flex', flexDirection: 'column' }}

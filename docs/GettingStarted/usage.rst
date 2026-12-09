@@ -109,6 +109,11 @@ Log in to a cluster with MFA
 prompts are answered in the page. bujang only syncs a cluster it can reach without a prompt: when
 jobs run on one it cannot, the button turns into **Reconnect**.
 
+Every ssh, rsync and scp of bujang runs with ``BatchMode=yes``: none of them ever answers an MFA prompt (an
+unanswered prompt counts as a failed passcode, and enough of them lock the token). A cluster that refuses
+the login waits: nothing goes to it until you log in again (Connect, or ``ssh <alias>`` in a terminal),
+and the jobs page keeps listing the jobs of the local copy.
+
 
 Try bujang without a cluster
 ----------------------------

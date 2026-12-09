@@ -23,6 +23,33 @@ def _result(success, stdout="", stderr="", returncode=0, timed_out=False):
     }
 
 
+# Every ssh bujang runs is non-interactive: on a cluster with two-factor authentication a background
+# ssh must never reach the passcode prompt (with no terminal it answers it empty, and every empty
+# answer counts against the OTP fail counter until the token is locked). The Connect login
+# (bujang.sshlogin) is the one ssh that prompts, it does not go through here.
+BATCH = ("-o", "BatchMode=yes")
+BATCH_RSH = "ssh -o BatchMode=yes"
+
+
+def batch_args(args: tuple) -> tuple:
+    """`args` (a local command) with BatchMode=yes for ssh, scp and rsync (-e), unless the command
+    already says how ssh runs (a BatchMode option, rsync -e / --rsh)"""
+    if not args:
+        return args
+    program = os.path.basename(str(args[0]))
+    rest = tuple(args[1:])
+    words = [str(a) for a in rest]
+    if program in ("ssh", "scp"):
+        if any("batchmode" in w.lower() for w in words):
+            return args
+        return (args[0], *BATCH, *rest)
+    if program == "rsync":
+        if any(w in ("-e", "--rsh") or w.startswith("--rsh=") for w in words):
+            return args
+        return (args[0], "-e", BATCH_RSH, *rest)
+    return args
+
+
 def _local_path(arg: str) -> str:
     """`local:<path>` (scp / rsync to a local cluster) -> the path, ~ expanded"""
     if isinstance(arg, str) and arg.startswith(f"{LOCAL}:"):
@@ -73,7 +100,7 @@ class CommandRunner:
             if host == LOCAL:
                 return self._local_shell(command, timeout)
             result = subprocess.run(
-                f"ssh {host} {command}",
+                f"ssh -o BatchMode=yes {host} {command}",
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -88,7 +115,7 @@ class CommandRunner:
 
     def local(self, *args: str, timeout: float = 10) -> dict:
         """A local command (no shell)"""
-        args = tuple(_local_path(a) for a in args)
+        args = batch_args(tuple(_local_path(a) for a in args))
         try:
             result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
             return _result(result.returncode == 0, result.stdout, result.stderr, result.returncode)

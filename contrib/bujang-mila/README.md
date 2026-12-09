@@ -46,11 +46,11 @@ plotted by the Overview tab of the job page). Every cluster has a `<cluster>_mni
 pipeline (`scripts/<cluster>/pipeline/`) that runs it first with `PREPARE=1` (code, MNIST, virtualenv), never on
 a login node: a CPU job (through the SOCKS proxy on rorqual, tamia, lynx) or the data mover (trillium,
 trillium-gpu), then the training: see
-[docs/EXAMPLES.md](../../docs/EXAMPLES.md).
+[Examples](https://bujang.readthedocs.io/en/latest/UserGuide/examples.html).
 
 ## Overview layout
 
 `bujang_mila/config/layouts/mnist_example.yaml` is an example of customization: the
-[Overview layout](../../docs/JOB_FOLDER.md#layout-files) of the jobs of the `mnist_*` scripts, the built-in one with
+[Overview layout](https://bujang.readthedocs.io/en/latest/UserGuide/reports.html#layout-files) of the jobs of the `mnist_*` scripts, the built-in one with
 the images the job saves in `output/samples/` (validation images the model gets right and wrong). The other jobs
 keep theirs. A layout saved from the page, or the same file in `~/.config/bujang/layouts/`, wins over it.

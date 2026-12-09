@@ -107,13 +107,14 @@ claude mcp add --transport http bujang http://127.0.0.1:8765/mcp --header "X-Age
 
 Full documentation: https://bujang.readthedocs.io
 
-* [Usage](docs/USAGE.md): install, `bujang serve`, the job folder and secrets, SSH setup,
-  the settings page, the MCP server
-* [Configuration](docs/CONFIGURATION.md): clusters, profiles, plugins, the local cluster and fake Slurm
-* [Job scripts](docs/SCRIPTS.md): script arguments and the `# {START}` / `# {END}` placeholders
-* [Job folder](docs/JOB_FOLDER.md): local layout, organizers, reports and artifacts
-* [Examples](docs/EXAMPLES.md): example scripts and pipelines
-* [Embedding](docs/EMBEDDING.md): FastAPI, Flask, database, logging
-* [Design](docs/DESIGN.md): how bujang is built
-* [Development](docs/DEVELOPMENT.md): working on bujang, releases
+* [Install](https://bujang.readthedocs.io/en/latest/GettingStarted/install.html) and
+  [usage](https://bujang.readthedocs.io/en/latest/GettingStarted/usage.html): `bujang serve`, the job
+  folder and secrets, SSH setup, [agents (MCP)](https://bujang.readthedocs.io/en/latest/GettingStarted/agents.html)
+* [Configuration](https://bujang.readthedocs.io/en/latest/UserGuide/configuration.html): clusters, profiles, plugins
+* [Job scripts](https://bujang.readthedocs.io/en/latest/UserGuide/scripts.html): script arguments and the `# {START}` / `# {END}` placeholders
+* [Job folder](https://bujang.readthedocs.io/en/latest/UserGuide/job_folder.html),
+  [reports](https://bujang.readthedocs.io/en/latest/UserGuide/reports.html) and
+  [instrumentation](https://bujang.readthedocs.io/en/latest/UserGuide/instrumentation.html)
+* [Examples](https://bujang.readthedocs.io/en/latest/UserGuide/examples.html): example scripts and pipelines
+* [Contributing](https://bujang.readthedocs.io/en/latest/Contributing/design.html): design, embedding, extending the UI, development
 * [UI package](https://github.com/milabench/bujang/blob/main/ui/README.md)

@@ -1,4 +1,4 @@
-# The built-in layout of the Overview tab (docs/JOB_FOLDER.md, "Layout files"), its Vega-Lite specs included.
+# The built-in layout of the Overview tab (docs/UserGuide/reports.rst, "Layout files"), its Vega-Lite specs included.
 #
 # needs: the panel is left out when the job has no such event with these fields, or not these ${...} fields
 # ${...}: a field found in the data of the job (bujang.server.overview); without it, the list item it is in

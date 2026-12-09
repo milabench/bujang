@@ -139,7 +139,7 @@ LABEL_MAX = 200
 
 def script_arguments(script) -> dict[str, str]:
     """The arguments of `script` (`export NAME=CONSTANT` lines, see `_argument_re`) read as the UI does
-    (parseExportVariables, docs/SCRIPTS.md): trimmed, one pair of outer quotes removed, nothing else
+    (parseExportVariables, docs/UserGuide/scripts.rst): trimmed, one pair of outer quotes removed, nothing else
     unquoted. The last line of a name wins, as in the shell."""
     out = {}
     for name, raw in _ARGUMENTS_RE.findall(script or ""):

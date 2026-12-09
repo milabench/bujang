@@ -119,6 +119,9 @@ ROUTES: list[Route] = [
     Route("DELETE", "/secrets/delete/{name}", "secrets_delete"),
     # Settings (writes answer 403 unless BujangConfig(settings_writable=True))
     Route("GET", "/settings", "settings_get"),
+    # UI extensions of the plugins (Plugin.ui_extension): the list, then their files
+    Route("GET", "/ui/extensions", "ui_extensions_list"),
+    Route("GET", "/ui/extensions/{name}/{path:path}", "ui_extension_file"),
     Route("PUT", "/settings", "settings_update", body=True, request=True),
     Route("GET", "/settings/secrets", "settings_secrets"),
     Route("GET", "/settings/ssh", "settings_ssh", query=("file",)),

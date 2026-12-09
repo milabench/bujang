@@ -110,7 +110,8 @@ export function createBujangPaths(basePath: string = ''): BujangPaths {
 }
 
 export interface BujangNavItem {
-    view: BujangView;
+    /** a bujang view, or the id of an extension page */
+    view: BujangView | (string & {});
     label: string;
     path: string;
     /** Icon of the entry (a react-icons component); optional, hosts can ignore it. */

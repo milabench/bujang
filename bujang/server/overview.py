@@ -66,6 +66,8 @@ SCOPES = ("experiment", "script")
 COLLECTIONS = ("experiments", "groups", "projects")
 BLOCK_KINDS = ("logs", "chart", "artifacts", "files", "stats", "compare")
 PANEL_KINDS = (*BLOCK_KINDS, "columns")
+# kinds the plugins add (`Plugin.overview_blocks()`): their fields besides kind and title, None for any
+_PLUGIN_KINDS: dict[str, frozenset | None] = {}
 MAX_PANELS = 50
 MAX_COLUMNS = 6
 # what a stats panel can show of a field
@@ -119,6 +121,20 @@ _BOOLS = {"log_x", "log_y", "zero"}
 _JOB_SUFFIX = re.compile(r"_[0-9a-f]{8}$")
 
 
+def register_block_kinds(kinds: dict[str, frozenset | None]) -> None:
+    """Accept these block kinds in the layouts too (`bujang.plugin.overview_blocks`); built-in kinds stay"""
+    for kind, fields in kinds.items():
+        if kind in PANEL_KINDS or kind == "events":
+            log.warning("overview: block kind %s is built in, the plugin one is ignored", kind)
+            continue
+        _PLUGIN_KINDS[kind] = fields
+
+
+def block_kinds() -> tuple[str, ...]:
+    """The kinds a block can have: built in, then those of the plugins"""
+    return (*BLOCK_KINDS, *_PLUGIN_KINDS)
+
+
 def validate(layout) -> dict:
     """The layout checked (ValueError when it is not one); JSON text is parsed"""
     if isinstance(layout, str):
@@ -130,7 +146,7 @@ def validate(layout) -> dict:
         raise ValueError('layout: expected {"panels": [...]}')
     if set(layout) - {"panels"}:
         raise ValueError(f"layout: unknown keys {sorted(set(layout) - {'panels'})}")
-    if _validate_panels(layout["panels"], "layout: panel", PANEL_KINDS) > MAX_PANELS:
+    if _validate_panels(layout["panels"], "layout: panel", (*block_kinds(), "columns")) > MAX_PANELS:
         raise ValueError(f"layout: at most {MAX_PANELS} panels")
     if len(json.dumps(layout)) > MAX_BYTES:
         raise ValueError(f"layout: at most {MAX_BYTES // 1024} KiB")
@@ -169,6 +185,14 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
         where = f"{prefix} {i}"
         if not isinstance(panel, dict) or panel.get("kind") not in kinds:
             raise ValueError(f"{where}: expected an object with kind {' or '.join(kinds)}")
+        if panel["kind"] in _PLUGIN_KINDS:
+            fields = _PLUGIN_KINDS[panel["kind"]]
+            unknown = set() if fields is None else set(panel) - _COMMON - fields
+            if unknown:
+                raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
+            if "title" in panel and not isinstance(panel["title"], str):
+                raise ValueError(f"{where}: title must be a string")
+            continue
         unknown = set(panel) - _FIELDS[panel["kind"]]
         if unknown:
             raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
@@ -238,7 +262,7 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
             if "widths" in panel and not _valid_widths(panel["widths"], len(columns)):
                 raise ValueError(f"{where}: widths must be a positive number (at most 100) per column")
             for c, column in enumerate(columns):
-                count += _validate_panels(column, f"{where}: column {c}: panel", BLOCK_KINDS)
+                count += _validate_panels(column, f"{where}: column {c}: panel", block_kinds())
     return count
 
 

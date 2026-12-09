@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bujang-example-ui"
+version = "0.1.0"
+description = "Example bujang plugin with a UI extension: an Overview block, a page, a job tab, a card and a theme"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["bujang"]
+
+[project.entry-points."bujang.plugins"]
+example-ui = "bujang_example_ui:ExampleUiPlugin"
+
+[tool.setuptools.packages.find]
+include = ["bujang_example_ui*"]
+
+[tool.setuptools.package-data]
+# the built UI extension (cd ui && npm run build)
+bujang_example_ui = ["ui/*"]

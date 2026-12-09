@@ -10,6 +10,8 @@ import { useBujangPaths } from '../context';
 import { NO_JOB_ID } from '../constants';
 import { MonacoEditor } from '../components/MonacoEditor';
 import { formatSize } from './JobArtifacts';
+import { BUILTIN_BLOCK_KINDS, ExtensionBoundary, useBujangExtensions } from '../extensions';
+import type { BujangBlockDefinition, ExtensionBlock } from '../extensions';
 import {
     FILE_FIELDS,
     ROW_LIMIT,
@@ -1241,7 +1243,50 @@ const swapped = <T, >(list: T[], i: number, by: number): T[] | null => {
 const replaced = <T, >(list: T[], i: number, item: T): T[] => list.map((x, k) => (k === i ? item : x));
 const without = <T, >(list: T[], i: number): T[] => list.filter((_, k) => k !== i);
 
-const AddButtons: React.FC<{ files: JobData['files']; blocks: OverviewBlock[]; onAdd: (block: OverviewBlock) => void; children?: React.ReactNode }> = ({ files, blocks, onAdd, children }) => (
+/** A block of an extension (its kind registered with defineBujangExtension), in the frame of the others */
+const ExtensionPanel: React.FC<{
+    jrJobId: string;
+    files: JobData['files'];
+    panel: ExtensionBlock;
+    definition: BujangBlockDefinition;
+    actions: BlockActions;
+}> = ({ jrJobId, files, panel, definition, actions }) => {
+    const [open, setOpen] = useEditor(actions.onEditor);
+    const { render: Render, editor: Editor } = definition;
+    const props = {
+        jobId: jrJobId,
+        files,
+        block: panel,
+        editing: actions.editing,
+        onChange: (next: ExtensionBlock) => actions.onChange(next as unknown as OverviewBlock),
+    };
+    return (
+        <PanelFrame
+            title={panel.title || definition.label}
+            kind={definition.label}
+            actions={actions}
+            onSettings={Editor ? () => setOpen(!open) : undefined}
+            settingsTitle={`Settings of the ${definition.label} block`}
+        >
+            <ExtensionBoundary name={`block ${panel.kind}`}>
+                {Editor && open ? <Editor {...props} onClose={() => setOpen(false)} /> : <Render {...props} />}
+            </ExtensionBoundary>
+        </PanelFrame>
+    );
+};
+
+/** A block whose kind no extension of this page knows: kept in the layout, not drawn */
+const UnknownPanel: React.FC<{ panel: { kind: string; title?: string }; actions: BlockActions }> = ({ panel, actions }) => (
+    <PanelFrame title={panel.title || panel.kind} kind={panel.kind} actions={actions}>
+        <Text fontSize="sm" color="var(--color-text-muted)">
+            No UI extension draws blocks of kind <Code>{panel.kind}</Code> here: install the one that adds it.
+        </Text>
+    </PanelFrame>
+);
+
+const AddButtons: React.FC<{ files: JobData['files']; blocks: OverviewBlock[]; onAdd: (block: OverviewBlock) => void; children?: React.ReactNode }> = ({ files, blocks, onAdd, children }) => {
+    const extensions = useBujangExtensions();
+    return (
     <Wrap gap={1}>
         <Button size="2xs" variant="outline" onClick={() => onAdd(newChart(files))}><LuPlus /> Vega-Lite</Button>
         {blocks.map((block) => (
@@ -1254,9 +1299,20 @@ const AddButtons: React.FC<{ files: JobData['files']; blocks: OverviewBlock[]; o
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'stats', title: 'Stats' })}><LuPlus /> Stats</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'compare', title: 'Jobs' })}><LuPlus /> Compare</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'logs', title: 'Logs' })}><LuPlus /> Logs</Button>
+        {[...extensions.blocks.values()].map((def) => (
+            <Button
+                key={`ext:${def.kind}`}
+                size="2xs"
+                variant="outline"
+                onClick={() => onAdd((def.create ? def.create(files) : { kind: def.kind, title: def.label }) as unknown as OverviewBlock)}
+            >
+                <LuPlus /> {def.label}
+            </Button>
+        ))}
         {children}
     </Wrap>
-);
+    );
+};
 
 /** Most columns of a columns panel (MAX_COLUMNS of the server) */
 const MAX_COLUMNS = 6;
@@ -1275,6 +1331,7 @@ export const LayoutPanels: React.FC<{
     onEditor: (open: boolean) => void;
 }> = ({ jrJobId, files, oneRank, layout, available, editing, onChange, onEditor }) => {
     const { panels } = layout;
+    const extensions = useBujangExtensions();
     const setPanels = (next: OverviewPanel[] | null) => next && onChange({ panels: next });
     // without widths: the same for all
     const setColumns = (i: number, columns: OverviewBlock[][], widths?: number[]) => setPanels(replaced(panels, i, {
@@ -1286,6 +1343,13 @@ export const LayoutPanels: React.FC<{
     const block = (panel: OverviewBlock, key: string, actions: BlockActions) => {
         // a block edited or moved starts again (its filters, its rows)
         const id = `${key}:${JSON.stringify(panel)}`;
+        const kind = (panel as { kind: string }).kind;
+        if (!(BUILTIN_BLOCK_KINDS as readonly string[]).includes(kind)) {
+            const definition = extensions.blocks.get(kind);
+            return definition
+                ? <ExtensionPanel key={id} jrJobId={jrJobId} files={files} panel={panel as unknown as ExtensionBlock} definition={definition} actions={actions} />
+                : <UnknownPanel key={id} panel={panel as { kind: string; title?: string }} actions={actions} />;
+        }
         if (panel.kind === 'artifacts') {
             return <ArtifactPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
         }

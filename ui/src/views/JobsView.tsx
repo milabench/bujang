@@ -29,6 +29,7 @@ import type { SlurmJob, PersitedJobInfo, ApiError, OrganizerGroups, SyncStatus, 
 import { usePageTitle } from '../hooks/usePageTitle';
 import { SshConnectButton } from '../components/SshConnectDialog';
 import { JobsTable, fromActive, fromPersisted, mergeRows } from './JobsTable';
+import { BujangSlot } from '../extensions';
 import { SETTINGS_KEY } from './SettingsView';
 
 interface JobsViewProps {
@@ -435,6 +436,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ filters, title, pageTitle, h
                     </HStack>
                 </Box>
                 {header}
+                <BujangSlot slot="jobs.top" />
 
 
                 {merged ? (

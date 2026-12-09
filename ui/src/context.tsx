@@ -6,6 +6,8 @@ import type { BujangPaths } from './paths';
 import { setBujangToastHandler } from './toast';
 import type { BujangToastHandler } from './toast';
 import { BujangToaster } from './components/toaster';
+import { BujangExtensionsProvider } from './extensions';
+import type { BujangExtension } from './extensions';
 
 export interface BujangProviderProps {
     /** Prefix of the bujang HTTP routes. Default "/api/slurm". */
@@ -29,6 +31,8 @@ export interface BujangProviderProps {
      * its own port). Default: what the server reports, else `<origin>/mcp` when it mounts it.
      */
     mcpUrl?: string;
+    /** UI extensions: Overview blocks, pages, job tabs, cards, theme (see defineBujangExtension) */
+    extensions?: BujangExtension[];
     children?: React.ReactNode;
 }
 
@@ -59,6 +63,7 @@ export function BujangProvider({
     titleSuffix = 'bujang',
     colorMode,
     mcpUrl,
+    extensions,
     children,
 }: BujangProviderProps): React.ReactElement {
     // Configure synchronously so the children's first queries use it.
@@ -86,7 +91,7 @@ export function BujangProvider({
     return (
         <BujangContext.Provider value={value}>
             {!toast && <BujangToaster />}
-            {children}
+            <BujangExtensionsProvider extensions={extensions}>{children}</BujangExtensionsProvider>
         </BujangContext.Provider>
     );
 }

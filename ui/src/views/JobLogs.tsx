@@ -32,9 +32,11 @@ import { JobGroupsButton } from './JobMarks';
 import { NO_JOB_ID } from '../constants';
 import type { SlurmJobDetail, ApiError } from '../types';
 import { statusPalette } from '../jobStatus';
+import { BujangSlot, ExtensionBoundary, useBujangExtensions } from '../extensions';
 
 type JobLogsViewProps = Record<string, never>;
-type JobLogsTab = 'logs' | 'overview';
+/** logs, overview, or the id of an extension's tab */
+type JobLogsTab = string;
 
 // Seconds before a failed automatic early sync is tried again (a failure can be immediate)
 const AUTO_SYNC_RETRY = 5;
@@ -80,11 +82,14 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
 
     // [Logs | Overview]: kept in the URL (?tab=overview) so the view can be linked
     const [searchParams, setSearchParams] = useSearchParams();
-    const activeTab: JobLogsTab = searchParams.get('tab') === 'overview' ? 'overview' : 'logs';
+    const { jobTabs } = useBujangExtensions();
+    const requestedTab = searchParams.get('tab');
+    const activeTab: JobLogsTab = requestedTab === 'overview' || jobTabs.some((t) => t.id === requestedTab) ? requestedTab! : 'logs';
+    const extensionTab = jobTabs.find((t) => t.id === activeTab);
     const setActiveTab = (tab: string) => {
         setSearchParams((params) => {
             const next = new URLSearchParams(params);
-            if (tab === 'overview') next.set('tab', 'overview');
+            if (tab !== 'logs') next.set('tab', tab);
             else next.delete('tab');
             return next;
         }, { replace: true });
@@ -649,7 +654,11 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                         >
                             <SegmentGroup.Indicator bg="var(--color-primary)" boxShadow="none" />
                             <SegmentGroup.Items
-                                items={[{ value: 'overview', label: 'Overview' }, { value: 'logs', label: 'Logs' }]}
+                                items={[
+                                    { value: 'overview', label: 'Overview' },
+                                    { value: 'logs', label: 'Logs' },
+                                    ...jobTabs.map((t) => ({ value: t.id, label: t.label })),
+                                ]}
                                 px={3}
                                 justifyContent="center"
                                 color="var(--color-text-muted)"
@@ -893,6 +902,16 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                         </Wrap>
                     </Card.Body>
                 </Card.Root>
+
+                {jrJobId && <BujangSlot slot="job.top" jobId={jrJobId} slurmJobId={slurmJobId} />}
+
+                {extensionTab && jrJobId && (
+                    <Box flex="1" minH={0} overflowY="auto">
+                        <ExtensionBoundary name={`tab ${extensionTab.id}`}>
+                            <extensionTab.render jobId={jrJobId} slurmJobId={slurmJobId} status={jobStatus} />
+                        </ExtensionBoundary>
+                    </Box>
+                )}
 
                 {/* Logs Display - the logs are local files, show them even when the status could not be fetched */}
                 {activeTab === 'overview' && jrJobId && (

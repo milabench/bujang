@@ -41,7 +41,7 @@ from ..instrumentation.reader import live as live_data
 from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
 from ..organizer.projects import PROJECT_FILE, ProjectsOrganizer
-from ..plugin import data_processors
+from ..plugin import data_processors, overview_blocks, ui_extensions
 from ..sshlogin import LoginManager
 from . import janitor as J
 from . import migration, overview
@@ -284,6 +284,8 @@ class Bujang:
         self._live_data: live_data.LiveData | None = None
         # the data processors of the plugins, tried before the JSONL one (Plugin.data_processors)
         self.data_processors = data_processors(self.config_sources.plugins)
+        # the Overview block kinds of the plugins, accepted in the layouts (drawn by their UI extensions)
+        overview.register_block_kinds(overview_blocks(self.config_sources.plugins))
         self.scheduled = ScheduledJobs(self)
         # the background tasks (sync, book keeping, ...): rows of state.db, run by start()
         self.periodic = Periodic(self)
@@ -3355,6 +3357,42 @@ class Bujang:
                 headers["Content-Security-Policy"] = ARTIFACT_CSP
             return StaticFile(target, media_type, headers)
         return {"error": f"No artifact {path} for {jr_job_id}"}, 404
+
+    def ui_extensions_list(self):
+        """The UI extensions of the plugins (`Plugin.ui_extension`): {"extensions": [{name, version, url}]},
+        `url` relative to the API prefix; the UI imports them at start up"""
+        out = []
+        for plugin, entry in ui_extensions(self.config_sources.plugins):
+            version = f"?v={plugin.version}" if plugin.version else ""
+            out.append(
+                {
+                    "name": plugin.name,
+                    "version": plugin.version,
+                    "url": f"/ui/extensions/{plugin.name}/{entry.name}{version}",
+                    "block_kinds": sorted(overview_blocks([plugin])),
+                }
+            )
+        return {"extensions": out}
+
+    def ui_extension_file(self, name, path):
+        """A file of the folder of a plugin's UI extension (its entry module, chunks, CSS)"""
+        for plugin, entry in ui_extensions(self.config_sources.plugins):
+            if plugin.name != name:
+                continue
+            root = str(entry.parent)
+            try:
+                target = safe_path(root, *(path or "").split("/"))
+            except Exception:
+                return {"error": "Invalid path"}, 400
+            if not os.path.realpath(target).startswith(os.path.realpath(root) + os.sep) or not os.path.isfile(target):
+                break
+            media_type = mimetypes.guess_type(target)[0] or "application/octet-stream"
+            if target.endswith((".js", ".mjs")):
+                media_type = "text/javascript"
+            if media_type.startswith("text/") or media_type in ("image/svg+xml", "application/json"):
+                media_type += "; charset=utf-8"
+            return StaticFile(target, media_type, {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"})
+        return {"error": f"No file {path} in the UI extension {name}"}, 404
 
     #
     # Routes: marks of a job (important, manual groups: groups/<group>/), kept in its meta folder

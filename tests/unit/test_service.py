@@ -79,6 +79,32 @@ def test_strip_hold():
     ]
 
 
+def test_sbatch_job_id():
+    assert S.sbatch_job_id("Submitted batch job 123\n") == "123"
+    assert S.sbatch_job_id("prologue says hi\nSubmitted batch job 7 on cluster c\n") == "7"
+    # sbatch --parsable, with and without a cluster
+    assert S.sbatch_job_id("setting up\n456\n") == "456"
+    assert S.sbatch_job_id("456;mila\n") == "456"
+    assert S.sbatch_job_id("") is None and S.sbatch_job_id(None) is None
+    assert S.sbatch_job_id("no id here\n") is None
+
+
+def test_submitted_job_slurm_id(bujang, runner):
+    """The job page finds the Slurm id of a job from its bujang id (GET /jobs/<id>/cluster), even when
+    the submission did not show it: from the squeue row synced since"""
+    jr = bujang.submit_slurm({"cluster": "alpha", "script": "x"})["jr_job_id"]
+    assert bujang.job_cluster_info(jr)["slurm_id"] == "4242"
+
+    runner.rules.insert(0, (r"prologue\.sh", "nothing useful\n"))
+    result = bujang.submit_slurm({"cluster": "alpha", "script": "x"})
+    jr = result["jr_job_id"]
+    assert result["success"] and result["job_id"] is None
+    assert bujang.job_cluster_info(jr)["slurm_id"] is None
+    with open(os.path.join(bujang.jobs_folder, jr, "meta", "info.json"), "w") as fp:
+        json.dump({"job_id": 5151}, fp)
+    assert bujang.job_cluster_info(jr)["slurm_id"] == "5151"
+
+
 def test_ssh_submit(bujang, runner):
     result = bujang.submit_ssh({"cluster": "alpha", "host": "dm1", "script": "echo", "slurm_deps": [5]})
     assert result["success"] and result["job_id"] is None

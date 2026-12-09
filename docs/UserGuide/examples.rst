@@ -112,6 +112,12 @@ time included: ``unkillable-gpu`` (1 GPU, 6 CPUs, 32G, 2 days), ``unkillable-cpu
 Pipeline JSON
 -------------
 
+.. figure:: /_static/screenshots/pipelines.png
+   :alt: The Pipelines page
+   :width: 100%
+
+   The Pipelines page: the built-in and plugin pipelines, their runs and their last status.
+
 .. code-block:: javascript
 
    {

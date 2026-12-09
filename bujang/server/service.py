@@ -928,9 +928,20 @@ class Bujang:
         return path
 
     def job_slurm_id(self, jr_job_id):
+        """The Slurm id of a job: meta/job_id.txt (written at submission), else the squeue row synced
+        since (info.json), for a submission whose output did not show it"""
+        meta = os.path.join(self.job_dir(jr_job_id), "meta")
         try:
-            with open(os.path.join(self.job_dir(jr_job_id), "meta", "job_id.txt")) as fp:
-                return fp.read().strip() or None
+            with open(os.path.join(meta, "job_id.txt")) as fp:
+                job_id = fp.read().strip()
+            if job_id:
+                return job_id
+        except Exception:
+            pass
+        try:
+            with open(os.path.join(meta, "info.json")) as fp:
+                job_id = json.load(fp).get("job_id")
+            return str(job_id) if job_id else None
         except Exception:
             return None
 
@@ -1823,8 +1834,7 @@ class Bujang:
             result = self.remote_command(self.ssh_host(), f"'bash {remote_dir}/prologue.sh'", timeout=300)
 
             if result["success"]:
-                job_id_match = re.search(r"Submitted batch job (\d+)", result["stdout"])
-                job_id = job_id_match.group(1) if job_id_match else None
+                job_id = S.sbatch_job_id(result["stdout"])
 
                 meta_dir = self.safe_job_path(jr_job_id, "meta")
                 os.makedirs(meta_dir, exist_ok=True)
@@ -2629,8 +2639,7 @@ class Bujang:
             result = self.remote_command(self.ssh_host(), new_cmd)
 
         if result["success"]:
-            job_id_match = re.search(r"Submitted batch job (\d+)", result["stdout"])
-            job_id = job_id_match.group(1) if job_id_match else None
+            job_id = S.sbatch_job_id(result["stdout"])
 
             # like a submission: the monitoring routes find the cluster and job id of the job
             meta_dir = os.path.join(new_local_dir, "meta")
@@ -2939,6 +2948,8 @@ class Bujang:
             "cluster": cluster.name if cluster else None,
             "login": cluster.login if cluster else None,
             "executor": executor,
+            # the job page finds it there when its link has none (/joblogs/-/<id>)
+            "slurm_id": self.job_slurm_id(jr_job_id) if executor == "slurm" else None,
         }
 
     def _log_size(self, jr_job_id, name):

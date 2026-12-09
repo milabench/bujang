@@ -87,6 +87,12 @@ Run
 
    bujang serve      # http://127.0.0.1:8765: UI + API + MCP endpoint at /mcp
 
+.. figure:: /_static/screenshots/setup.png
+   :alt: The Setup Guide
+   :width: 100%
+
+   The Setup Guide: one step per page, checked against what bujang sees.
+
 .. tip::
 
    Open ``http://127.0.0.1:8765/setup``: the Setup Guide walks through the folders, the ssh

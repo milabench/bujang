@@ -426,7 +426,13 @@ export const submitSlurmJob = async (request: {
     }
 };
 
-export const getSlurmJobCluster = async (jrJobId: string): Promise<{ cluster: string; login?: string }> => {
+export const getSlurmJobCluster = async (jrJobId: string): Promise<{
+    cluster: string;
+    login?: string;
+    executor?: string;
+    /** the Slurm id of the job, once known (null for an ssh step) */
+    slurm_id?: string | null;
+}> => {
     try {
         const response = await api.get(`/jobs/${jrJobId}/cluster`);
         return response.data;

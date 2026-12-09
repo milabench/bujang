@@ -41,7 +41,7 @@ import {
     getProjects,
 } from '../api';
 import { BujangSlot } from '../extensions';
-import type { SlurmProfile, SlurmJob, ApiError, ScheduledJob, JobEnvironment } from '../types';
+import type { SlurmProfile, SlurmJob, ApiError, ScheduledJob, JobEnvironment, SlurmJobSubmitResponse } from '../types';
 
 const formatSize = (n: number) =>
     n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`;
@@ -310,6 +310,8 @@ interface JobSubmissionFormProps {
     clusters?: ClusterOption[];
     activeJobs?: SlurmJob[];
     onClose?: () => void;
+    /** after a successful submission, in place of onClose (e.g. open the logs of the new job) */
+    onSubmitted?: (result: SlurmJobSubmitResponse) => void;
     initialData?: JobSubmissionInitialData;
     // keep the cluster / profile / template in the URL (?cluster=&profile=&template=): a refresh
     // keeps the selection and reloads them, so an edited profile or script is picked up
@@ -322,6 +324,7 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
     clusters = [],
     activeJobs = [],
     onClose,
+    onSubmitted,
     initialData,
     syncUrl = false
 }) => {
@@ -401,7 +404,8 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
             queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
             queryClient.invalidateQueries({ queryKey: ['slurm-persisted-jobs'] });
             setAttachments([]);
-            if (onClose) onClose();
+            if (onSubmitted) onSubmitted(data);
+            else if (onClose) onClose();
         },
         onError: (error: ApiError) => {
             toaster.create({

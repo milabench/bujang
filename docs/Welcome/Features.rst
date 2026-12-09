@@ -1,6 +1,12 @@
 Features
 ========
 
+.. figure:: /_static/screenshots/overview.png
+   :alt: The Overview tab of a job
+   :width: 100%
+
+   The Overview tab of a finished job: progress, train and validation loss, throughput, GPU load, power and memory, and where the time goes (Gantt chart).
+
 Why use it
 ----------
 

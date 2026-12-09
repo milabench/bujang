@@ -1,6 +1,12 @@
 Job scripts
 ===========
 
+.. figure:: /_static/screenshots/submit.png
+   :alt: The Submit Job page
+   :width: 100%
+
+   The Submit Job page: the cluster, the profile and the Slurm fields on the left, the script template on the right.
+
 .. _script-arguments:
 
 Script arguments

@@ -69,7 +69,8 @@ link (the icon next to its title, ``/janitor#clusters``):
   ones bujang can reach without a prompt: an open shared connection (ControlMaster), else a
   ``ssh -o BatchMode=yes`` probe, which never prompts (it also reopens the shared connection of a host that
   needs no MFA). A cluster that fails the probe shows as skipped (``ssh connection check``) and is tried again
-  after ``connection_recheck`` (10 min), at once after a Connect login or a Refresh. When jobs run on a
+  after ``connection_recheck`` (10 min), at once after a Connect login or a Refresh. A cluster that refused
+  the login (MFA) is not tried again until you log in: every call to it, from the pages too, is skipped. When jobs run on a
   cluster bujang cannot reach, the Connect button of the jobs page turns into **Reconnect** and opens the
   login of that cluster.
 - **Cluster load**: the calls to each cluster over the last 24 hours, the time they took, the time spent

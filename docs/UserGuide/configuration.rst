@@ -204,7 +204,7 @@ environment variable. The common ones:
      - the clusters are asked the same thing at most once per this many seconds, whoever asks: a full rsync (full sync, Refresh, book keeping), ``squeue``, ``sinfo``, the rsync of one job; ``0``: no limit
    * - ``connection_recheck``
      - ``600``
-     - no connection, no sync: the full sync and the book keeping skip a cluster that cannot be reached without a prompt (no open ControlMaster and ``ssh -o BatchMode=yes`` fails); it is tried again after this many seconds, at once after a Connect login or a Refresh
+     - no connection, no sync: the full sync and the book keeping skip a cluster that cannot be reached without a prompt (no open ControlMaster and ``ssh -o BatchMode=yes`` fails); it is tried again after this many seconds, at once after a Connect login or a Refresh (a cluster that refused the login, MFA, is not: it waits for a login)
    * - ``task_history_days``
      - ``30``
      - days of history of the background tasks kept in ``state.db`` (Janitor page)

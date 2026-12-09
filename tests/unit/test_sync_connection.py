@@ -170,3 +170,60 @@ def test_jobs_page_does_not_squeue_an_unreachable_cluster(quick):
     assert len(_calls(runner, "probe")) == 1
     text = str(out)
     assert "Could not resolve hostname" in text
+
+
+# MFA: nothing that could reach the passcode prompt runs until the user logs in again. A background
+# ssh answers the prompt empty, every empty answer counts against the OTP fail counter
+
+
+def _remote(runner):
+    return [c for c in runner.calls if c[0] == "remote"]
+
+
+def test_mfa_cluster_blocks_every_command_until_login(quick):
+    runner = quick.runner
+    ssh = Ssh(runner, master="no", probe="me@alpha: Permission denied (keyboard-interactive).")
+    _active_job(quick)
+    quick.sync_jobs(force=False)
+
+    # the pages (squeue, sacct, tail, rsync of a job) send nothing to the cluster
+    with quick.use_cluster(quick.clusters["alpha"]):
+        out = quick.remote_command(quick.ssh_host(), "'sacct -j 7 --json'")
+        assert not out["success"] and out.get("not_connected") and "Connect" in out["stderr"]
+        quick.rsync_jobrunner_job("run_a")
+    assert not _remote(runner) and not _calls(runner, "rsync")
+    runs = quick.state.task_runs(name="ssh sacct")
+    assert runs and runs[0]["status"] == J.SKIPPED
+
+    # no new probe when connection_recheck runs out: a refused login waits for the user
+    quick._connections["alpha"]["checked"] -= 10 * float(quick.config.connection_recheck)
+    quick.sync_jobs(force=False)
+    assert len(_calls(runner, "probe")) == 1
+
+    # the user logged in from a terminal: the master is open, everything goes again
+    ssh.master = "open"
+    with quick.use_cluster(quick.clusters["alpha"]):
+        assert quick.remote_command(quick.ssh_host(), "'sacct -j 7 --json'")["success"]
+    assert len(_remote(runner)) == 1
+
+
+def test_refused_command_blocks_the_next_ones(quick):
+    runner = quick.runner
+    Ssh(runner, master="no")
+    runner.rules.insert(
+        0, (r"sinfo", {"success": False, "stdout": "", "returncode": 255,
+                       "stderr": "me@alpha: Permission denied (keyboard-interactive)."}),
+    )  # fmt: skip
+    with quick.use_cluster(quick.clusters["alpha"]):
+        assert not quick.remote_command(quick.ssh_host(), "sinfo -h")["success"]
+        out = quick.remote_command(quick.ssh_host(), "'squeue --json -u $USER'")
+    assert out.get("not_connected")
+    assert len(_remote(runner)) == 1
+    assert quick.known_connection("alpha")["kind"] == "auth"
+
+
+def test_jobs_lists_nothing_without_an_error_when_not_connected(quick):
+    Ssh(quick.runner, master="no", probe="me@alpha: Permission denied (keyboard-interactive).")
+    _active_job(quick)
+    assert quick.jobs() == []
+    assert [j["name"] for j in quick.persisted()] == ["run_a"]

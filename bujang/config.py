@@ -132,7 +132,8 @@ class BujangConfig:
     min_refresh_interval: float = 30
     # No connection, no sync: the full sync and the book keeping skip a cluster bujang cannot reach
     # without a prompt (no open ControlMaster, and `ssh -o BatchMode=yes` fails). A cluster found
-    # unreachable is tried again after this many seconds; a Connect login or a Refresh tries at once
+    # unreachable is tried again after this many seconds; a Connect login or a Refresh tries at once. A
+    # cluster that refused the login (MFA) is not tried again: it waits for a login
     connection_recheck: float = 600
     # Run the scheduled-job checker (needs a database)
     scheduled_jobs: bool = True

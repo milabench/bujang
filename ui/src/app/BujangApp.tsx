@@ -411,8 +411,11 @@ export function BujangApp({ extensions = [], serverExtensions = true, chakra = [
     const titleSuffix = provider.titleSuffix ?? all.reduce<string | undefined>((s, e) => e.theme?.brand?.titleSuffix ?? e.theme?.brand?.name ?? s, undefined);
 
     if (loaded === null) {
+        // Chakra components need the provider, the spinner too (else the app does not mount)
         return (
-            <Flex h="100vh" align="center" justify="center"><Spinner /></Flex>
+            <ChakraProvider value={system}>
+                <Flex h="100vh" align="center" justify="center"><Spinner /></Flex>
+            </ChakraProvider>
         );
     }
     return (

@@ -1022,30 +1022,63 @@ class Bujang:
 
         cached = self._connections.get(cluster.name)
         recheck = float(self.config.connection_recheck or 0)
-        if (
-            cached is not None
-            and not force
-            and time.time() - cached["checked"] < recheck
-            and (not cached["ok"] or master == "none")
-        ):
-            return {**cached, "master": master}
+        if cached is not None and not force:
+            # refused authentication (MFA, keys): only the user can fix it, nothing is tried again
+            # until the master is open (Connect, or `ssh <host>` in a terminal) or a Refresh
+            if cached.get("kind") == "auth":
+                return {**cached, "master": master}
+            if time.time() - cached["checked"] < recheck and (not cached["ok"] or master == "none"):
+                return {**cached, "master": master}
 
         with self.janitor.track("ssh connection check", kind="ssh", cluster=cluster.name) as task:
             result = self.local_command(
                 "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "true", timeout=25
             )  # fmt: skip
             ok = result.get("returncode") == 0
+            kind = None
             if ok:
                 reason = "reachable"
             else:
                 kind, last = sshcheck.classify(result.get("stderr") or "")
                 if result.get("timed_out"):
                     kind, last = "timeout", "no answer"
-                reason = "not connected: log in with Connect" if kind == "auth" else f"unreachable: {last}"
+                reason = NEEDS_LOGIN if kind == "auth" else f"unreachable: {last}"
                 task.fail(reason, status=J.SKIPPED)
-        answer = {"ok": ok, "reason": reason, "master": master, "checked": time.time()}
+        answer = {"ok": ok, "reason": reason, "kind": kind, "master": master, "checked": time.time()}
         self._connections[cluster.name] = answer
         return answer
+
+    def _cluster_named_by_host(self, host) -> str | None:
+        """The cluster whose ssh alias is `host` (exactly), None for any other host"""
+        for ctx in self.clusters.values():
+            if ctx.ssh == host and not ctx.is_local:
+                return ctx.name
+        return None
+
+    def _needs_login(self, host) -> str | None:
+        """Why nothing may go to `host` now (its cluster refused authentication and the user has not
+        logged in again), else None. Local (`ssh -O check`), only for a cluster marked so"""
+        name = self._cluster_named_by_host(host)
+        cached = self._connections.get(name) if name else None
+        if not cached or cached.get("kind") != "auth":
+            return None
+        if self._master_state(host) == "open":
+            # the user logged in from a terminal: the shared connection is back
+            self._connections.pop(name, None)
+            return None
+        return cached["reason"]
+
+    def _note_auth_failure(self, host, result: dict):
+        """A command refused authentication: its cluster waits for a login (see _needs_login)"""
+        if result.get("success") or result.get("timed_out"):
+            return
+        name = self._cluster_named_by_host(host)
+        if name is None or sshcheck.classify(result.get("stderr") or "")[0] != "auth":
+            return
+        log.warning("bujang: %s refused authentication, nothing goes to it until a login (Connect)", host)
+        self._connections[name] = {
+            "ok": False, "reason": NEEDS_LOGIN, "kind": "auth", "master": "no", "checked": time.time(),
+        }  # fmt: skip
 
     def forget_connection(self, host: str | None = None):
         """Ask again at the next sync (a Connect login to `host` succeeded; None: every cluster)"""
@@ -1146,7 +1179,12 @@ class Bujang:
         with self.janitor.track(
             name, kind="ssh", cluster=self._cluster_of_host(host), command=str(command)[:200]
         ) as task:
+            blocked = self._needs_login(host)
+            if blocked:
+                task.fail(blocked, status=J.SKIPPED)
+                return _not_connected(blocked)
             result = self.runner.remote(host, command, timeout=timeout)
+            self._note_auth_failure(host, result)
             _task_result(task, result)
             # what went over the connection, roughly: the command, its output
             out = len((result.get("stdout") or "").encode()) + len((result.get("stderr") or "").encode())
@@ -1173,6 +1211,10 @@ class Bujang:
             args = (args[0], "--stats", *args[1:])
         with self.janitor.track(name, kind=program, cluster=cluster, direction=direction,
                                 command=" ".join(map(str, args))[:300], **(detail or {})) as task:  # fmt: skip
+            blocked = self._needs_login(host)
+            if blocked:
+                task.fail(blocked, status=J.SKIPPED)
+                return _not_connected(blocked)
             if program == "rsync":
                 with self.janitor.cluster_slot(cluster, name, wait=600 if wait is None else wait) as (got, waited):
                     task.waited = waited
@@ -1184,6 +1226,7 @@ class Bujang:
                     result = self.runner.local(*args, timeout=timeout)
             else:
                 result = self.runner.local(*args, timeout=timeout)
+            self._note_auth_failure(host, result)
             _task_result(task, result)
             if program == "rsync":
                 stats = _rsync_stats(result.get("stdout", ""))
@@ -2443,15 +2486,17 @@ class Bujang:
         """Pending slurm jobs of one cluster (?cluster=) or of all the clusters in use"""
 
         def cluster_jobs(ctx):
-            # no connection, no squeue (the probe is cached: a page poll does not ssh every time)
+            # no connection, no squeue (the probe is cached: a page poll does not ssh every time).
             connection = self.cluster_connection(ctx)
             if not connection["ok"]:
-                return ctx.name, None, connection["reason"]
+                return ctx.name, None, Offline(connection["reason"])
             with self.use_cluster(ctx):
                 result = self._throttled(
                     ("squeue", ctx.name), lambda: self.remote_command(self.ssh_host(), "'squeue --json -u $USER'")
                 )
 
+                if result.get("not_connected"):
+                    return ctx.name, None, Offline(result["stderr"])
                 if not result["success"]:
                     return ctx.name, None, result["stderr"]
 
@@ -2496,6 +2541,10 @@ class Bujang:
             jobs = []
             errors = []
             for cluster_name, found, error in results:
+                # a cluster out of reach, in the listing of every cluster: no squeue, not an error
+                # (the page still lists the jobs of the local cache); asked by name, it says why
+                if isinstance(error, Offline) and not cluster:
+                    continue
                 if error is not None:
                     errors.append(f"{cluster_name}: {error}")
                 else:
@@ -4466,6 +4515,20 @@ def _arguments_json(script: str) -> str:
 
 
 _REMOTE_ARG = re.compile(r"^[A-Za-z0-9_.@-]+:(?!//)")
+
+
+class Offline(str):
+    """Why a cluster was not asked (no connection): not a failure of the command"""
+
+
+# a cluster that refused authentication (MFA): it waits for the user to log in again
+NEEDS_LOGIN = "not connected: log in with Connect"
+
+
+def _not_connected(reason: str) -> dict:
+    """The result of a command that did not run: its cluster needs a login"""
+    return {"success": False, "stdout": "", "stderr": reason, "returncode": -1, "timed_out": False,
+            "not_connected": True}  # fmt: skip
 
 
 def _task_result(task, result: dict):

@@ -78,7 +78,10 @@ For one cluster (``Bujang.sync_cluster``):
    recorded.
 2. **No connection, no sync.** The cluster must be reachable without a prompt: an open ControlMaster,
    else an ``ssh -o BatchMode=yes`` probe, cached ``connection_recheck`` (10 min). If it is not, the round
-   is recorded as ``skipped``. A Refresh (a forced run) probes again at once.
+   is recorded as ``skipped``. A Refresh (a forced run) probes again at once. A cluster that refused
+   authentication (MFA) is not probed again on its own: it waits for an open ControlMaster (Connect, or
+   ``ssh <alias>`` in a terminal), and until then every ssh / rsync / scp to it is skipped without
+   running (``Bujang._needs_login``). The first command refused that way marks the cluster too.
 3. **At most one full rsync per ``min_refresh_interval``** (30 s) per cluster, whoever asks: the sync,
    a Refresh, the book keeping. A request that comes too soon returns ``recent`` and uses the copy that
    is there.

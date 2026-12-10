@@ -1,6 +1,18 @@
 Changelog
 =========
 
+2026-12-10 (0.1.34)
+-------------------
+
+* **0.1.34**: every call that asks a cluster about jobs (sacct, scontrol, squeue, sinfo, ssh step states,
+  the rsync of one job) goes through ``bujang.remote``: one throttle per command and job, no connection
+  no call, the answer stored then reindexed; Clusters page (sinfo per cluster, Refresh asks it now);
+  ``remove_failed`` periodic task (local folders of failed submissions, a day old, no Slurm id, no log);
+  job page: Refresh rsyncs the job folder and asks the cluster for its state now
+  (``POST /jobs/<id>/refresh``, past the throttle), Delete for a job without a Slurm job
+  (``DELETE /jobs/<id>``, here and on its cluster, with a confirmation), [Refresh | Early Sync | Auto]
+  next to [Overview | Logs], the Overview's layout bar on the line of the job info, a Rerun icon of its own
+
 2026-12-10 (0.1.33)
 -------------------
 

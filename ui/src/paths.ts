@@ -1,5 +1,5 @@
 import type { IconType } from 'react-icons';
-import { LuBot, LuBrush, LuCalendarClock, LuList, LuRocket, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
+import { LuBot, LuBrush, LuCalendarClock, LuCpu, LuList, LuRocket, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
 
 /** Names of the bujang views. */
 export type BujangView =
@@ -17,6 +17,7 @@ export type BujangView =
     | 'groups'
     | 'groupDetails'
     | 'agent'
+    | 'clusters'
     | 'janitor'
     | 'setup'
     | 'settings';
@@ -45,6 +46,8 @@ export interface BujangPaths {
     groupDetails: (value: string) => string;
     /** Agent activity, optionally filtered on one session. */
     agent: (session?: string) => string;
+    /** Clusters: the partitions, nodes, CPUs and GPUs of each cluster (sinfo). `name`: that cluster's card. */
+    clusters: (name?: string) => string;
     /** Janitor: background tasks (running, periodic, history), sync queue, cleanups. `section`: a card id. */
     janitor: (section?: string) => string;
     /**
@@ -72,6 +75,7 @@ export const defaultRoutePatterns: Record<BujangView, string> = {
     groups: '/groups',
     groupDetails: '/groups/:value',
     agent: '/agent',
+    clusters: '/clusters',
     janitor: '/janitor',
     setup: '/setup',
     settings: '/settings',
@@ -103,6 +107,7 @@ export function createBujangPaths(basePath: string = ''): BujangPaths {
         groups: () => `${b}/groups`,
         groupDetails: (value) => `${b}/groups/${seg(value)}`,
         agent: (session) => (session ? `${b}/agent?session=${encodeURIComponent(session)}` : `${b}/agent`),
+        clusters: (name) => `${b}/clusters${name ? `#${encodeURIComponent(name)}` : ''}`,
         janitor: (section) => `${b}/janitor${section ? `#${encodeURIComponent(section)}` : ''}`,
         settings: (section) => `${b}/settings${section ? `#${encodeURIComponent(section)}` : ''}`,
         setup: (step) => `${b}/setup${step ? `#${encodeURIComponent(step)}` : ''}`,
@@ -143,6 +148,7 @@ export function bujangNavItems(paths: BujangPaths = createBujangPaths(), options
         { view: 'scheduled', label: 'Scheduled Jobs', path: paths.scheduled(), icon: LuCalendarClock },
         { view: 'pipelines', label: 'Pipelines', path: paths.pipelines(), icon: LuWorkflow },
         { view: 'agent', label: 'Agent Activity', path: paths.agent(), icon: LuBot },
+        { view: 'clusters', label: 'Clusters', path: paths.clusters(), icon: LuCpu },
         { view: 'janitor', label: 'Janitor', path: paths.janitor(), icon: LuBrush },
         { view: 'settings', label: 'Settings', path: paths.settings(), icon: LuSettings },
     ];

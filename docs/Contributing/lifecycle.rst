@@ -120,8 +120,9 @@ The state a page shows is read from the first of these that knows it:
   row, and the ``squeue`` state wins. Without a ``squeue`` row the state is the accounting's
   (``acc.state.current``), else ``info.job_state``, else ``PENDING``.
 - **The job page** (``JobLogs.tsx``) polls ``GET /jobs/<id>/status/<slurm id>`` every 30 seconds until
-  the state is terminal. The server (``get_cached_state``) answers from a terminal ``acc.json`` or
-  ``info.json``, else runs ``sacct`` and writes ``acc.json``. A job opened without its Slurm id
+  the state is terminal. The server (``_live_job_state``) answers from the index once the job is settled,
+  else refreshes it first (``bujang.remote``: ``sacct`` into ``acc.json``, or ``meta/state`` of an ssh
+  step, then the index). A job opened without its Slurm id
   (``/joblogs/-/<id>``) asks ``GET /jobs/<id>/cluster`` every 5 seconds until the server knows it.
 
 ``PENDING`` is only the last fallback: a job folder that neither ``squeue`` nor the accounting knows
@@ -179,16 +180,16 @@ What updates what
      - ``meta/acc.json`` (when it changed), ``meta/state`` of the ssh steps (``LOST`` when their runner died)
      - every job not settled: ``acc``, and ``settled`` once over
    * - jobs page lists a job that is not settled
-     - ``_queue_acc_updates`` → ``_refresh_acc``, the same ``sacct``, in a thread (skipped when the status
-       check just ran)
+     - ``refresh(SACCT, ..., wait=False)``, the same ``sacct``, in a thread per cluster (not again for a
+       job asked less than ``min_refresh_interval`` ago, by the status check or a page)
      - ``meta/acc.json`` (when it changed)
      - ``acc``, and ``settled`` once terminal
    * - job page asks for the state
-     - ``get_cached_state``
-     - ``meta/acc.json`` (``sacct``) until terminal
-     - indexed at the next change
+     - ``_live_job_state`` → ``refresh_states`` (``sacct``, ``meta/state`` of an ssh step)
+     - ``meta/acc.json`` / ``meta/state`` until terminal
+     - ``acc``, and ``settled`` once terminal
    * - job page asks for the details
-     - ``job_info`` (``scontrol show job``)
+     - ``job_info`` → ``refresh(SCONTROL)`` (``scontrol show job``)
      - ``meta/info.json``, kept once terminal
      - ``info``
    * - early sync

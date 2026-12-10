@@ -1138,14 +1138,14 @@ export const LayoutBar: React.FC<{
     onSave: (target: 'experiment' | 'script' | 'default' | 'collection') => void;
     onDiscard: () => void;
     onReset: () => void;
-}> = ({ found, source, view, onView, dirty, editing, saving, onEdit, onSave, onDiscard, onReset }) => {
+    /** without its card: inside another bar (the job info bar of the job page) */
+    bare?: boolean;
+}> = ({ found, source, view, onView, dirty, editing, saving, onEdit, onSave, onDiscard, onReset, bare = false }) => {
     const { keys } = found;
     const collection = keys.collection;
     const saved = source.kind !== 'file' && source.kind !== 'plugin' && source.kind !== 'setting' && source.kind !== 'default';
-    return (
-        <Card.Root {...cardProps}>
-            <Card.Body py={2}>
-                <Wrap gap={2} align="center" justify="space-between">
+    const bar = (
+                <Wrap gap={2} align="center" justify={bare ? 'flex-end' : 'space-between'}>
                     <HStack gap={2} fontSize="sm">
                         <Text fontWeight="semibold">Layout</Text>
                         <NativeSelect.Root size="xs" w="220px">
@@ -1216,6 +1216,12 @@ export const LayoutBar: React.FC<{
                         )}
                     </Wrap>
                 </Wrap>
+    );
+    if (bare) return bar;
+    return (
+        <Card.Root {...cardProps}>
+            <Card.Body py={2}>
+                {bar}
             </Card.Body>
         </Card.Root>
     );

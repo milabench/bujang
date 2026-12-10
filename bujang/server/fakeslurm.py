@@ -844,6 +844,9 @@ class FakeSlurm:
                     job.update(held=held, reason=reason)
                     self.save(job)
             return ""
+        if command == "show" and len(args) >= 2 and args[1].lower() in ("node", "nodes") and as_json:
+            busy = sum(1 for j in self.all_jobs() if j["state"] == RUNNING)
+            return json.dumps(self._nodes_json(busy)) + "\n"
         if command == "show" and len(args) >= 2 and args[1].lower() in ("job", "jobs"):
             ids = _ids(args[2:])
             jobs = self.find(ids) if ids else [j for j in self.all_jobs() if j["state"] in (PENDING, RUNNING)]
@@ -918,10 +921,65 @@ class FakeSlurm:
 
     def sinfo(self, argv: list[str]) -> str:
         busy = sum(1 for j in self.all_jobs() if j["state"] == RUNNING)
+        if "--json" in argv:
+            return json.dumps(self._sinfo_json(busy)) + "\n"
         line = f"{PARTITION}*    up   infinite      1   {'mix' if busy else 'idle'} {socket.gethostname()}"
         if "-h" in argv or "--noheader" in argv:
             return line + "\n"
         return "PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST\n" + line + "\n"
+
+    @staticmethod
+    def _nodes_json(busy: int) -> dict:
+        """scontrol show nodes --json: this machine, one node of the one partition"""
+        group = FakeSlurm._sinfo_json(busy)["sinfo"][0]
+        return {
+            "nodes": [
+                {
+                    "name": group["nodes"]["nodes"][0],
+                    "state": group["node"]["state"],
+                    "partitions": [PARTITION],
+                    "cpus": group["cpus"]["total"],
+                    "alloc_cpus": 0,
+                    "real_memory": group["memory"]["maximum"],
+                    "alloc_memory": 0,
+                    "gres": "",
+                    "gres_used": "",
+                    "reason": "",
+                }
+            ],
+            "meta": {"slurm": {"version": {"major": "fake", "minor": "", "micro": ""}}},
+            "errors": [],
+            "warnings": [],
+        }
+
+    @staticmethod
+    def _sinfo_json(busy: int) -> dict:
+        """sinfo --json as Slurm 23.02 and later give it: this machine, one node of the one partition"""
+        cpus = os.cpu_count() or 1
+        try:
+            memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1024 * 1024)
+        except (ValueError, OSError, AttributeError):
+            memory = 0
+        infinite = {"set": False, "infinite": True, "number": 0}
+        return {
+            "sinfo": [
+                {
+                    "node": {"state": ["MIXED" if busy else "IDLE"]},
+                    "nodes": {"allocated": int(bool(busy)), "idle": int(not busy), "total": 1,
+                              "nodes": [socket.gethostname()]},
+                    "cpus": {"allocated": 0, "idle": cpus, "total": cpus},
+                    "memory": {"minimum": memory, "maximum": memory},
+                    "gres": {"total": "", "used": ""},
+                    "features": {"total": "", "active": ""},
+                    "reason": {"description": ""},
+                    "partition": {"name": PARTITION, "partition": {"state": ["UP"]},
+                                  "maximums": {"time": infinite}, "defaults": {"time": infinite}},
+                }
+            ],
+            "meta": {"slurm": {"version": {"major": "fake", "minor": "", "micro": ""}}},
+            "errors": [],
+            "warnings": [],
+        }  # fmt: skip
 
     #
     # The scheduler: start the jobs, watch them, record how they ended

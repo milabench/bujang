@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
     Alert,
     Badge,
@@ -92,7 +93,10 @@ export const JobDataOverview: React.FC<{
     jrJobId: string;
     /** the job is running (or waiting): its data is followed */
     live?: boolean;
-}> = ({ jrJobId, live: liveProp = false }) => {
+    /** where the layout bar goes (the job info bar of the job page, through a portal); not given: on
+     * top of the panels; null: nowhere yet (the target is being mounted) */
+    layoutBarTarget?: HTMLElement | null;
+}> = ({ jrJobId, live: liveProp = false, layoutBarTarget }) => {
     const queryClient = useQueryClient();
     // a collection (experiment, group, project) is followed while one of its jobs is not over
     const [jobsLive, setJobsLive] = useState(false);
@@ -306,6 +310,9 @@ export const JobDataOverview: React.FC<{
         );
     }
     const cardProps = { bg: 'var(--color-bg-card)', border: '1px solid', borderColor: 'var(--color-border)' } as const;
+    const placeLayoutBar = (bar: React.ReactElement) => (
+        layoutBarTarget === undefined ? bar : layoutBarTarget ? createPortal(bar, layoutBarTarget) : null
+    );
 
     return (
         <CollectionJobs.Provider value={data?.jobs ?? null}>
@@ -333,7 +340,8 @@ export const JobDataOverview: React.FC<{
             )}
             {found && shown && layout && (
                 <>
-                    <LayoutBar
+                    {placeLayoutBar(<LayoutBar
+                        bare={layoutBarTarget !== undefined}
                         found={found}
                         source={shown.source}
                         view={view}
@@ -353,7 +361,7 @@ export const JobDataOverview: React.FC<{
                                 saveLayout.mutate({ target: 'collection', layout: null });
                             }
                         }}
-                    />
+                    />)}
                     {view === 'job' && rankList.length > 1 && (
                         <HStack gap={2} justify="flex-end">
                             <Text fontSize="xs" color="var(--color-text-muted)">Rank</Text>

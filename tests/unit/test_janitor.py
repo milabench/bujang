@@ -354,6 +354,85 @@ def test_remove_stale_jobs(bujang):
         bujang.janitor.remove_stale(0)
 
 
+def _failed(bujang, jr, *, logs=False, meta_files=(), executor=False, acc_of=None):
+    """A job folder whose submission failed: no Slurm id"""
+    folder = os.path.join(bujang.jobs_folder, jr)
+    meta = os.path.join(folder, "meta")
+    os.makedirs(meta, exist_ok=True)
+    with open(os.path.join(meta, "cluster.txt"), "w") as fp:
+        fp.write("alpha")
+    for name in meta_files:
+        with open(os.path.join(meta, name), "w") as fp:
+            fp.write("x")
+    if executor:
+        with open(os.path.join(meta, "executor.txt"), "w") as fp:
+            fp.write("ssh dm1")
+        with open(os.path.join(meta, "state"), "w") as fp:
+            fp.write("FAILED")
+    if acc_of:
+        # the accounting a rerun copied from the job it reruns, or the job's own
+        acc = {"job_id": 812, "state": {"current": ["COMPLETED"]}, "comment": {"job": f"jr_job_id={acc_of}"}}
+        with open(os.path.join(meta, "acc.json"), "w") as fp:
+            json.dump(acc, fp)
+    if logs:
+        with open(os.path.join(folder, "log.stdout"), "w") as fp:
+            fp.write("hello\n")
+    # untouched for two days: settled (no Slurm id after SUBMISSION_GRACE)
+    old = time.time() - 2 * 86400
+    os.utime(folder, (old, old))
+    return folder
+
+
+def test_remove_failed_submissions(bujang):
+    failed = _failed(bujang, "failed_1", meta_files=("control", "dm.status"))
+    rerun = _failed(bujang, "rerun_2", acc_of="original_0")
+    _failed(bujang, "ran_3", logs=True)
+    _failed(bujang, "own_acc_4", acc_of="own_acc_4", logs=True)
+    _failed(bujang, "step_5", executor=True)
+    _failed(bujang, "grouped_6", meta_files=("groups.txt",))
+    with open(os.path.join(bujang.jobs_folder, "grouped_6", "meta", "groups.txt"), "w") as fp:
+        fp.write("keep")
+    _job(bujang, "with_id_7", age=2 * 86400)
+    _failed(bujang, "job_a")  # the fake `ls` lists job_a on the cluster
+    bujang.index_jobs(deep=True)
+    # the Slurm id of a job is in its own accounting too
+    assert bujang.state.job("own_acc_4")["slurm_id"] == "812"
+    assert bujang.state.job("rerun_2")["slurm_id"] is None
+
+    # created less than a day ago: nothing yet
+    assert bujang.janitor.remove_failed_submissions(dry_run=True)["would_remove"] == []
+
+    later = time.time() + 2 * 86400
+    preview = bujang.janitor.remove_failed_submissions(dry_run=True, now=later)
+    assert sorted(r["jr_job_id"] for r in preview["would_remove"]) == ["failed_1", "rerun_2"]
+    reasons = {s["jr_job_id"]: s["reason"] for s in preview["skipped"]}
+    assert reasons == {"grouped_6": "in a group", "job_a": "still on the cluster"}
+
+    out = bujang.janitor.remove_failed_submissions(now=later)
+    assert sorted(r["jr_job_id"] for r in out["removed"]) == ["failed_1", "rerun_2"]
+    assert not os.path.exists(failed) and not os.path.exists(rerun)
+    assert bujang.state.job("failed_1") is None
+    for jr in ("ran_3", "own_acc_4", "step_5", "grouped_6", "with_id_7", "job_a"):
+        assert os.path.isdir(bujang.job_dir(jr)), jr
+
+
+def test_remove_failed_submissions_is_periodic(bujang, monkeypatch):
+    bujang.start()
+    try:
+        task = bujang.periodic.tasks[J.FAILED_JOB_ID]
+        assert task.interval == J.FAILED_INTERVAL
+    finally:
+        bujang.stop()
+
+    class Run:
+        def __init__(self):
+            self.detail, self.discard = {}, False
+
+    run = Run()
+    assert bujang._periodic_remove_failed(run, False) == {"removed": 0, "skipped": 0}
+    assert run.discard
+
+
 #
 # Attachments
 #

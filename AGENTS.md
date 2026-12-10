@@ -50,8 +50,11 @@ what is easy to get wrong.
   like a failed rsync and use the local copy. Do not call `self.runner` directly.
 * Load on the clusters: `min_refresh_interval` (30 s) caps a full rsync per cluster (`_full_rsync_claim`,
   in state.db, across processes; `force` does not bypass it, `rsync_jobrunner_folder` returns `RSYNC_RECENT`)
-  and the squeue / sinfo the pages trigger (`_throttled`, in memory, shared answer). A new call the UI polls
-  goes through `_throttled` too.
+  and every call that asks a cluster about jobs (sacct, scontrol, squeue, sinfo, ssh step states, the
+  rsync of one job) goes through `bujang/remote` (`refresh(COMMAND, bujang, keys)`): one throttle per
+  command and key (in memory, per Bujang instance, shared answer), no connection no call, the answer stored
+  in the job folder then reindexed, counted in `remote.stats(bujang)`. A new call the UI polls is a
+  `Command` in `bujang/remote/commands.py`.
 * No jobs, no sync; no connection, no sync: the full sync and the book keeping use
   `clusters_in_use(fallback=False)` and skip a cluster when `cluster_connection(cluster)` is not ok (open
   ControlMaster, else a BatchMode probe cached `connection_recheck` s). A new periodic job that talks to the

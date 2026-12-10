@@ -62,8 +62,8 @@ from . import migration
 
 FILENAME = "state.db"
 # bump when the jobs / links tables change, or what they derive from the folders (4: the slurm id
-# from meta/job_info.json): they are dropped and rebuilt from the folders
-INDEX_VERSION = 4
+# from meta/job_info.json, 5: and from meta/acc.json): they are dropped and rebuilt from the folders
+INDEX_VERSION = 5
 
 STATE_METADATA = MetaData()
 

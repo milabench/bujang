@@ -67,6 +67,8 @@ ROUTES: list[Route] = [
     Route("GET", "/jobs/{jr_job_id}/info/{job_id}", "job_info"),
     Route("GET", "/jobs/{jr_job_id}/status/{job_id:int}", "job_status"),
     Route("GET", "/jobs/{jr_job_id}/ssh/status", "ssh_job_status"),
+    Route("POST", "/jobs/{jr_job_id}/refresh", "job_refresh"),
+    Route("DELETE", "/jobs/{jr_job_id}", "job_delete"),
     Route("GET", "/jobs/{jr_job_id}/cluster", "job_cluster_info"),
     Route("GET", "/jobs/{jr_job_id}/info", "job_info_cached"),
     Route("GET", "/jobs/{jr_job_id}/stdout/size", "stdout_size"),
@@ -107,6 +109,9 @@ ROUTES: list[Route] = [
     Route("GET", "/templates/{template_name:path}", "template_content"),
     Route("POST", "/save-template", "save_template", body=True),
     Route("GET", "/clusters", "clusters_list"),
+    # what sinfo --json says of a cluster (partitions, nodes, CPUs, GPUs): asked once a day, or on Refresh
+    Route("GET", "/clusters/{name}/sinfo", "cluster_sinfo"),
+    Route("POST", "/clusters/{name}/sinfo/refresh", "cluster_sinfo_refresh"),
     # what a job of a cluster finds in its environment (the submit page)
     Route("GET", "/job/environment", "job_environment", query=("cluster", "name")),
     Route("GET", "/config/sources", "config_sources_info"),

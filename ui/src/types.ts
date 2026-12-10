@@ -190,6 +190,22 @@ export interface SlurmJobStatusResponse {
     held?: boolean;
 }
 
+/** POST /jobs/<id>/refresh: the job folder rsynced from the login node and its state asked now */
+export interface JobRefreshResponse extends SlurmJobStatusResponse {
+    /** false: the rsync failed or the cluster is not reachable, the local copy is shown (why in error) */
+    synced: boolean;
+    error?: string;
+    /** the Slurm id, null for an ssh step or a job sbatch never gave one */
+    job_id?: string | null;
+}
+
+/** DELETE /jobs/<id>: a job without a Slurm job, removed here and on its cluster */
+export interface JobDeleteResponse {
+    deleted: string;
+    local: string;
+    remote: string;
+}
+
 export interface SlurmJobAccounting {
     job_id: number;
     account: string;
@@ -301,6 +317,103 @@ export interface SlurmNode {
 export interface SlurmClusterInfo {
     partitions: SlurmPartition[];
     nodes: SlurmNode[];
+}
+
+/** A Slurm time limit in minutes, "infinite", or null when the partition sets none. */
+export type SinfoTime = number | 'infinite' | null;
+
+/** One partition of a cluster, from its last `sinfo --json`. */
+export interface SinfoPartition {
+    name: string;
+    /** UP, DOWN, ... */
+    state: string | null;
+    nodes: number;
+    /** nodes per state (the first state Slurm gives: IDLE, MIXED, ALLOCATED, DOWN, ...) */
+    states: Record<string, number>;
+    /** nodes that cannot run jobs (DOWN, DRAIN, NOT_RESPONDING, ...) */
+    unavailable: number;
+    cpus: number;
+    cpus_allocated: number;
+    cpus_idle: number;
+    /** GRES by type, summed over the nodes: {"gpu:a100l": 32} */
+    gres: Record<string, number>;
+    /** GRES in use by type (scontrol show nodes); null until the nodes were asked */
+    gres_used: Record<string, number> | null;
+    /** memory of its nodes and allocated, MB (scontrol show nodes); null until asked */
+    memory_total_mb: number | null;
+    memory_allocated_mb: number | null;
+    /** memory of its largest node, MB */
+    memory_mb: number | null;
+    default_time: SinfoTime;
+    time_limit: SinfoTime;
+}
+
+/** One GRES type of a kind of node: a GPU model, or a MIG slice size ("3g.40gb"). */
+export interface GpuKind {
+    type: string;
+    per_node: number;
+    total: number;
+    allocated: number;
+    /** unallocated, on nodes that can run jobs */
+    free: number;
+    /** unallocated, on nodes that cannot (down, drained, ...) */
+    unavailable: number;
+}
+
+/** The nodes of one kind (the GPUs they have; scontrol show nodes), each node counted once. */
+export interface GpuDigest {
+    /** "a100l", "h100_80gb_hbm3 MIG"; null: the nodes without a GPU */
+    type: string | null;
+    /** GPUs split with MIG: `kinds` are slices, `gpus` the physical GPUs (7 compute slices each) */
+    mig: boolean;
+    nodes: number;
+    /** nodes that cannot run jobs (down, drained, ...) */
+    nodes_unavailable: number;
+    /** usable nodes with nothing allocated */
+    nodes_free: number;
+    /** physical GPUs */
+    gpus: number;
+    cpus: number;
+    cpus_allocated: number;
+    memory_total_mb: number;
+    memory_allocated_mb: number;
+    /** one node */
+    node_gpus: number;
+    node_cpus: number;
+    node_memory_mb: number;
+    kinds: GpuKind[];
+}
+
+/** GET /clusters/<name>/sinfo, POST /clusters/<name>/sinfo/refresh */
+export interface ClusterSinfo {
+    cluster: string;
+    /** when sinfo was asked (partition limits; epoch s); null: never */
+    as_of: number | null;
+    /** when scontrol show nodes was asked (what is allocated); null: never */
+    usage_as_of: number | null;
+    /** the server is asking the cluster in the background: poll again */
+    refreshing: boolean;
+    /** Slurm version */
+    version: string | null;
+    partitions: SinfoPartition[];
+    /** the cluster as a whole, a node in two partitions counted once */
+    total: {
+        nodes: number;
+        states: Record<string, number>;
+        unavailable: number;
+        cpus: number;
+        cpus_allocated: number;
+        gres: Record<string, number>;
+        gres_used: Record<string, number> | null;
+        memory_total_mb: number | null;
+        memory_allocated_mb: number | null;
+    } | null;
+    /** by GPU type; null until the nodes were asked */
+    gpus: GpuDigest[] | null;
+    /** the nodes that cannot run jobs, and why */
+    unavailable: { node: string; states: string[]; reason: string; partitions: string[] }[];
+    /** refresh only: why the cluster was not asked or did not answer (the last answer is kept) */
+    error?: string;
 }
 
 export interface SlurmTemplate {

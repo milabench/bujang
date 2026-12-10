@@ -342,9 +342,9 @@ const readSort = (params: URLSearchParams): Sort => {
     return COLUMNS.some((c) => c.id === column) ? { column, dir: desc ? 'desc' : 'asc' } : null;
 };
 
-/** The funnel of a column header: a small popover with the filter of the column */
-const ColumnFilter: React.FC<{
-    column: Column;
+/** The funnel of a column header: a small popover with the filter of the column (also used by the Clusters page) */
+export const ColumnFilter: React.FC<{
+    column: Pick<Column, 'label' | 'filter'>;
     value: string | string[] | undefined;
     values: string[];
     onChange: (value: string | string[]) => void;
@@ -425,7 +425,7 @@ const ColumnFilter: React.FC<{
     );
 };
 
-const compare = (a: string | number | null, b: string | number | null): number => {
+export const compare = (a: string | number | null, b: string | number | null): number => {
     if (a === b) return 0;
     if (a === null || a === '') return 1; // empty last, whatever the direction
     if (b === null || b === '') return -1;

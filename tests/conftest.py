@@ -143,8 +143,6 @@ def make_config(tmp_path, **kwargs) -> BujangConfig:
 def make_bujang(tmp_path, **kwargs) -> Bujang:
     bujang = Bujang(make_config(tmp_path, **kwargs))
     bujang.create_tables()
-    # no wait between two sacct
-    bujang._min_interval = 0
     return bujang
 
 

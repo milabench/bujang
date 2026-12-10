@@ -21,9 +21,9 @@ import {
     SegmentGroup,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
-import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil, LuTimer, LuPlay } from 'react-icons/lu';
+import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil, LuTimer, LuPlay, LuRepeat, LuTrash2 } from 'react-icons/lu';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, releaseSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles, getSlurmClusters } from '../api';
+import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, releaseSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, refreshJob, deleteJobFolder, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles, getSlurmClusters } from '../api';
 import { JobSubmissionForm } from './JobSubmit';
 import type { JobSubmissionInitialData } from './JobSubmit';
 import { LogDisplay } from './LogDisplay';
@@ -204,6 +204,8 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
             return d && (d.slurm_id || (d.executor && d.executor !== 'slurm')) ? false : 5000;
         },
     });
+    // no Slurm job, once the server said so (not while it may still find one)
+    const canDelete = missingSlurmId && !!resolvedJob && !resolvedJob.slurm_id;
     useEffect(() => {
         if (missingSlurmId && jrJobId && resolvedJob?.slurm_id) {
             const query = searchParams.toString();
@@ -363,18 +365,81 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         navigate(-1);
     };
 
-    const handleRefresh = () => {
-        refetchStatus();
-        queryClient.invalidateQueries({ queryKey: ['slurm-job-logs'] });
-        queryClient.invalidateQueries({ queryKey: ['bujang-job-data', jrJobId] });
-        queryClient.invalidateQueries({ queryKey: ['slurm-cluster-status'] });
-        setCountdown(30);
-        toaster.create({
-            title: 'Status Refreshed',
-            description: 'Job status and logs have been refreshed.',
-            type: 'success',
-            duration: 2000,
-        });
+    // Refresh: the server rsyncs the job folder from the login node and asks the cluster for its
+    // state now (past the throttle), then the page reads both again
+    const [isRefreshing, setIsRefreshing] = useState(false);
+    const handleRefresh = async () => {
+        if (!jrJobId) return;
+        setIsRefreshing(true);
+        try {
+            const result = await refreshJob(jrJobId);
+            if (result.status) {
+                queryClient.setQueryData(['slurm-job-status-simple', jrJobId, slurmJobId],
+                    { status: result.status, reason: result.reason, held: result.held });
+            }
+            // a job that was not over may be running again (a requeue): poll its state again
+            if (result.status && !isStateTerminal(result.status)) setShouldPoll(true);
+            queryClient.invalidateQueries({ queryKey: ['slurm-job-logs'] });
+            queryClient.invalidateQueries({ queryKey: ['bujang-job-data', jrJobId] });
+            queryClient.invalidateQueries({ queryKey: ['slurm-cluster-status'] });
+            queryClient.invalidateQueries({ queryKey: ['slurm-job-id', jrJobId] });
+            setCountdown(30);
+            toaster.create(result.synced ? {
+                title: 'Refreshed',
+                description: `Job folder rsynced, state from the cluster: ${result.status ?? 'unknown'}.`,
+                type: 'success',
+                duration: 3000,
+            } : {
+                title: 'Not rsynced',
+                description: `${result.error ?? 'rsync failed'}. State: ${result.status ?? 'unknown'}.`,
+                type: 'warning',
+                duration: 10000,
+                closable: true,
+            });
+        } catch (error) {
+            toaster.create({
+                title: 'Refresh Failed',
+                description: (error as ApiError).message || 'An unexpected error occurred',
+                type: 'error',
+                duration: 5000,
+            });
+        } finally {
+            setIsRefreshing(false);
+        }
+    };
+
+    // the job info bar's slot for the layout bar of the Overview
+    const [layoutBarSlot, setLayoutBarSlot] = useState<HTMLDivElement | null>(null);
+
+    // Delete: only a job without a Slurm job (sbatch gave no id, an ssh step); the server checks again
+    const [confirmDelete, setConfirmDelete] = useState(false);
+    const [isDeleting, setIsDeleting] = useState(false);
+    const handleDelete = async () => {
+        if (!jrJobId) return;
+        setIsDeleting(true);
+        try {
+            const result = await deleteJobFolder(jrJobId);
+            toaster.create({
+                title: 'Job Folder Deleted',
+                description: `${result.deleted}: removed locally and on the cluster.`,
+                type: 'success',
+                duration: 5000,
+            });
+            setConfirmDelete(false);
+            queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
+            queryClient.invalidateQueries({ queryKey: ['slurm-persisted-jobs'] });
+            navigate(-1);
+        } catch (error) {
+            toaster.create({
+                title: 'Delete Refused',
+                description: (error as ApiError).message || 'An unexpected error occurred',
+                type: 'error',
+                duration: 10000,
+                closable: true,
+            });
+        } finally {
+            setIsDeleting(false);
+        }
     };
 
     const handleRerun = async () => {
@@ -685,57 +750,14 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                 _checked={{ color: 'var(--color-primary-text)', fontWeight: 'semibold' }}
                             />
                         </SegmentGroup.Root>
-                        {clusterStatus?.status === 'offline' && (
-                            <Tooltip
-                                content={`Logs may be stale - cluster is offline${clusterStatus.reason ? `: ${clusterStatus.reason}` : ''}`}
-                            >
-                                <Badge
-                                    colorScheme="orange"
-                                    variant="solid"
-                                    fontSize="sm"
-                                    px={3}
-                                    py={1}
-                                    borderRadius="full"
-                                    cursor="help"
-                                >
-                                    Stale Data
-                                </Badge>
-                            </Tooltip>
-                        )}
-                    </HStack>
-                    <HStack gap={3} flexWrap="wrap" rowGap={2}>
-                        <HStack gap={0}>
-                            <Button
-                                variant="outline"
-                                colorScheme="green"
-                                onClick={handleRerun}
-                                loading={isRerunning}
-                                borderRightRadius={0}
-                            >
-                                <LuRefreshCw />
-                                Rerun Job
-                            </Button>
-                            <Button
-                                variant="outline"
-                                colorScheme="green"
-                                onClick={handleEditResubmit}
-                                loading={isLoadingEditData}
-                                borderLeftRadius={0}
-                                borderLeft="none"
-                                px={2}
-                                title="Edit job before resubmitting"
-                            >
-                                <LuPencil />
-                            </Button>
-                        </HStack>
                         {/* [Refresh | Early Sync | Auto]: what brings the job's state and files here */}
-                        <HStack gap={0}>
+                        <HStack gap={0} mb={2}>
                             <Button
                                 variant="outline"
                                 onClick={handleRefresh}
-                                loading={statusLoading}
+                                loading={statusLoading || isRefreshing}
                                 borderRightRadius={0}
-                                title="Refresh the status of the job now"
+                                title="rsync the job folder from the login node and ask the cluster for its state now"
                             >
                                 <LuRefreshCw />
                                 Refresh
@@ -776,6 +798,49 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                 Auto
                             </Button>
                         </HStack>
+                        {clusterStatus?.status === 'offline' && (
+                            <Tooltip
+                                content={`Logs may be stale - cluster is offline${clusterStatus.reason ? `: ${clusterStatus.reason}` : ''}`}
+                            >
+                                <Badge
+                                    colorScheme="orange"
+                                    variant="solid"
+                                    fontSize="sm"
+                                    px={3}
+                                    py={1}
+                                    borderRadius="full"
+                                    cursor="help"
+                                >
+                                    Stale Data
+                                </Badge>
+                            </Tooltip>
+                        )}
+                    </HStack>
+                    <HStack gap={3} flexWrap="wrap" rowGap={2}>
+                        <HStack gap={0}>
+                            <Button
+                                variant="outline"
+                                colorScheme="green"
+                                onClick={handleRerun}
+                                loading={isRerunning}
+                                borderRightRadius={0}
+                            >
+                                <LuRepeat />
+                                Rerun Job
+                            </Button>
+                            <Button
+                                variant="outline"
+                                colorScheme="green"
+                                onClick={handleEditResubmit}
+                                loading={isLoadingEditData}
+                                borderLeftRadius={0}
+                                borderLeft="none"
+                                px={2}
+                                title="Edit job before resubmitting"
+                            >
+                                <LuPencil />
+                            </Button>
+                        </HStack>
                         {isHeld && (
                             <Button
                                 variant="outline"
@@ -797,6 +862,17 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                             >
                                 <LuX />
                                 Cancel Job
+                            </Button>
+                        )}
+                        {canDelete && (
+                            <Button
+                                variant="outline"
+                                colorPalette="red"
+                                onClick={() => setConfirmDelete(true)}
+                                title="This job has no Slurm job: delete its folder here and on the cluster"
+                            >
+                                <LuTrash2 />
+                                Delete
                             </Button>
                         )}
                         {/* Important is the built-in group: one button for both */}
@@ -918,6 +994,15 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                     </Text>
                                 </WrapItem>
                             )}
+                            {/* Overview: its layout bar comes here, on the right of the job info (a portal from
+                                JobDataOverview); hidden while empty */}
+                            {activeTab === 'overview' && (
+                                <Box
+                                    ref={setLayoutBarSlot}
+                                    ml="auto"
+                                    css={{ '&:empty': { display: 'none' } }}
+                                />
+                            )}
                         </Wrap>
                     </Card.Body>
                 </Card.Root>
@@ -935,7 +1020,7 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                 {/* Logs Display - the logs are local files, show them even when the status could not be fetched */}
                 {activeTab === 'overview' && jrJobId && (
                     <Box flex="1" minH={0} overflowY="auto">
-                        <JobDataOverview jrJobId={jrJobId} live={!!jobStatus && !isJobTerminal} />
+                        <JobDataOverview jrJobId={jrJobId} live={!!jobStatus && !isJobTerminal} layoutBarTarget={layoutBarSlot} />
                     </Box>
                 )}
 
@@ -986,6 +1071,37 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                     </Alert.Root>
                 )}
             </VStack>
+
+            {/* Delete: confirm */}
+            <Dialog.Root
+                open={confirmDelete}
+                onOpenChange={(details) => { if (!details.open && !isDeleting) setConfirmDelete(false); }}
+                role="alertdialog"
+            >
+                <Dialog.Backdrop />
+                <Dialog.Positioner>
+                    <Dialog.Content className="bujang-dialog">
+                        <Dialog.Header>
+                            <Dialog.Title>Delete job folder {jrJobId}?</Dialog.Title>
+                        </Dialog.Header>
+                        <Dialog.Body>
+                            <VStack align="stretch" gap={2}>
+                                <Text>This job has no Slurm job. Its folder is deleted from the local cache and from the cluster: its script, logs, outputs and data are gone for good.</Text>
+                                <Text color="var(--color-text-muted)" fontSize="sm">
+                                    The server refuses if the job turns out to have a Slurm id, is in squeue, is a pipeline run or an ssh step not over yet, or if the cluster cannot be reached.
+                                </Text>
+                            </VStack>
+                        </Dialog.Body>
+                        <Dialog.Footer>
+                            <Button variant="ghost" onClick={() => setConfirmDelete(false)} disabled={isDeleting}>Cancel</Button>
+                            <Button colorPalette="red" onClick={handleDelete} loading={isDeleting}>
+                                <LuTrash2 />
+                                Delete
+                            </Button>
+                        </Dialog.Footer>
+                    </Dialog.Content>
+                </Dialog.Positioner>
+            </Dialog.Root>
 
             {/* Edit & Resubmit Modal */}
             <Dialog.Root

@@ -13,10 +13,13 @@ import type {
     SlurmJobAccounting,
     SlurmJobDetail,
     SlurmClusterInfo,
+    ClusterSinfo,
     SlurmProfile,
     SlurmClusterStatus,
     PersitedJobInfo,
     SlurmJobStatusResponse,
+    JobRefreshResponse,
+    JobDeleteResponse,
     EarlySyncResponse,
     PipelineTemplatePayload,
     PipelineRunResponse,
@@ -364,6 +367,22 @@ export interface SlurmCluster {
 export const getJobEnvironment = async (cluster: string, name?: string): Promise<JobEnvironment> => {
     try {
         const response = await api.get('/job/environment', { params: { cluster, name: name || undefined } });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** What `sinfo --json` said of a cluster last (asked again in the background once a day old). */
+export const getClusterSinfo = async (name: string): Promise<ClusterSinfo> => {
+    try {
+        const response = await api.get(`/clusters/${encodeURIComponent(name)}/sinfo`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Ask the cluster `sinfo --json` now. */
+export const refreshClusterSinfo = async (name: string): Promise<ClusterSinfo> => {
+    try {
+        const response = await api.post(`/clusters/${encodeURIComponent(name)}/sinfo/refresh`);
         return response.data;
     } catch (error) { return handleError(error); }
 };
@@ -902,6 +921,26 @@ export const getSshJobStatus = async (jrJobId: string): Promise<SlurmJobStatusRe
 export const getSlurmJobStatusSimple = async (jrJobId: string, jobId: string): Promise<SlurmJobStatusResponse> => {
     try {
         const response = await api.get(`/jobs/${jrJobId}/status/${jobId}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+/** rsync the job folder from the login node and ask its cluster for its state now (the Refresh button) */
+export const refreshJob = async (jrJobId: string): Promise<JobRefreshResponse> => {
+    try {
+        const response = await api.post(`/jobs/${encodeURIComponent(jrJobId)}/refresh`, {}, { timeout: 120_000 });
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+/** Delete the folder of a job that has no Slurm job, locally and on its cluster (refused otherwise) */
+export const deleteJobFolder = async (jrJobId: string): Promise<JobDeleteResponse> => {
+    try {
+        const response = await api.delete(`/jobs/${encodeURIComponent(jrJobId)}`, { timeout: 60_000 });
         return response.data;
     } catch (error) {
         return handleError(error);

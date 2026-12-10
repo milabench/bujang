@@ -19,6 +19,7 @@ export type { BujangProjectsNavProps } from './components/ProjectsNav';
 export { AgentActivityView, AgentBadge, McpHelp } from './views/AgentActivityView';
 export { SettingsView } from './views/SettingsView';
 export { JanitorView } from './views/JanitorView';
+export { ClustersView } from './views/ClustersView';
 export { SetupView } from './views/SetupView';
 export { LinkableCard, useHashScroll } from './components/LinkableCard';
 export { JobSubmissionForm } from './views/JobSubmit';

@@ -30,7 +30,7 @@ def _sync_threads(monkeypatch):
     """Run the refresh threads inline"""
 
     class Inline:
-        def __init__(self, target, args=(), daemon=None):
+        def __init__(self, target, args=(), daemon=None, name=None):
             self.target, self.args = target, args
 
         def start(self):

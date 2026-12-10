@@ -13,7 +13,9 @@
   into ``<organizer>/<value>/<job id>`` (the link replaced by the folder): ``jobs/`` keeps the jobs
   that are still moving. A registered project's go into its repository instead
   (``<repo>/<folder>/jobs/<job id>``, where its link was). ``remove_stale()`` removes the old job
-  folders with no log and no result (jobs that failed before they started).
+  folders with no log and no result (jobs that failed before they started), when asked;
+  ``remove_failed_submissions()`` the job folders that never got a Slurm id (a submission that failed),
+  on its own every few hours (periodic task ``remove_failed``).
 
 Archived job folders have ``meta/archived.json``; bujang finds them in the organizer folders and the
 ``jobs/`` folders of the projects, so deleting state.db loses nothing.
@@ -44,6 +46,11 @@ ARCHIVED_FILE = "archived.json"
 ARCHIVE_ROOTS_KEY = "archive:roots"
 # periodic task (bujang.server.periodic) of the daily pruning of the history
 PRUNE_JOB_ID = "janitor_prune"
+# periodic task removing the job folders of the submissions that failed, and how often it runs
+FAILED_JOB_ID = "remove_failed"
+FAILED_INTERVAL = 6 * 3600
+# a job without a Slurm id this long after it was created never got one: its submission failed
+FAILED_AFTER = 24 * 3600
 
 # status of a task run
 OK, FAILED, TIMEOUT, SKIPPED = "ok", "failed", "timeout", "skipped"
@@ -584,12 +591,39 @@ class Janitor:
         if older_than_days < 1:
             raise ValueError("older_than_days: at least 1")
         limit = time.time() - older_than_days * 86400
+        rows = [
+            row
+            for row in self._folder_rows()
+            if row["kind"] == "job" and (row.get("modified") or 0) <= limit and self._is_empty_job(row["folder"])
+        ]
+        return self._remove("remove_stale", rows, dry_run, older_than_days=older_than_days)
+
+    def remove_failed_submissions(
+        self, dry_run: bool = False, now: float | None = None, task: Task | None = None
+    ) -> dict:
+        """Remove the job folders of the submissions that failed: created more than FAILED_AFTER ago and
+        still without a Slurm id (meta/job_id.txt, info.json, job_info.json nor acc.json has one), no log
+        and no result. The ssh steps of a pipeline (no Slurm id: meta/executor.txt) are not jobs of Slurm,
+        they stay; and, as remove_stale, important jobs, jobs in a group, jobs not over and jobs still on
+        their cluster. `task`: the periodic run it is part of (its detail gets the counts)."""
+        limit = (time.time() if now is None else now) - FAILED_AFTER
+        rows = [
+            row
+            for row in self._folder_rows()
+            if row["kind"] == "job"
+            and not row.get("slurm_id")
+            and (row.get("created") or 0) <= limit
+            and not os.path.exists(os.path.join(row["folder"], "meta", "executor.txt"))
+            and self._is_empty_job(row["folder"])
+        ]
+        return self._remove("remove_failed", rows, dry_run, task=task)
+
+    def _remove(self, name: str, rows: list[dict], dry_run: bool, task: Task | None = None, **detail) -> dict:
+        """Remove the folders of `rows` but the important ones, those in a group, those not over and those
+        still on their cluster (or on a cluster that cannot be listed): {removed | would_remove, skipped}.
+        Timed as a cleanup `name`, or in `task` when given (a periodic run)."""
         plan, skipped = [], []
-        for row in self._folder_rows():
-            if row["kind"] != "job" or (row.get("modified") or 0) > limit:
-                continue
-            if not self._is_empty_job(row["folder"]):
-                continue
+        for row in rows:
             reason = None
             if row.get("important"):
                 reason = "marked important"
@@ -626,7 +660,8 @@ class Janitor:
             return {"would_remove": [describe(r) for r in ready], "skipped": skipped}
 
         removed = []
-        with self.track("remove_stale", kind="cleanup", older_than_days=older_than_days) as task:
+
+        def delete(run: Task):
             for row in ready:
                 try:
                     shutil.rmtree(row["folder"])
@@ -636,7 +671,14 @@ class Janitor:
             if removed:
                 self.state.remove_jobs([r["jr_job_id"] for r in removed])
                 self.bujang.organize_jobs()
-            task.detail.update(removed=len(removed), skipped=len(skipped))
+                log.info("bujang: %s removed %d job folders", name, len(removed))
+            run.detail.update(removed=len(removed), skipped=len(skipped))
+
+        if task is not None:
+            delete(task)
+        else:
+            with self.track(name, kind="cleanup", **detail) as run:
+                delete(run)
         return {"removed": removed, "skipped": skipped}
 
     def cleanup_preview(self) -> dict[str, Any]:

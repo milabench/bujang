@@ -14,6 +14,7 @@ import { OrganizerValueView, OrganizerValuesView } from './views/OrganizerValues
 import { AgentActivityView } from './views/AgentActivityView';
 import { SettingsView } from './views/SettingsView';
 import { JanitorView } from './views/JanitorView';
+import { ClustersView } from './views/ClustersView';
 import { SetupView } from './views/SetupView';
 
 export interface BujangRoutesOptions {
@@ -49,6 +50,7 @@ const elements: Record<BujangView, () => React.ReactElement> = {
     groups: () => <OrganizerValuesView organizer="groups" />,
     groupDetails: () => <OrganizerValueView organizer="groups" />,
     agent: () => <AgentActivityView />,
+    clusters: () => <ClustersView />,
     janitor: () => <JanitorView />,
     setup: () => <SetupView />,
     settings: () => <SettingsView />,
@@ -57,7 +59,7 @@ const elements: Record<BujangView, () => React.ReactElement> = {
 /**
  * Route objects for the default bujang URL layout under `basePath`:
  * /jobs, /jobs/submit, /jobrunner/:slurmJobId/:jrJobId, /joblogs/:slurmJobId/:jrJobId,
- * /pipelines, /pipelines/:pipelineName, /scheduled, /agent, /janitor, /setup, /settings; with `projects`,
+ * /pipelines, /pipelines/:pipelineName, /scheduled, /agent, /clusters, /janitor, /setup, /settings; with `projects`,
  * /projects and /projects/:projectName.
  */
 export function bujangRoutes(options: BujangRoutesOptions = {}): BujangRouteObject[] {

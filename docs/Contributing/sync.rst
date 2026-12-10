@@ -47,6 +47,12 @@ Everything bujang does on its own is a **periodic task**: a row of ``state.db``'
    * - ``janitor_prune``
      - daily
      - drops the task history older than ``task_history_days``
+   * - ``remove_failed`` (``remove failed submissions``)
+     - every 6 hours
+     - removes the local folders of the jobs created more than a day ago that still have no Slurm id (no
+       ``job_id.txt``, ``info.json``, ``job_info.json`` nor ``acc.json`` gives one), no log and no result:
+       submissions that failed. Not the ssh steps of a pipeline, nor the jobs marked important, in a group,
+       not over or still on their cluster
    * - ``check_scheduled_jobs``
      - when the next scheduled job is due
      - submits the scheduled jobs that are due

@@ -42,6 +42,18 @@ from ..organizer import JobInfo, safe_segment
 from ..organizer.groups import GROUPS_FILE, IMPORTANT_FILE, read_groups
 from ..organizer.projects import PROJECT_FILE, ProjectsOrganizer
 from ..plugin import data_processors, overview_blocks, ui_extensions
+from ..remote import refresh
+from ..remote.commands import (
+    NODES,
+    PING,
+    RSYNC_JOB,
+    SACCT,
+    SCONTROL,
+    SINFO,
+    SQUEUE,
+    cluster_info,
+    refresh_states,
+)
 from ..sshlogin import LoginManager
 from . import janitor as J
 from . import migration, overview
@@ -123,8 +135,6 @@ _FINAL_STATES = {
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
 # a Slurm job id as job_id.txt has it (123, 123_4 for an array task)
 _SLURM_ID = re.compile(r"\d+(_\d+)?")
-# job ids per batched sacct call of the job listing
-ACC_BATCH = 200
 
 
 @dataclass
@@ -242,14 +252,6 @@ class Bujang:
         )
         # the background sync (start()) keeps the index fresh, without it the requests scan jobs/
         self._syncing = False
-        # sacct of the listed jobs that are not over: the clusters being asked, when each was last asked
-        self._acc_guard = threading.Lock()
-        self._acc_running: set[str] = set()
-        self._acc_refreshed: dict[str, float] = {}
-        # _throttled: key -> (time, result), one lock per key
-        self._throttle: dict = {}
-        self._throttle_locks: dict = {}
-        self._throttle_guard = threading.Lock()
 
         self.secret_store: SecretStore = config.secret_store or create_default_store(
             config.secrets_root,
@@ -294,11 +296,6 @@ class Bujang:
         self._cluster: ContextVar[ClusterContext | None] = ContextVar(f"bujang_cluster_{id(self)}", default=None)
         self._session_factory = None
         self._engine = None
-
-        # Synchronization of fetch_latest_job_acc
-        self._fetch_lock = threading.Lock()
-        self._last_fetch_time = 0
-        self._min_interval = 2.0  # 2 seconds minimum between executions
 
         # Runs being submitted: submitting a pipeline takes a while (uploads, ssh steps through the
         # login node), it happens in a thread and the UI polls the run status.
@@ -383,6 +380,10 @@ class Bujang:
                 first=now if self.config.book_keeping_on_start else None,
             )
         self.periodic.register(PeriodicTask(J.PRUNE_JOB_ID, "janitor_prune", self._periodic_prune, 86400), first=now)
+        # the job folders of the submissions that failed (no Slurm id a day later): removed on their own
+        self.periodic.register(
+            PeriodicTask(J.FAILED_JOB_ID, "remove failed submissions", self._periodic_remove_failed, J.FAILED_INTERVAL)
+        )
         if self.config.scheduled_jobs and self.has_database:
             log.info("Scheduled jobs checker starting.")
             self.periodic.register(PeriodicTask(CHECKER_JOB_ID, "scheduled_check", self._periodic_scheduled, None))
@@ -462,6 +463,12 @@ class Bujang:
         removed = self.state.prune_task_runs(time.time() - self.janitor.history_days * 86400)
         task.detail["removed"] = removed
         return removed
+
+    def _periodic_remove_failed(self, task, forced):
+        out = self.janitor.remove_failed_submissions(task=task)
+        if not out["removed"] and not out["skipped"]:
+            task.discard = True
+        return {"removed": len(out["removed"]), "skipped": len(out["skipped"])}
 
     def _periodic_scheduled(self, task, forced):
         self.scheduled._check_scheduled_jobs()
@@ -1161,23 +1168,6 @@ class Bujang:
                 return ctx.name
         return current.name if current is not None else None
 
-    def _throttled(self, key, fetch):
-        """The result of `fetch()`, asked at most once per min_refresh_interval for `key`: callers at
-        the same time wait for the one doing it and share its answer (failures too: a cluster that
-        does not answer is not asked again right away)"""
-        gap = float(self.config.min_refresh_interval or 0)
-        if gap <= 0:
-            return fetch()
-        with self._throttle_guard:
-            lock = self._throttle_locks.setdefault(key, threading.Lock())
-        with lock:
-            hit = self._throttle.get(key)
-            if hit is not None and time.time() - hit[0] < gap:
-                return hit[1]
-            value = fetch()
-            self._throttle[key] = (time.time(), value)
-            return value
-
     def remote_command(self, host, command, timeout=5, name=None):
         """Execute a command on a cluster via SSH (timed: Janitor page)"""
         if name is None:
@@ -1394,18 +1384,26 @@ class Bujang:
         if asked:
             log.info("RSYNC [full] %s took %.1f s: book keeping asked", name, elapsed)
 
-    def rsync_jobrunner_job(self, jr_job_id, timeout=5):
+    def _rsync_job(self, jr_job_id) -> bool:
+        """The job folder copied back through bujang.remote (throttled, counted): False when it could
+        not be (no connection, rsync failed): the local copy is what there is"""
+        result = refresh(RSYNC_JOB, self, [jr_job_id])
+        return not (result.errors or result.skipped)
+
+    def rsync_jobrunner_job(self, jr_job_id, timeout=5, force=False):
+        """rsync one job folder: 0 done (or not needed), 1 failed. force: also right after a full sync
+        of its cluster or another rsync of the job (the Refresh button)"""
         if not self.validate_jr_job_id(jr_job_id):
             return 1
 
         gap = float(self.config.min_refresh_interval or 0)
         cluster = self.current_cluster().name
-        if gap > 0 and self.janitor.synced_within(cluster, gap):
+        if not force and gap > 0 and self.janitor.synced_within(cluster, gap):
             # the full rsync of its cluster just copied it
             return 0
 
         with self.job_rsync_limiter(jr_job_id, limit=gap or 30) as can_run:
-            if not can_run:
+            if not can_run and not force:
                 log.debug("RSYNC [partial] skipped")
                 return 0
 
@@ -1677,8 +1675,8 @@ class Bujang:
         cache_file = os.path.join(cache_dir, cache_key)
 
         status = "rsynced"
-        synced = self.rsync_jobrunner_folder() if full else self.rsync_jobrunner_job(jr_job_id=jr_job_id)
-        if synced not in (0, RSYNC_RECENT):
+        synced = self.rsync_jobrunner_folder() in (0, RSYNC_RECENT) if full else self._rsync_job(jr_job_id)
+        if not synced:
             status = "stale"
 
         if os.path.exists(cache_file):
@@ -2124,81 +2122,22 @@ class Bujang:
     #
     # Accounting
     #
-    def fetch_latest_job_acc(self, job_id):
-        with self._fetch_lock:
-            # at most one sacct every _min_interval seconds
-            time_since_last = time.time() - self._last_fetch_time
-            if time_since_last < self._min_interval:
-                time.sleep(self._min_interval - time_since_last)
-
-            self._last_fetch_time = time.time()
-
-            log.debug("Fetching job acc for %s", job_id)
-            result = self.remote_command(self.ssh_host(), f"sacct --json -j {job_id}")
-
-            if not result["success"]:
-                return {}
-
-            jobs = json.loads(result["stdout"])["jobs"]
-
-            if len(jobs) > 0:
-                return jobs[0]
-
-            return {}
-
-    def fetch_latest_job_acc_cached(self, jr_job_id, job_id):
-        data = self.fetch_latest_job_acc(job_id)
-
-        if len(data) != 0:
-            p = self.safe_job_path(jr_job_id, "meta", "acc.json")
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "w") as fp:
-                json.dump(data, fp)
-
-        return data
-
-    def get_cached_state(self, jr_job_id, job_id):
-        # If job_id not provided, try to read from job_id.txt
-        if job_id is None or job_id == 0:
-            job_id_file = self.safe_job_path(jr_job_id, "meta", "job_id.txt")
-            if os.path.exists(job_id_file):
-                try:
-                    with open(job_id_file) as f:
-                        job_id = int(f.read().strip())
-                except Exception:
-                    pass
-
-        with self.cache_invalidator(jr_job_id, "acc.json", limit=30) as is_old:
-            if not is_old:
-                sacct_info = self.safe_job_path(jr_job_id, "meta", "acc.json")
-                squeue_info = self.safe_job_path(jr_job_id, "meta", "info.json")
-
-                if os.path.exists(sacct_info):
-                    try:
-                        with open(sacct_info) as fp:
-                            sacct = json.load(fp)
-                            state = S.get_acc_state(sacct)
-                            if state and S.is_state_terminal(state) and self.belongs_to_job(jr_job_id, sacct):
-                                return state
-                    except Exception:
-                        pass
-
-                if os.path.exists(squeue_info):
-                    try:
-                        with open(squeue_info) as fp:
-                            squeue = json.load(fp)
-                            state = S.get_info_state(squeue)
-                            if state and S.is_state_terminal(state) and self.belongs_to_job(jr_job_id, squeue):
-                                return state
-                    except Exception:
-                        pass
-
-        # Cached state is non-terminal or missing -- query sacct for the real state
-        sacct = self.fetch_latest_job_acc_cached(jr_job_id, job_id)
-        return S.get_acc_state(sacct)
-
-    def is_job_state_terminal(self, jr_job_id, job_id):
-        return S.is_state_terminal(self.get_cached_state(jr_job_id, job_id))
+    def _live_job_state(self, jr_job_id):
+        """The Slurm state of a job from the index; asked of its cluster first while it is not over
+        (bujang.remote: sacct, or meta/state for an ssh step; throttled, stored, reindexed)"""
+        row = self.state.job(jr_job_id)
+        if row is None:
+            self.index_job(jr_job_id)
+            row = self.state.job(jr_job_id)
+        if row is not None and not row["settled"]:
+            refresh_states(self, [jr_job_id])
+            row = self.state.job(jr_job_id) or row
+        if row is None:
+            return None
+        info = row["info"] or {}
+        if info.get("executor") == "ssh":
+            return S.ssh_state_as_slurm(info.get("ssh_state"))
+        return S.get_acc_state(row["acc"] or {}) or S.get_info_state(info)
 
     #
     # Dispatch
@@ -2309,15 +2248,13 @@ class Bujang:
         return self.persisted_limited(100)
 
     def status(self):
-        # this works even during maintenance
-        result = self._throttled(
-            ("sinfo", self.current_cluster().name), lambda: self.remote_command(self.ssh_host(), "sinfo -h")
-        )
-
-        if result["success"]:
-            return {"status": "online"}
-
-        return {"status": "offline", "reason": result["stderr"]}
+        # sinfo -h through bujang.remote (throttled, shared answer): this works even during maintenance
+        name = self.current_cluster().name
+        result = refresh(PING, self, [name])
+        if name in result.values:
+            return result.values[name]
+        reason = result.skipped.get(name) or result.errors.get(name) or "no answer"
+        return {"status": "offline", "reason": reason}
 
     def persisted_limited(self, limit=None):
         """The jobs of the local cache, most recently modified first (from the index: no folder is
@@ -2327,13 +2264,13 @@ class Bujang:
             now = time.time()
             jobs = []
             runs_of = self._step_runs()
-            pending: dict[str, list[tuple[str, str]]] = {}
+            pending: dict[str, list[str]] = {}
             for row in self.state.jobs(kind="job", limit=limit):
                 info = row["info"] or {}
                 acc = row["acc"] or {}
                 if row["slurm_id"] and not S.is_acc_terminal(acc):
                     cluster = row["cluster"] or self.default_cluster_name
-                    pending.setdefault(cluster, []).append((row["jr_job_id"], row["slurm_id"]))
+                    pending.setdefault(cluster, []).append(row["jr_job_id"])
                 jobs.append(
                     {
                         "name": row["jr_job_id"],
@@ -2355,7 +2292,10 @@ class Bujang:
                         "pipeline": runs_of.get(row["jr_job_id"]),
                     }
                 )
-            self._queue_acc_updates(pending)
+            # their accounting, asked in the background (one thread and one sacct per cluster, throttled per
+            # job): the jobs whose state changed are reindexed, the next listing shows it
+            for ids in pending.values():
+                refresh(SACCT, self, ids, wait=False)
             return jobs
         except Exception as e:
             traceback.print_exc()
@@ -2390,61 +2330,6 @@ class Bujang:
             del cache[run_id]
         return out
 
-    def _queue_acc_updates(self, pending: dict[str, list[tuple[str, str]]]):
-        """sacct of the listed jobs that are not over (cluster -> [(jr_job_id, slurm id)]): one batched
-        call per cluster, in a thread, at most once per min_refresh_interval per cluster. The jobs whose
-        accounting changed are reindexed, so the next listing shows their state."""
-        gap = float(self.config.min_refresh_interval or 0)
-        now = time.time()
-        for cluster_name, jobs in pending.items():
-            with self._acc_guard:
-                if cluster_name in self._acc_running or now - self._acc_refreshed.get(cluster_name, 0) < gap:
-                    continue
-                self._acc_running.add(cluster_name)
-            threading.Thread(target=self._refresh_acc, args=(cluster_name, jobs), daemon=True).start()
-
-    def _refresh_acc(self, cluster_name, jobs):
-        try:
-            cluster = self.clusters.get(cluster_name)
-            # no connection, no call (a cluster that needs a login waits for Connect)
-            if cluster is None or not self.cluster_connection(cluster).get("ok"):
-                return
-            with self.use_cluster(cluster):
-                changed = self._fetch_acc(jobs)
-            if changed:
-                self.index_jobs(changed)
-        except Exception:
-            log.debug("acc of the jobs of %s: update failed", cluster_name, exc_info=True)
-        finally:
-            with self._acc_guard:
-                self._acc_running.discard(cluster_name)
-                self._acc_refreshed[cluster_name] = time.time()
-
-    def _fetch_acc(self, jobs) -> list[str]:
-        """sacct of [(jr_job_id, slurm id)] on the current cluster, ACC_BATCH ids per call: the jobs whose
-        meta/acc.json changed (not indexed)"""
-        jobs = [(jr, str(sid)) for jr, sid in jobs if _SLURM_ID.fullmatch(str(sid))]
-        changed = []
-        for start in range(0, len(jobs), ACC_BATCH):
-            chunk = jobs[start : start + ACC_BATCH]
-            ids = ",".join(sorted({sid for _, sid in chunk}))
-            result = self.remote_command(
-                self.ssh_host(), f"sacct --json -j {ids}", timeout=60, name="sacct listed jobs"
-            )
-            if not result["success"]:
-                break
-            try:
-                entries = json.loads(result["stdout"]).get("jobs") or []
-            except (ValueError, AttributeError):
-                break
-            # a requeued job has several entries: the last one is the current one
-            by_id = {str(entry.get("job_id")): entry for entry in entries if isinstance(entry, dict)}
-            for jr, sid in chunk:
-                data = by_id.get(sid)
-                if data and self.belongs_to_job(jr, data) and self._write_acc(jr, data):
-                    changed.append(jr)
-        return changed
-
     def check_cluster_status(self, cluster, task=None) -> dict | None:
         """The state of every job of `cluster` that is not over (periodic task job status:<cluster>), so a
         job that ended is seen as over without a page open:
@@ -2469,13 +2354,11 @@ class Bujang:
         ssh_steps = [
             jr for jr, row in zip(ids, jobs) if os.path.exists(os.path.join(row["folder"], "meta", "executor.txt"))
         ]
-        slurm = [(row["jr_job_id"], row["slurm_id"]) for row in jobs if row["slurm_id"]]
+        slurm = [row["jr_job_id"] for row in jobs if row["slurm_id"]]
+        # sacct through bujang.remote: the jobs page does not ask again right away (one throttle)
+        accounted = refresh(SACCT, self, slurm).changed if slurm else []
         with self.use_cluster(cluster):
-            accounted = self._fetch_acc(slurm) if slurm else []
             lost = self._check_ssh_steps(ssh_steps) if ssh_steps else []
-        with self._acc_guard:
-            # the jobs page does not ask again right away
-            self._acc_refreshed[cluster.name] = time.time()
         self.index_jobs(ids)
         settled = len(ids) - len(self.state.unsettled_jobs(cluster.name, cluster.name == self.default_cluster_name))
         out = {"checked": len(ids), "accounting": len(accounted), "lost": len(lost), "settled": settled}
@@ -2591,42 +2474,14 @@ class Bujang:
         """Pending slurm jobs of one cluster (?cluster=) or of all the clusters in use"""
 
         def cluster_jobs(ctx):
-            # no connection, no squeue (the probe is cached: a page poll does not ssh every time).
-            connection = self.cluster_connection(ctx)
-            if not connection["ok"]:
-                return ctx.name, None, Offline(connection["reason"])
-            with self.use_cluster(ctx):
-                result = self._throttled(
-                    ("squeue", ctx.name), lambda: self.remote_command(self.ssh_host(), "'squeue --json -u $USER'")
-                )
-
-                if result.get("not_connected"):
-                    return ctx.name, None, Offline(result["stderr"])
-                if not result["success"]:
-                    return ctx.name, None, result["stderr"]
-
-                jobs = json.loads(result["stdout"])["jobs"]
-
-                # Extract jr_job_id from comment field for each job
-                for job in jobs:
-                    job["jr_job_id"] = None
-                    job["cluster"] = ctx.name
-
-                    if (comment := job.get("comment")) is not None:
-                        for kv in comment.split(";"):
-                            try:
-                                k, v = kv.split("=")
-                                job[k] = v
-                            except ValueError:
-                                pass
-
-                    job["agent"] = None
-                    if job["jr_job_id"]:
-                        try:
-                            job["agent"] = read_tag(safe_path(self.local_folder(), job["jr_job_id"]))
-                        except Exception:
-                            pass
-                return ctx.name, jobs, None
+            # squeue through bujang.remote: throttled, shared answer, no connection no call (the probe is
+            # cached: a page poll does not ssh every time)
+            result = refresh(SQUEUE, self, [ctx.name])
+            if ctx.name in result.skipped:
+                return ctx.name, None, Offline(result.skipped[ctx.name])
+            if ctx.name in result.errors:
+                return ctx.name, None, result.errors[ctx.name]
+            return ctx.name, list(result.values.get(ctx.name) or []), None
 
         try:
             if cluster:
@@ -2671,7 +2526,7 @@ class Bujang:
         if not self._local_cache_in_git():
             return {"error": "The local cache is not in a git repository"}, 400
         try:
-            if self.rsync_jobrunner_job(jr_job_id) == 0:
+            if self._rsync_job(jr_job_id):
                 cache_dir = self.safe_job_path(jr_job_id)
 
                 cmd = (
@@ -3010,42 +2865,31 @@ class Bujang:
         """sacct of a job, cached in meta/acc.json once terminal"""
 
         def fetch():
-            try:
-                if job_id is None:
-                    return {}
-                return self.fetch_latest_job_acc(S.validate_slurm_job_id(job_id))
-            except Exception as e:
-                return {"error": str(e)}, 500
-
-        # this route does not write the cache, fetch_latest_job_acc_cached does
-        return self._local_cache("acc.json", jr_job_id, fetch, self.job_acc_cache_status, write=False)
-
-    def _fetch_job_info(self, job_id):
-        try:
-            if job_id is None:
-                return {}
-
-            job_id = S.validate_slurm_job_id(job_id)
-            result = self.remote_command(self.ssh_host(), f"scontrol show job --json {job_id}")
-
-            if not result["success"]:
-                return {"error": f"Failed to get job info: {result['stderr']}"}, 500
-
-            jobs = json.loads(result["stdout"])["jobs"]
-
-            if len(jobs) > 0:
-                return jobs[0]
-
+            # sacct, stored into meta/acc.json and the index (bujang.remote)
+            result = refresh(SACCT, self, [jr_job_id])
+            if jr_job_id in result.values:
+                return result.values[jr_job_id]
+            if result.errors:
+                return {"error": "; ".join(result.errors.values())}, 500
             return {}
 
-        except Exception as e:
-            return {"error": str(e)}, 500
+        return self._local_cache("acc.json", jr_job_id, fetch, self.job_acc_cache_status, write=False)
 
     def job_info(self, jr_job_id, job_id=None):
         """scontrol of a job, cached in meta/info.json once terminal"""
-        return self._local_cache(
-            "info.json", jr_job_id, lambda: self._fetch_job_info(job_id), self.job_info_cache_status
-        )
+
+        def fetch():
+            if job_id is None:
+                return {}
+            # scontrol, stored into meta/info.json and the index (bujang.remote)
+            result = refresh(SCONTROL, self, [jr_job_id])
+            if jr_job_id in result.values:
+                return result.values[jr_job_id]
+            if result.errors:
+                return {"error": f"Failed to get job info: {'; '.join(result.errors.values())}"}, 500
+            return {}
+
+        return self._local_cache("info.json", jr_job_id, fetch, self.job_info_cache_status, write=False)
 
     def job_info_cached(self, jr_job_id):
         def fetch():
@@ -3059,7 +2903,7 @@ class Bujang:
 
     def job_status(self, jr_job_id, job_id):
         """State of the job; a pending job also has its squeue reason and whether it is held"""
-        state = self.get_cached_state(jr_job_id, job_id)
+        state = self._live_job_state(jr_job_id)
         reply = {"status": state}
         if job_id and isinstance(state, str) and state.upper() == "PENDING":
             result = self.remote_command(
@@ -3070,6 +2914,79 @@ class Bujang:
                 reply["reason"] = reason
                 reply["held"] = reason in S.HELD_REASONS
         return reply
+
+    def job_refresh(self, jr_job_id):
+        """POST /jobs/<id>/refresh: the Refresh button of a job. Copies its folder back from the login
+        node now and asks its cluster for its state (sacct, or meta/state for an ssh step), past the
+        min_refresh_interval throttle. {status, reason?, held?, synced, error?}: synced false (and
+        why in error) when the local copy is what there is"""
+        if not _SAFE_ID.fullmatch(jr_job_id or "") or not self.validate_jr_job_id(jr_job_id):
+            return {"error": "Invalid job id"}, 400
+        reply = {"synced": False}
+        connection = self.cluster_connection(self.current_cluster())
+        if not connection.get("ok"):
+            reply["error"] = f"cluster not reachable ({connection.get('reason') or 'not connected'}): local copy"
+        else:
+            if self.rsync_jobrunner_job(jr_job_id, timeout=60, force=True) == 0:
+                reply["synced"] = True
+            else:
+                reply["error"] = "rsync of the job folder failed or timed out: local copy"
+            refresh_states(self, [jr_job_id], force=True)
+        slurm_id = self.job_slurm_id(jr_job_id)
+        status = self.job_status(jr_job_id, slurm_id)
+        if isinstance(status, dict):
+            reply.update(status)
+        reply["job_id"] = slurm_id
+        return reply
+
+    def job_delete(self, jr_job_id):
+        """DELETE /jobs/<id>: remove the folder of a job that has no Slurm job (a submission sbatch
+        refused, a folder that never became a job), in the local cache and on its cluster. Refused for
+        a job with a Slurm id (cancel it), a pipeline run, an ssh step not over, a job squeue lists,
+        or when its cluster cannot be reached (its folder would come back with the next rsync). Like
+        cancel, not behind settings_writable; a DELETE is never sent cross-site without a CORS preflight"""
+        if not _SAFE_ID.fullmatch(jr_job_id or ""):
+            return {"error": "Invalid job id"}, 400
+        folder = self.job_dir(jr_job_id)
+        if not os.path.isdir(folder):
+            return {"error": f"no job folder {jr_job_id}"}, 404
+        slurm_id = self.job_slurm_id(jr_job_id)
+        if slurm_id:
+            return {"error": f"{jr_job_id} has a Slurm job ({slurm_id}): only a job without one is deleted"}, 409
+        row = self.state.job(jr_job_id) or {}
+        if row.get("kind") == PIPELINE_KIND:
+            return {"error": f"{jr_job_id} is a pipeline run"}, 409
+
+        cluster = self.current_cluster()
+        connection = self.cluster_connection(cluster)
+        if not connection.get("ok"):
+            reason = connection.get("reason") or "not connected"
+            return {"error": f"{cluster.name} not reachable ({reason}): nothing deleted"}, 503
+        remote = f"{self.remote_folder()}/{jr_job_id}"
+
+        if S.ssh_step_info(folder) is not None:
+            result = self.remote_command(self.ssh_host(), f"'cat {remote}/meta/state 2>/dev/null || true'", timeout=15)
+            if not result["success"]:
+                return {"error": f"cannot read the state of the ssh step: {result['stderr'].strip()}"}, 503
+            state = result["stdout"].strip()
+            if state and state not in S.SSH_FINAL_STATES:
+                return {"error": f"{jr_job_id} is an ssh step still {state}"}, 409
+
+        active = self.get_active_jobs()
+        if isinstance(active, dict) and "error" in active:
+            return {"error": f"squeue failed, nothing deleted: {active['error']}"}, 503
+        for job in active:
+            if S.parse_comment(job.get("comment") or "").get("jr_job_id") == jr_job_id:
+                return {"error": f"{jr_job_id} is in squeue as job {job.get('job_id')}"}, 409
+
+        result = self.remote_command(self.ssh_host(), f"'rm -rf {remote}'", timeout=30)
+        if not result["success"]:
+            return {"error": f"cannot remove {remote}: {result['stderr'].strip()}"}, 500
+        shutil.rmtree(folder)
+        self.state.remove_jobs([jr_job_id])
+        self.organize_jobs()
+        log.info("bujang: deleted job folder %s (%s and %s)", jr_job_id, folder, remote)
+        return {"deleted": jr_job_id, "local": folder, "remote": remote}
 
     def ssh_job_status(self, jr_job_id):
         """Status of an ssh step (no slurm job id), read from its job folder on the cluster"""
@@ -3199,6 +3116,30 @@ class Bujang:
 
         except Exception as e:
             return {"error": f"Failed to save template: {str(e)}"}, 500
+
+    def cluster_sinfo(self, name):
+        """GET /clusters/<name>/sinfo: the partitions of a cluster and their limits (sinfo --json, asked
+        again in the background once a day old) with what is allocated (scontrol show nodes --json, once
+        5 minutes old): CPUs, memory, GPUs (bujang.remote.commands.cluster_info)"""
+        if name not in self.clusters:
+            return {"error": f"Unknown cluster: {name}"}, 404
+        return cluster_info(self, name, refresh_if_old=True)
+
+    def cluster_sinfo_refresh(self, name):
+        """POST /clusters/<name>/sinfo/refresh: sinfo and scontrol show nodes now (the Refresh of the cluster
+        page); `error` says why the cluster was not asked or did not answer, the last answers are kept"""
+        if name not in self.clusters:
+            return {"error": f"Unknown cluster: {name}"}, 404
+        problems = []
+        for command in (SINFO, NODES):
+            result = refresh(command, self, [name], force=True)
+            problem = result.skipped.get(name) or result.errors.get(name)
+            if problem and problem not in problems:
+                problems.append(problem)
+        out = cluster_info(self, name)
+        if problems:
+            out["error"] = "; ".join(problems)
+        return out
 
     def clusters_list(self):
         return [
@@ -3451,8 +3392,7 @@ class Bujang:
         cluster = self.job_cluster(jr_job_id)
         if cluster is not None and not _is_run_folder(self.job_dir(jr_job_id)):
             try:
-                with self.use_cluster(cluster):
-                    self.rsync_jobrunner_job(jr_job_id)
+                self._rsync_job(jr_job_id)
             except Exception:
                 log.debug("artifacts of %s: rsync failed", jr_job_id, exc_info=True)
 

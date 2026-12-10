@@ -207,6 +207,8 @@ def meta_slurm_id(meta_dir: str, jr_job_id: str | None = None) -> str | None:
        comes back with the job folder: the only one there when the submission output did not show the
        id and the job was over before a sync saw it, or when another bujang (another machine, another
        server) submitted it into the same remote folder. Its ``comment`` names the job it belongs to.
+    4. ``acc.json``: the accounting, which has the id too: the only one left for a job submitted before
+       ``job_id.txt`` was written, once squeue no longer lists it (no ``info.json`` either).
     """
 
     def read(name):
@@ -219,7 +221,7 @@ def meta_slurm_id(meta_dir: str, jr_job_id: str | None = None) -> str | None:
     text = (read("job_id.txt") or "").strip()
     if text:
         return text
-    for name in ("info.json", "job_info.json"):
+    for name in ("info.json", "job_info.json", "acc.json"):
         try:
             data = json.loads(read(name) or "null")
         except ValueError:

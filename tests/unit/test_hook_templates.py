@@ -13,8 +13,9 @@ def test_defaults_are_found():
 
 
 def test_render_is_one_pass():
-    text = S.render_script("hook_pipeline.sh", PIPELINE_ID="p1", PIPELINE_NAME="'@PIPELINE_STEP@'",
-                           PIPELINE_STEP="2", PIPELINE_LOG="log")
+    text = S.render_script(
+        "hook_pipeline.sh", PIPELINE_ID="p1", PIPELINE_NAME="'@PIPELINE_STEP@'", PIPELINE_STEP="2", PIPELINE_LOG="log"
+    )
     assert "export BUJANG_PIPELINE_NAME='@PIPELINE_STEP@'" in text
 
 
@@ -38,6 +39,7 @@ def test_config_dir_hooks_override(tmp_path):
     merged = MergedConfig.merge([*sources, load_file(user / "my.yaml")], [])
     assert S.render_script("hook_end.sh", merged.hook_dirs(), JOB_ID="j1") == "echo user end j1\n"
 
-    script = S.expand_placeholders("#!/bin/bash\n# {START}\necho hi\n# {END}\n", "j1", "~/x/j1",
-                                   scripts_dir=merged.hook_dirs())
+    script = S.expand_placeholders(
+        "#!/bin/bash\n# {START}\necho hi\n# {END}\n", "j1", "~/x/j1", scripts_dir=merged.hook_dirs()
+    )
     assert "echo user end j1" in script

@@ -147,7 +147,8 @@ On failure (``sbatch`` refused the arguments, the prologue failed, ssh failed) t
   ``meta/epilogue.txt``.
 - The background sync copies the job folder back every ``sync_interval`` while the job is not over, and
   the book keeping copies it one last time and removes it from the cluster once it is over. See
-  :doc:`Sync and book keeping </Contributing/sync>`.
+  :doc:`Sync and book keeping </Contributing/sync>`; the states of the job and what updates them are in
+  :doc:`Lifetime of a job </Contributing/lifecycle>`.
 
 Other ways in
 -------------

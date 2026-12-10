@@ -61,8 +61,9 @@ from sqlalchemy.engine import Connection, Engine
 from . import migration
 
 FILENAME = "state.db"
-# bump when the jobs / links tables change: they are dropped and rebuilt from the folders
-INDEX_VERSION = 3
+# bump when the jobs / links tables change, or what they derive from the folders (4: the slurm id
+# from meta/job_info.json): they are dropped and rebuilt from the folders
+INDEX_VERSION = 4
 
 STATE_METADATA = MetaData()
 
@@ -97,6 +98,8 @@ tasks_table = Table(
     Column("started", Float, nullable=False),
     Column("pid", Integer),
     Column("detail", Text),
+    # the task this one runs in (an rsync of a sync), None for a task of its own
+    Column("parent", Text),
 )
 
 task_runs_table = Table(
@@ -116,6 +119,8 @@ task_runs_table = Table(
     Column("detail", Text),
     Column("bytes_in", Integer),
     Column("bytes_out", Integer),
+    # the task this one ran in (an rsync of a sync), None for a task of its own
+    Column("parent", Text),
     Index("task_runs_started", "started"),
     Index("task_runs_name", "name", "started"),
     Index("task_runs_cluster", "cluster", "kind", "started"),
@@ -317,6 +322,10 @@ class StateDB:
         with self.read() as conn:
             return [dict(r._mapping) for r in conn.execute(statement)]
 
+    def _all_tuples(self, statement) -> list[tuple]:
+        with self.read() as conn:
+            return [tuple(r) for r in conn.execute(statement)]
+
     def _first(self, statement):
         with self.read() as conn:
             return conn.execute(statement).first()
@@ -467,6 +476,15 @@ class StateDB:
             stmt = stmt.where(jobs_table.c.settled == 0)
         with self.read() as conn:
             return {row[0] for row in conn.execute(stmt)}
+
+    def unsettled_jobs(self, cluster: str, default: bool = False) -> list[dict]:
+        """The jobs of `cluster` that are not over (jr_job_id, slurm_id, folder); `default`: the cluster is
+        the default one, the jobs without a cluster are its too"""
+        j = jobs_table.c
+        where = j.cluster == cluster
+        if default:
+            where = or_(where, j.cluster.is_(None))
+        return self._all(select(j.jr_job_id, j.slurm_id, j.folder).where(j.kind == "job", j.settled == 0, where))
 
     def find_slurm_job(self, slurm_id: str) -> set[str | None]:
         with self.read() as conn:
@@ -671,6 +689,7 @@ class StateDB:
                     "started": float(task["started"]),
                     "pid": os.getpid(),
                     "detail": json.dumps(task.get("detail") or {}, default=str),
+                    "parent": task.get("parent"),
                 },
             )
 
@@ -697,6 +716,7 @@ class StateDB:
                     "detail": json.dumps(run.get("detail") or {}, default=str),
                     "bytes_in": run.get("bytes_in"),
                     "bytes_out": run.get("bytes_out"),
+                    "parent": run.get("parent"),
                 },
             )
 
@@ -708,7 +728,13 @@ class StateDB:
 
     def active_tasks(self) -> list[dict]:
         """The tasks running now, oldest first; the ones of a process that is gone are dropped"""
-        rows = [self._task_row(r) for r in self._all(select(tasks_table).order_by(tasks_table.c.started))]
+        parent = tasks_table.alias("parent_task")
+        stmt = (
+            select(tasks_table, parent.c.name.label("parent_name"))
+            .outerjoin(parent, parent.c.id == tasks_table.c.parent)
+            .order_by(tasks_table.c.started)
+        )
+        rows = [self._task_row(r) for r in self._all(stmt)]
         dead = [r["id"] for r in rows if r.get("pid") and not _alive(r["pid"])]
         if dead:
             with self.write() as conn:
@@ -725,9 +751,16 @@ class StateDB:
         since: float | None = None,
         limit: int | None = 200,
     ) -> list[dict]:
-        """History, most recent first"""
+        """History, most recent first; `parent_name`: the task a step ran in (an rsync of a sync)"""
         t = task_runs_table.c
-        stmt = select(task_runs_table)
+        # the parent is in task_runs once over, in tasks while it runs (its rsync ended before it)
+        parent = task_runs_table.alias("parent_run")
+        running = tasks_table.alias("parent_task")
+        stmt = (
+            select(task_runs_table, func.coalesce(parent.c.name, running.c.name).label("parent_name"))
+            .outerjoin(parent, parent.c.id == t.parent)
+            .outerjoin(running, running.c.id == t.parent)
+        )
         for column, value in ((t.name, name), (t.kind, kind), (t.cluster, cluster), (t.status, status)):
             if value:
                 stmt = stmt.where(column == value)
@@ -779,7 +812,41 @@ class StateDB:
                 row["p95"] = p95[0] if p95 else None
                 last = conn.execute(select(t.status).where(*same).order_by(t.started.desc()).limit(1)).first()
                 row["last_status"] = last[0] if last else None
+                # the tasks its runs ran in (an rsync: its sync, its book keeping), most runs first;
+                # name None: the runs on their own
+                parent = task_runs_table.alias("parent_run")
+                row["parents"] = [
+                    {"name": name, "runs": count}
+                    for name, count in conn.execute(
+                        select(parent.c.name, func.count())
+                        .select_from(task_runs_table.outerjoin(parent, parent.c.id == t.parent))
+                        .where(*same)
+                        .group_by(parent.c.name)
+                        .order_by(func.count().desc())
+                    )
+                ]
         return rows
+
+    def periodic_runs(self, since: float) -> list[dict]:
+        """The runs of the periodic tasks that ended after `since` (not their steps), oldest first, each
+        with the time its steps waited for their cluster's queue (``waited``)"""
+        t = task_runs_table.c
+        runs = self._all(
+            select(t.id, t.name, t.cluster, t.started, t.ended, t.status, t.error, t.bytes_in, t.bytes_out)
+            # a step of a periodic task (the index of the reindex) is in its task's bar
+            .where(t.kind == "periodic", t.parent.is_(None), t.ended >= float(since))
+            .order_by(t.started)
+        )
+        waited = dict(
+            self._all_tuples(
+                select(t.parent, func.sum(t.waited))
+                .where(t.parent.is_not(None), t.waited.is_not(None), t.started >= float(since) - 3600)
+                .group_by(t.parent)
+            )
+        )
+        for run in runs:
+            run["waited"] = waited.get(run["id"])
+        return runs
 
     def last_task_run(self, name: str, cluster: str | None = None, status: str | None = None) -> dict | None:
         rows = self.task_runs(name=name, cluster=cluster, status=status, limit=1)

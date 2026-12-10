@@ -109,6 +109,8 @@ _FINAL_STATES = {
     "COMPLETED",
     "FAILED",
     "DEPENDENCY_FAILED",
+    # an ssh step whose runner died (check_cluster_status)
+    "LOST",
     "CANCELLED",
     "TIMEOUT",
     "OUT_OF_MEMORY",
@@ -262,7 +264,6 @@ class Bujang:
         self.fake_slurm = FakeSlurmServer(os.path.join(self.local_cache, FAKE_SLURM_FILE))
         self.fake_slurm_url: str | None = os.environ.get("BUJANG_FAKE_SLURM_URL") or None
         self._setup_local_clusters()
-        self.scripts_dir = config.scripts_dir
         self.templates = Templates(
             self.config_sources.script_roots,
             config.scripts_path,
@@ -415,6 +416,14 @@ class Bujang:
         self.periodic.retain(
             "book_keeping:", [f"book_keeping:{n}" for n in names] if self.config.book_keeping_interval else []
         )
+        if self.config.status_interval:
+            for name in names:
+                self.periodic.register(
+                    PeriodicTask(f"status:{name}", "job status", self._periodic_status(name),
+                                 self.config.status_interval, cluster=name, ttl=600),
+                    first=first,
+                )  # fmt: skip
+        self.periodic.retain("status:", [f"status:{n}" for n in names] if self.config.status_interval else [])
 
     def _periodic_sync(self, name):
         def run(task, forced):
@@ -433,6 +442,16 @@ class Bujang:
                 task.discard = True
                 return None
             return self.book_keeping_cluster(cluster, task)
+
+        return run
+
+    def _periodic_status(self, name):
+        def run(task, forced):
+            cluster = self.clusters.get(name)
+            if cluster is None:
+                task.discard = True
+                return None
+            return self.check_cluster_status(cluster, task)
 
         return run
 
@@ -582,6 +601,8 @@ class Bujang:
             "meta",
             "meta/info.json",
             "meta/acc.json",
+            "meta/job_id.txt",
+            "meta/job_info.json",
             "meta/state",
             "meta/agent.json",
             f"meta/{LABEL_FILE}",
@@ -631,7 +652,7 @@ class Bujang:
             "folder": folder,
             "kind": kind,
             "cluster": text("cluster.txt") or (None if kind != "job" else self.default_cluster_name),
-            "slurm_id": text("job_id.txt") or (str(info.get("job_id")) if info.get("job_id") else None),
+            "slurm_id": S.meta_slurm_id(meta, jr_job_id),
             "experiment": text("experiment.txt"),
             "label": text(LABEL_FILE),
             "settled": kind != "job" or self._is_job_settled(folder, jr_job_id),
@@ -928,22 +949,8 @@ class Bujang:
         return path
 
     def job_slurm_id(self, jr_job_id):
-        """The Slurm id of a job: meta/job_id.txt (written at submission), else the squeue row synced
-        since (info.json), for a submission whose output did not show it"""
-        meta = os.path.join(self.job_dir(jr_job_id), "meta")
-        try:
-            with open(os.path.join(meta, "job_id.txt")) as fp:
-                job_id = fp.read().strip()
-            if job_id:
-                return job_id
-        except Exception:
-            pass
-        try:
-            with open(os.path.join(meta, "info.json")) as fp:
-                job_id = json.load(fp).get("job_id")
-            return str(job_id) if job_id else None
-        except Exception:
-            return None
+        """The Slurm id of a job, from its meta folder (S.meta_slurm_id)"""
+        return S.meta_slurm_id(os.path.join(self.job_dir(jr_job_id), "meta"), jr_job_id)
 
     def _is_job_settled(self, job_dir, jr_job_id):
         """True when the job is over according to its local copy: nothing left to poll on its cluster"""
@@ -966,7 +973,7 @@ class Bujang:
         except (OSError, ValueError):
             pass
 
-        if os.path.exists(os.path.join(meta, "job_id.txt")):
+        if S.meta_slurm_id(meta, jr_job_id):
             # submitted, accounting not fetched yet
             return False
 
@@ -1247,6 +1254,13 @@ class Bujang:
             return self.local_command("scp", local_path, f"{host}:{remote_path}", timeout=60, name="scp upload")
         finally:
             os.unlink(local_path)
+
+    @property
+    def scripts_dir(self) -> list[str]:
+        """Folders searched first for a script template (prologue, hooks, ...): BujangConfig.scripts_dir,
+        then the hooks/ folders of the config sources (bujang.server.slurm.template_dirs)"""
+        own = [self.config.scripts_dir] if self.config.scripts_dir else []
+        return [*own, *self.config_sources.hook_dirs()]
 
     def _default_script(self, name):
         return S.default_script(name, self.scripts_dir)
@@ -1605,7 +1619,7 @@ class Bujang:
                         continue
 
                     # ssh step still waiting or running (or just submitted)
-                    if ssh_state not in ("-", "COMPLETED", "FAILED", "DEPENDENCY_FAILED"):
+                    if ssh_state != "-" and ssh_state not in S.SSH_FINAL_STATES:
                         remaining += 1
                         continue
 
@@ -2395,27 +2409,8 @@ class Bujang:
             # no connection, no call (a cluster that needs a login waits for Connect)
             if cluster is None or not self.cluster_connection(cluster).get("ok"):
                 return
-            jobs = [(jr, str(sid)) for jr, sid in jobs if _SLURM_ID.fullmatch(str(sid))]
-            changed = []
             with self.use_cluster(cluster):
-                for start in range(0, len(jobs), ACC_BATCH):
-                    chunk = jobs[start : start + ACC_BATCH]
-                    ids = ",".join(sorted({sid for _, sid in chunk}))
-                    result = self.remote_command(
-                        self.ssh_host(), f"sacct --json -j {ids}", timeout=60, name="sacct listed jobs"
-                    )
-                    if not result["success"]:
-                        break
-                    try:
-                        entries = json.loads(result["stdout"]).get("jobs") or []
-                    except (ValueError, AttributeError):
-                        break
-                    # a requeued job has several entries: the last one is the current one
-                    by_id = {str(entry.get("job_id")): entry for entry in entries if isinstance(entry, dict)}
-                    for jr, sid in chunk:
-                        data = by_id.get(sid)
-                        if data and self.belongs_to_job(jr, data) and self._write_acc(jr, data):
-                            changed.append(jr)
+                changed = self._fetch_acc(jobs)
             if changed:
                 self.index_jobs(changed)
         except Exception:
@@ -2424,6 +2419,116 @@ class Bujang:
             with self._acc_guard:
                 self._acc_running.discard(cluster_name)
                 self._acc_refreshed[cluster_name] = time.time()
+
+    def _fetch_acc(self, jobs) -> list[str]:
+        """sacct of [(jr_job_id, slurm id)] on the current cluster, ACC_BATCH ids per call: the jobs whose
+        meta/acc.json changed (not indexed)"""
+        jobs = [(jr, str(sid)) for jr, sid in jobs if _SLURM_ID.fullmatch(str(sid))]
+        changed = []
+        for start in range(0, len(jobs), ACC_BATCH):
+            chunk = jobs[start : start + ACC_BATCH]
+            ids = ",".join(sorted({sid for _, sid in chunk}))
+            result = self.remote_command(
+                self.ssh_host(), f"sacct --json -j {ids}", timeout=60, name="sacct listed jobs"
+            )
+            if not result["success"]:
+                break
+            try:
+                entries = json.loads(result["stdout"]).get("jobs") or []
+            except (ValueError, AttributeError):
+                break
+            # a requeued job has several entries: the last one is the current one
+            by_id = {str(entry.get("job_id")): entry for entry in entries if isinstance(entry, dict)}
+            for jr, sid in chunk:
+                data = by_id.get(sid)
+                if data and self.belongs_to_job(jr, data) and self._write_acc(jr, data):
+                    changed.append(jr)
+        return changed
+
+    def check_cluster_status(self, cluster, task=None) -> dict | None:
+        """The state of every job of `cluster` that is not over (periodic task job status:<cluster>), so a
+        job that ended is seen as over without a page open:
+
+        - Slurm jobs: their accounting (sacct, batched) into meta/acc.json;
+        - ssh steps: their meta/state on the cluster; a step whose runner died before a final state
+          (its process gone from the login node) is LOST: a final state, its data mover is told to abort;
+        - all of them indexed again: a job without a Slurm id settles once old enough.
+
+        None when the cluster has no such job or cannot be reached."""
+        jobs = self.state.unsettled_jobs(cluster.name, default=cluster.name == self.default_cluster_name)
+        if not jobs:
+            if task is not None:
+                task.discard = True
+            return None
+        connection = self.cluster_connection(cluster)
+        if not connection["ok"]:
+            if task is not None:
+                task.fail(connection["reason"], status=J.SKIPPED)
+            return None
+        ids = [row["jr_job_id"] for row in jobs]
+        ssh_steps = [
+            jr for jr, row in zip(ids, jobs) if os.path.exists(os.path.join(row["folder"], "meta", "executor.txt"))
+        ]
+        slurm = [(row["jr_job_id"], row["slurm_id"]) for row in jobs if row["slurm_id"]]
+        with self.use_cluster(cluster):
+            accounted = self._fetch_acc(slurm) if slurm else []
+            lost = self._check_ssh_steps(ssh_steps) if ssh_steps else []
+        with self._acc_guard:
+            # the jobs page does not ask again right away
+            self._acc_refreshed[cluster.name] = time.time()
+        self.index_jobs(ids)
+        settled = len(ids) - len(self.state.unsettled_jobs(cluster.name, cluster.name == self.default_cluster_name))
+        out = {"checked": len(ids), "accounting": len(accounted), "lost": len(lost), "settled": settled}
+        if task is not None:
+            task.detail.update(out)
+        return out
+
+    def _check_ssh_steps(self, ids) -> list[str]:
+        """The state of the ssh steps `ids` on the current cluster (meta/state into their local copy); the
+        steps whose runner died before a final state are marked LOST there and here. Returns those.
+
+        A runner is known dead only on the login node it was started on (prologue.txt submit_host) when
+        the login node we reach is that one: elsewhere its pid says nothing, the step is left alone."""
+        ids = [jr for jr in ids if _SAFE_ID.fullmatch(jr)]
+        final = "|".join(S.SSH_FINAL_STATES)
+        # the process first, then the state: a runner that just finished wrote its final state before exiting
+        script = (
+            f'cd {self.remote_folder()} || exit 0; for d in {" ".join(ids)}; do [ -d "$d" ] || continue; '
+            'p=$(cat "$d/meta/runner.pid" 2>/dev/null); '
+            'h=$(sed -n "s/^submit_host=//p" "$d/meta/prologue.txt" 2>/dev/null); '
+            "a=unknown; "
+            'if [ -n "$p" ] && [ "${h%%.*}" = "$(hostname -s)" ]; then '
+            'if ps -o args= -p "$p" 2>/dev/null | grep -q runner.sh; then a=alive; else a=dead; fi; fi; '
+            's=$(cat "$d/meta/state" 2>/dev/null || echo STARTING); '
+            f'if [ "$a" = dead ]; then case "$s" in {final}) ;; *) '
+            'echo LOST > "$d/meta/state"; echo abort > "$d/meta/control"; '
+            'echo "[bujang] $(date -Is) LOST - the runner (pid $p) is gone, state was $s" >> "$d/meta/runner.log"; '
+            "s=LOST ;; esac; fi; "
+            'echo "$d $s $a"; done'
+        )
+        result = self.remote_command(self.ssh_host(), shlex.quote(script), timeout=60, name="ssh step states")
+        if not result["success"]:
+            return []
+        lost = []
+        for line in result["stdout"].splitlines():
+            parts = line.split()
+            if len(parts) != 3 or parts[0] not in ids:
+                continue
+            jr, state, _ = parts
+            path = self.safe_job_path(jr, "meta", "state")
+            try:
+                with open(path) as fp:
+                    known = fp.read().strip()
+            except OSError:
+                known = None
+            if state != known:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as fp:
+                    fp.write(state + "\n")
+            if state == "LOST":
+                lost.append(jr)
+                log.info("bujang: ssh step %s is LOST (its runner is gone)", jr)
+        return lost
 
     def _write_acc(self, jr_job_id, data) -> bool:
         """meta/acc.json of a job, when it changed"""
@@ -3836,6 +3941,12 @@ class Bujang:
     def janitor_history(self, name=None, kind=None, cluster=None, status=None, since=None, limit=None):
         try:
             return {"runs": self.janitor.history(name, kind, cluster, status, since, limit)}
+        except ValueError as e:
+            raise BujangError(400, {"error": str(e)}) from None
+
+    def janitor_timeline(self, hours=None):
+        try:
+            return self.janitor.timeline(hours)
         except ValueError as e:
             raise BujangError(400, {"error": str(e)}) from None
 

@@ -19,7 +19,7 @@ const PALETTE: Record<string, string> = {
     // waiting for something else (a release, a requeue)
     HELD: 'orange', REQUEUED: 'orange', SUSPENDED: 'orange',
     // failed
-    FAILED: 'red', NODE_FAIL: 'red', BOOT_FAIL: 'red', OUT_OF_MEMORY: 'red', DEPENDENCY_FAILED: 'red',
+    FAILED: 'red', NODE_FAIL: 'red', BOOT_FAIL: 'red', OUT_OF_MEMORY: 'red', DEPENDENCY_FAILED: 'red', LOST: 'red',
     // ran out of time
     TIMEOUT: 'pink', DEADLINE: 'pink',
     // taken away by the scheduler

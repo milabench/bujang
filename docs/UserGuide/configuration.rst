@@ -190,6 +190,9 @@ environment variable. The common ones:
    * - ``sync_interval``
      - ``30``
      - seconds between two syncs of a cluster with unfinished jobs (see :doc:`Sync and book keeping </Contributing/sync>`)
+   * - ``status_interval``
+     - ``60``
+     - seconds between two status checks of a cluster with unfinished jobs: their accounting, the state of the ssh steps
    * - ``book_keeping_interval``
      - ``3600``
      - seconds between two clean-ups of the remote job folders of a cluster

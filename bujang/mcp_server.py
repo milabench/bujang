@@ -164,6 +164,7 @@ TERMINAL_STATES = {
     "NODE_FAIL",
     "OUT_OF_MEMORY",
     "DEPENDENCY_FAILED",
+    "LOST",
     "PREEMPTED",
     "BOOT_FAIL",
     "DEADLINE",

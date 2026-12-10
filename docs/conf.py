@@ -27,6 +27,7 @@ extensions = [
     "sphinx.ext.napoleon",
     "sphinx_design",
     "myst_parser",
+    "sphinxcontrib.mermaid",
 ]
 
 autodoc_mock_imports = [

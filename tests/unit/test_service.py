@@ -105,6 +105,37 @@ def test_submitted_job_slurm_id(bujang, runner):
     assert bujang.job_cluster_info(jr)["slurm_id"] == "5151"
 
 
+def test_rsynced_job_slurm_id(bujang):
+    """A job submitted elsewhere comes in by rsync without meta/job_id.txt: its slurm id is the one of
+    meta/job_info.json (START hook snapshot), unless the snapshot is of another job (a rerun's copy)"""
+
+    def job(jr, comment):
+        meta = os.path.join(bujang.jobs_folder, jr, "meta")
+        os.makedirs(meta)
+        with open(os.path.join(meta, "job_info.json"), "w") as fp:
+            json.dump({"job_id": 777, "comment": comment}, fp)
+        return meta
+
+    meta = job("own_1", "jr_job_id=own_1")
+    job("copy_2", "jr_job_id=own_1")
+    job("bare_3", None)
+    assert S.meta_slurm_id(meta, "own_1") == "777"
+    assert bujang.job_slurm_id("own_1") == "777"
+    assert bujang.job_slurm_id("copy_2") is None
+    assert bujang.job_slurm_id("bare_3") == "777"
+
+    bujang.index_jobs(deep=True)
+    rows = {r["jr_job_id"]: r for r in bujang.state.jobs()}
+    assert rows["own_1"]["slurm_id"] == "777" and rows["copy_2"]["slurm_id"] is None
+    # with a slurm id the job is not settled before its accounting is
+    assert not rows["own_1"]["settled"]
+
+    # job_id.txt (written at submission) wins
+    with open(os.path.join(meta, "job_id.txt"), "w") as fp:
+        fp.write("888\n")
+    assert bujang.job_slurm_id("own_1") == "888"
+
+
 def test_ssh_submit(bujang, runner):
     result = bujang.submit_ssh({"cluster": "alpha", "host": "dm1", "script": "echo", "slurm_deps": [5]})
     assert result["success"] and result["job_id"] is None

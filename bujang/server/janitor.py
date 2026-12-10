@@ -119,14 +119,17 @@ class Janitor:
         """Time the block and record it (tasks while it runs, task_runs after). An exception marks it
         failed and goes on. Recording never breaks the task: a state.db error is only logged."""
         task = Task(uuid.uuid4().hex, name, kind, cluster, direction, dict(detail))
+        # the task this one runs in (the sync of an rsync): recorded, so the history shows a step of a
+        # task under it, not as a task of its own
+        task.parent = _current.get()
         try:
             self.state.task_start(
                 {"id": task.id, "name": name, "kind": kind, "cluster": cluster, "started": task.started,
-                 "detail": {**task.detail, **({"direction": direction} if direction else {})}}
+                 "detail": {**task.detail, **({"direction": direction} if direction else {})},
+                 "parent": task.parent.id if task.parent is not None else None}
             )  # fmt: skip
         except Exception:
             log.debug("janitor: cannot record the start of %s", name, exc_info=True)
-        task.parent = _current.get()
         token = _current.set(task)
         try:
             yield task
@@ -158,6 +161,7 @@ class Janitor:
                     "detail": task.detail,
                     "bytes_in": task.bytes_in,
                     "bytes_out": task.bytes_out,
+                    "parent": task.parent.id if task.parent is not None else None,
                 },
                 keep=not task.discard,
             )
@@ -275,6 +279,20 @@ class Janitor:
             "clusters": clusters,
             "archive_roots": self.archive_roots(),
         }
+
+    def timeline(self, hours=None) -> dict:
+        """GET /janitor/timeline: when each periodic task ran over the last `hours` (24, at most a week),
+        per cluster, for the timeline of the Janitor page; the ones running now have ``ended`` None"""
+        hours = 24.0 if hours in (None, "") else min(max(float(hours), 0.25), 24 * 7)
+        now = time.time()
+        since = now - hours * 3600
+        runs = self.state.periodic_runs(since)
+        for task in self.state.active_tasks():
+            if task["kind"] == "periodic" and not task.get("parent"):
+                runs.append({"id": task["id"], "name": task["name"], "cluster": task["cluster"],
+                             "started": task["started"], "ended": None, "status": "running", "error": None,
+                             "bytes_in": None, "bytes_out": None, "waited": None})  # fmt: skip
+        return {"since": since, "now": now, "hours": hours, "runs": runs}
 
     def history(self, name=None, kind=None, cluster=None, status=None, since=None, limit=None) -> list[dict]:
         limit = 200 if limit in (None, "") else max(1, min(int(limit), 5000))

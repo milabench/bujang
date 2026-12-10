@@ -1201,6 +1201,9 @@ export interface JanitorTask {
     started: number;
     pid: number | null;
     detail: Record<string, unknown>;
+    /** The task this one runs in (the sync of an rsync), null for a task of its own. */
+    parent?: string | null;
+    parent_name?: string | null;
 }
 
 /** One finished task. */
@@ -1222,6 +1225,32 @@ export interface JanitorRun {
     /** Bytes received / sent (rsync --stats, scp, ssh output); a sync or book keeping adds up its rsyncs. */
     bytes_in: number | null;
     bytes_out: number | null;
+    /** The task this one ran in (the sync of an rsync), null for a task of its own. */
+    parent?: string | null;
+    parent_name?: string | null;
+}
+
+/** One run of a periodic task, for the timeline of the Janitor page (GET /janitor/timeline). */
+export interface JanitorTimelineRun {
+    id: string;
+    name: string;
+    cluster: string | null;
+    started: number;
+    /** null: running now */
+    ended: number | null;
+    status: JanitorStatus | 'running';
+    error: string | null;
+    bytes_in: number | null;
+    bytes_out: number | null;
+    /** Seconds its steps (rsyncs) waited for the cluster's sync queue. */
+    waited: number | null;
+}
+
+export interface JanitorTimeline {
+    since: number;
+    now: number;
+    hours: number;
+    runs: JanitorTimelineRun[];
 }
 
 export interface JanitorStat {
@@ -1239,6 +1268,8 @@ export interface JanitorStat {
     last_status: JanitorStatus | null;
     bytes_in: number | null;
     bytes_out: number | null;
+    /** The tasks its runs ran in (an rsync: its sync), most runs first; name null: the runs on their own. */
+    parents?: { name: string | null; runs: number }[];
 }
 
 export interface JanitorQueueTicket {

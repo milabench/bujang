@@ -126,6 +126,10 @@ class BujangConfig:
     # not over, index of what changed: the jobs page reads the index), 0: none, the requests look at the
     # folders themselves
     sync_interval: float = 30
+    # Seconds between two status checks of a cluster with jobs that are not over: the accounting of its
+    # Slurm jobs (sacct), the state of its ssh steps (a step whose runner died is LOST), so a job that
+    # ended is seen as over without a page open and its cluster stops being synced. 0: none
+    status_interval: float = 60
     # The clusters are asked the same thing at most once per this many seconds, whoever asks (the
     # background full sync, the Refresh button, the book keeping, every open page): a full rsync of a
     # cluster, its squeue and sinfo, the rsync of one job. 0: no limit

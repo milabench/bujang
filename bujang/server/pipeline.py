@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 from ..constant import AFTER_OK
 from ..names import id_part
-from .slurm import _after_header, _block, restore_placeholders
+from .slurm import _after_header, _block, render_script, restore_placeholders
 
 #
 # A pipeline is a tree of jobs: sequential nodes chain their children, parallel nodes
@@ -79,22 +79,24 @@ class Scheduler:
         ...
 
 
-def _with_pipeline_env(script, pipeline, job, log):
+def _with_pipeline_env(script, pipeline, job, log, scripts_dir=None):
     """Let the steps of a run find each other: they share BUJANG_PIPELINE_ID (e.g. a work folder on scratch).
     The step also logs its start in the pipeline log.
 
     Inserted after the shebang / #SBATCH header so sbatch directives are still honored, in a
-    PIPELINE block (removed again by slurm.template_form).
+    PIPELINE block (removed again by slurm.template_form). Its content is the hook_pipeline.sh template
+    (bujang/defaults/hooks, see slurm.template_dirs).
     """
-    env = (
-        "# --- jobrunner pipeline ---\n"
-        f"export BUJANG_PIPELINE_ID={pipeline.job_id}\n"
-        f"export BUJANG_PIPELINE_NAME={shlex.quote(str(pipeline.name))}\n"
-        f"export BUJANG_PIPELINE_STEP={job.step}\n"
-        f'export BUJANG_PIPELINE_LOG="$(eval echo {log})"\n'
-        'echo "$(date -Is) [$BUJANG_PIPELINE_STEP] started on $(hostname -s)${SLURM_JOB_ID:+ (slurm $SLURM_JOB_ID)}"'
-        ' >> "$BUJANG_PIPELINE_LOG" 2>/dev/null || true\n'
+    env = render_script(
+        "hook_pipeline.sh",
+        scripts_dir,
+        PIPELINE_ID=pipeline.job_id,
+        PIPELINE_NAME=shlex.quote(str(pipeline.name)),
+        PIPELINE_STEP=job.step,
+        PIPELINE_LOG=log,
     )
+    if env and not env.endswith("\n"):
+        env += "\n"
     for key in job.env or {}:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             raise RuntimeError(f"Invalid environment variable name: {key}")
@@ -378,7 +380,9 @@ class Job(JobNode):
         self.held = bool(ssh_deps) and self.executor != "ssh"
 
         log = scheduler.pipeline_log(self.cluster, pipeline.job_id)
-        script = _with_pipeline_env(scheduler.script(self.script), pipeline, self, log)
+        script = _with_pipeline_env(
+            scheduler.script(self.script), pipeline, self, log, getattr(scheduler, "scripts_dir", None)
+        )
         # the label, resolved with the arguments of this step (its env applied): the submission
         # finds it in the script. The job name (id prefix, Slurm name) is the run and the script
         script, label = resolve_label(script, self.label or self.parent_label)

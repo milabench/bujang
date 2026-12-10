@@ -51,15 +51,28 @@ def test_old_state_file(tmp_path):
         "ALTER TABLE task_runs DROP COLUMN bytes_in",
         "ALTER TABLE task_runs DROP COLUMN bytes_out",
         "ALTER TABLE periodic DROP COLUMN result",
+        "ALTER TABLE task_runs DROP COLUMN parent",
+        "ALTER TABLE tasks DROP COLUMN parent",
         "INSERT INTO task_runs (id, name, kind, started, ended, duration, status)"
         " VALUES ('r1', 'sync', 'periodic', 1, 2, 1, 'ok'), ('r2', 'job sync', 'periodic', 3, 4, 1, 'ok')",
+        # a full sync and the full rsync it ran, recorded before the parent column; a page's rsync at the
+        # same time is not the sync's
+        "INSERT INTO task_runs (id, name, kind, cluster, started, ended, duration, status) VALUES"
+        " ('s1', 'full sync', 'periodic', 'alpha', 10, 20, 10, 'ok'),"
+        " ('f1', 'rsync full', 'rsync', 'alpha', 11, 19, 8, 'ok'),"
+        " ('f2', 'rsync full', 'rsync', 'beta', 11, 19, 8, 'ok'),"
+        " ('j1', 'rsync job', 'rsync', 'alpha', 12, 13, 1, 'ok')",
     )
     assert "bytes_in" not in _columns(path, "task_runs") and "result" not in _columns(path, "periodic")
 
     db = StateDB(path)
     assert {"bytes_in", "bytes_out"} <= _columns(path, "task_runs")
     assert "result" in _columns(path, "periodic")
-    assert {r["name"] for r in db.task_runs(limit=10)} == {"full sync"}
+    assert "parent" in _columns(path, "task_runs") and "parent" in _columns(path, "tasks")
+    runs = {r["id"]: r for r in db.task_runs(limit=10)}
+    assert runs["f1"]["parent"] == "s1" and runs["f1"]["parent_name"] == "full sync"
+    assert runs["f2"]["parent"] is None and runs["j1"]["parent"] is None
+    assert {r["name"] for r in runs.values() if r["kind"] == "periodic"} == {"full sync"}
     # the index version did not change: the index is kept
     assert not db.rebuilt
     # and it works in the current format

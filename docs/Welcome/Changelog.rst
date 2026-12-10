@@ -1,6 +1,13 @@
 Changelog
 =========
 
+2026-12-10 (0.1.33)
+-------------------
+
+* **0.1.33**: job status task (``status_interval``: sacct / ssh step state of the jobs not over); hook
+  templates in ``defaults/hooks``, overridable from a plugin or config ``hooks/`` folder; Janitor timeline
+  and parent task of each rsync / ssh; Lifetime of a job page
+
 2026-12-09 (0.1.31 to 0.1.32)
 -----------------------------
 

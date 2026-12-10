@@ -56,6 +56,7 @@ import type {
     JobAttachment,
     JanitorOverview,
     JanitorRun,
+    JanitorTimeline,
     JanitorCleanupInfo,
     JanitorArchiveResult,
     JanitorStaleResult,
@@ -1030,6 +1031,13 @@ export const getJanitorHistory = async (
 ): Promise<{ runs: JanitorRun[] }> => {
     try {
         const response = await api.get('/janitor/history', { params });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getJanitorTimeline = async (hours = 24): Promise<JanitorTimeline> => {
+    try {
+        const response = await api.get('/janitor/timeline', { params: { hours } });
         return response.data;
     } catch (error) { return handleError(error); }
 };

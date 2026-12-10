@@ -111,7 +111,7 @@ const STATE_CLASS:Record<string, string> = {
     COMPLETED: 'done',
     RUNNING: 'running', COMPLETING: 'running', CONFIGURING: 'running',
     PENDING: 'waiting', HELD: 'waiting', STARTING: 'waiting', SUBMITTED: 'waiting', REQUEUED: 'waiting',
-    FAILED: 'failed', DEPENDENCY_FAILED: 'failed', TIMEOUT: 'failed', OUT_OF_MEMORY: 'failed',
+    FAILED: 'failed', DEPENDENCY_FAILED: 'failed', LOST: 'failed', TIMEOUT: 'failed', OUT_OF_MEMORY: 'failed',
     NODE_FAIL: 'failed', BOOT_FAIL: 'failed', DEADLINE: 'failed', PREEMPTED: 'failed',
     CANCELLED: 'cancelled',
 };

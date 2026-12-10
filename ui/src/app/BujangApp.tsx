@@ -8,7 +8,7 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChakraProvider, createSystem, defaultConfig, Box, Button, Drawer, Flex, HStack, IconButton, Portal, Spinner, Text, VStack } from '@chakra-ui/react';
-import { LuBug, LuCircleArrowUp, LuMenu, LuMoon, LuPanelLeftClose, LuPanelLeftOpen, LuSun } from 'react-icons/lu';
+import { LuBookOpen, LuBug, LuCircleArrowUp, LuMenu, LuMoon, LuPanelLeftClose, LuPanelLeftOpen, LuSun } from 'react-icons/lu';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { BujangOrganizerNav } from '../components/OrganizerNav';
@@ -90,6 +90,20 @@ function ReportIssueButton() {
     return (
         <IconButton aria-label={label} title={label} size="sm" variant="ghost" color="var(--color-text)" onClick={open}>
             <LuBug />
+        </IconButton>
+    );
+}
+
+const DOCS_URL = 'https://bujang.readthedocs.io';
+
+/** Opens the bujang documentation in a new tab */
+function DocsButton() {
+    const label = 'Documentation';
+    return (
+        <IconButton asChild aria-label={label} title={label} size="sm" variant="ghost" color="var(--color-text)">
+            <a href={DOCS_URL} target="_blank" rel="noopener noreferrer">
+                <LuBookOpen />
+            </a>
         </IconButton>
     );
 }
@@ -292,6 +306,7 @@ function Panel({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onTogg
             <Flex direction={collapsed ? 'column' : 'row'} align="center" justify={collapsed ? 'center' : 'flex-start'} gap={1}>
                 <ColorModeToggle />
                 <ReportIssueButton />
+                <DocsButton />
             </Flex>
         </Flex>
     );

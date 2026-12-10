@@ -140,7 +140,7 @@ an ssh step), next to Slurm's own ``SLURM_*``:
      - **write** the results: they come back to this machine with the job folder, and the job page serves them (reports, plots, JSONL data). Not checkpoints or models: every sync copies them, put them in ``BUJANG_WORKSPACE_DIR``
    * - ``BUJANG_TMP_DIR``
      - ``/tmp/$SLURM_JOB_ID`` on the node of the job (``/tmp/$BUJANG_JOB_ID`` for an ssh step; created)
-     - write scratch files that are fast to reach and not worth keeping: nothing in it comes back
+     - write scratch files that are fast to reach and not worth keeping: nothing in it comes back, except ``$BUJANG_TMP_DIR/output`` (created) on the clusters with an early sync, copied back while the job runs
    * - ``BUJANG_WORKSPACE_DIR``
      - ``<remote folder>/../workspace/<run id>`` (``~/scratch/workspace/train_ab12cd34``, created): the run id is the pipeline id for a pipeline step, the job id otherwise
      - put what the run needs but nobody needs back: code checkouts, datasets, virtualenvs. The steps of a pipeline share it; it is outside the remote folder, so it never comes back to this machine (write the results to ``BUJANG_OUTPUT_DIR``) and bujang never cleans it (scratch purges do)
@@ -180,7 +180,7 @@ node. A script chooses where with two optional lines, each at most once (a line 
 ``# {START}``, is a 400 error):
 
 - ``# {START}``: exports ``BUJANG_JOB_ID``, ``BUJANG_JOB_DIR`` (written in at submission), ``BUJANG_INPUT_DIR`` and
-  ``BUJANG_OUTPUT_DIR``, ``BUJANG_TMP_DIR``, ``BUJANG_WORKSPACE_DIR`` (see :ref:`Environment of a job <environment-of-a-job>`), ``mkdir -p "$BUJANG_JOB_DIR/meta" "$BUJANG_OUTPUT_DIR" "$BUJANG_TMP_DIR" "$BUJANG_WORKSPACE_DIR"``, snapshots ``scontrol show job --json`` into ``meta/job_info.json`` (the job
+  ``BUJANG_OUTPUT_DIR``, ``BUJANG_TMP_DIR``, ``BUJANG_WORKSPACE_DIR`` (see :ref:`Environment of a job <environment-of-a-job>`), ``mkdir -p "$BUJANG_JOB_DIR/meta" "$BUJANG_OUTPUT_DIR" "$BUJANG_TMP_DIR/output" "$BUJANG_WORKSPACE_DIR"``, snapshots ``scontrol show job --json`` into ``meta/job_info.json`` (the job
   entry, ``.jobs[0]``, with ``jq``; without ``jq`` the raw output goes to ``meta/job_info.raw.json``), then
   the proxy hook and the EXIT trap. It never fails the job, never turns on ``set -x`` and prints no
   secret. Put the arguments and ``{{ secrets.NAME }}`` lines above it and ``set -x`` below it: what
@@ -254,5 +254,8 @@ is submitted (job ``train_ab12cd34``, no proxy) as:
    date -Is > "$BUJANG_JOB_DIR/meta/end.txt" 2>/dev/null || true
    # <<< bujang END <<<
 
-The blocks are ``bujang/scripts/hook_start.sh``, ``hook_proxy.sh``, ``hook_epilogue.sh`` and
-``hook_end.sh`` (``BujangConfig.scripts_dir`` to use your own).
+The blocks are the templates of ``bujang/defaults/hooks``: ``hook_start.sh``, ``hook_proxy.sh``,
+``hook_epilogue.sh`` (``hook_epilogue_local.sh`` on a local cluster) and ``hook_end.sh``, and
+``hook_pipeline.sh`` for the PIPELINE block of a pipeline step. To change one, put a file of the same
+name in the ``hooks/`` folder of a plugin or a config directory (or in a folder named by ``hooks:`` in a
+user file); the later source wins, ``BujangConfig.scripts_dir`` before all of them.

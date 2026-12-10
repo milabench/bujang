@@ -474,6 +474,30 @@ def test_bytes_of_an_rsync_roll_up_into_its_sync(bujang, runner):
     assert bujang.janitor.overview()["clusters"]["alpha"]["bytes_in"] == 300193
 
 
+def test_a_step_records_the_task_it_ran_in(bujang):
+    """The rsync of a sync is a step of that sync, not a task of its own (the Janitor page nests it)"""
+    with bujang.janitor.track("full sync", kind="periodic") as sync:
+        with bujang.janitor.track("rsync full", kind="rsync") as rsync:
+            (active,) = [t for t in bujang.state.active_tasks() if t["id"] == rsync.id]
+            assert active["parent"] == sync.id and active["parent_name"] == "full sync"
+        # over before its sync: the parent is found among the running tasks
+        (run,) = bujang.state.task_runs(name="rsync full")
+        assert run["parent"] == sync.id and run["parent_name"] == "full sync"
+    with bujang.janitor.track("rsync full", kind="rsync"):
+        pass
+    runs = bujang.state.task_runs()
+    nested, alone = [r for r in runs if r["name"] == "rsync full"][::-1]
+    assert nested["parent_name"] == "full sync"
+    assert alone["parent"] is None and alone["parent_name"] is None
+    (top,) = [r for r in runs if r["name"] == "full sync"]
+    assert top["parent"] is None
+    stats = {r["name"]: r for r in bujang.state.task_stats(0)}
+    assert sorted(stats["rsync full"]["parents"], key=str) == sorted(
+        [{"name": "full sync", "runs": 1}, {"name": None, "runs": 1}], key=str
+    )
+    assert stats["full sync"]["parents"] == [{"name": None, "runs": 1}]
+
+
 def test_old_task_runs_table_gets_the_byte_columns(tmp_path):
     import sqlite3
 
@@ -738,3 +762,30 @@ def test_archive_a_project_that_is_not_registered_stays_in_the_cache(bujang):
     bujang.organize_jobs()
     out = bujang.janitor.archive("projects", "loose", dry_run=False)
     assert [m["to"] for m in out["moved"]] == ["projects/loose/job_x"]
+
+
+def test_timeline_of_the_periodic_tasks(bujang):
+    """GET /janitor/timeline: the periodic runs of the window, with what their steps waited; the running ones"""
+    with bujang.janitor.track("full sync", kind="periodic", cluster="alpha"):
+        with bujang.janitor.track("rsync full", kind="rsync", cluster="alpha") as rsync:
+            rsync.waited = 1.5
+    with bujang.janitor.track("rsync job", kind="rsync", cluster="alpha"):
+        pass
+    # a periodic step of a periodic task (the index of the reindex): in its task's bar
+    with bujang.janitor.track("reindex", kind="periodic"):
+        with bujang.janitor.track("index", kind="periodic"):
+            pass
+    with bujang.janitor.track("book_keeping", kind="periodic", cluster="alpha") as running:
+        out = bujang.janitor_timeline("2")
+    assert out["hours"] == 2 and out["now"] - out["since"] == pytest.approx(7200, abs=1)
+    by_name = {r["name"]: r for r in out["runs"]}
+    # only the periodic tasks, not their steps nor the other tasks
+    assert set(by_name) == {"full sync", "book_keeping", "reindex"}
+    assert by_name["full sync"]["waited"] == 1.5 and by_name["full sync"]["cluster"] == "alpha"
+    assert by_name["book_keeping"]["ended"] is None and by_name["book_keeping"]["id"] == running.id
+    assert by_name["book_keeping"]["status"] == "running"
+    # the window: nothing older
+    bujang.state.task_end({"id": "old", "name": "full sync", "kind": "periodic", "started": 1, "ended": 2,
+                           "duration": 1, "status": "ok"})  # fmt: skip
+    assert "old" not in {r["id"] for r in bujang.janitor_timeline()["runs"]}
+    assert bujang.janitor_timeline()["hours"] == 24

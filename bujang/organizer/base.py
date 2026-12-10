@@ -62,7 +62,9 @@ class JobInfo:
 
     @cached_property
     def slurm_id(self) -> str | None:
-        return self.meta("job_id.txt") or None
+        from ..server.slurm import meta_slurm_id
+
+        return meta_slurm_id(os.path.join(self.path, "meta"), self.id)
 
     @cached_property
     def created(self) -> float:

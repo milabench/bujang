@@ -51,6 +51,7 @@ anything on the cluster, run a database server or need admin rights.
    Contributing/design
    Contributing/submission
    Contributing/sync
+   Contributing/lifecycle
    Contributing/embedding
    Contributing/extending
    Contributing/development

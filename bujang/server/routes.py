@@ -140,6 +140,7 @@ ROUTES: list[Route] = [
     Route("POST", "/sync", "sync_now", request=True),
     # Janitor: the background tasks (running, periodic, history, stats), the sync queue, the cleanups
     Route("GET", "/janitor", "janitor_overview"),
+    Route("GET", "/janitor/timeline", "janitor_timeline", query=("hours",)),
     Route("GET", "/janitor/history", "janitor_history", query=("name", "kind", "cluster", "status", "since", "limit")),
     Route("GET", "/janitor/cleanup", "janitor_cleanup"),
     Route("POST", "/janitor/archive", "janitor_archive", body=True),

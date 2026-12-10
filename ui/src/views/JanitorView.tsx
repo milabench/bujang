@@ -21,6 +21,7 @@ import {
     LuArrowDown,
     LuArrowUp,
     LuBrush,
+    LuChartGantt,
     LuCalendarClock,
     LuGauge,
     LuHistory,
@@ -48,6 +49,7 @@ import type {
     JanitorStatus,
 } from '../types';
 import { LinkableCard, useHashScroll } from '../components/LinkableCard';
+import { JanitorTimeline } from './JanitorTimeline';
 import { Tooltip } from '../components/tooltip';
 import { toaster } from '../toast';
 import { useBujangPaths } from '../context';
@@ -61,6 +63,7 @@ const SECTIONS: { id: string; label: string }[] = [
     { id: 'running', label: 'Running now' },
     { id: 'periodic', label: 'Periodic jobs' },
     { id: 'clusters', label: 'Cluster load' },
+    { id: 'timeline', label: 'Timeline' },
     { id: 'tasks', label: 'Tasks' },
     { id: 'runs', label: 'Runs' },
     { id: 'cleanup', label: 'Cleanup' },
@@ -140,6 +143,55 @@ function useNow(): number {
 
 // ─── Running now + sync queue ───────────────────────────────────────
 
+/**
+ * The steps of a task (the rsync of a sync) right under it, indented; a step whose task is not in the
+ * list (another filter) stays where it is, and says which task it ran in
+ */
+export function nestSteps<T extends { id: string; parent?: string | null; started: number }>(rows: T[]): { row: T; depth: number }[] {
+    const ids = new Set(rows.map(r => r.id));
+    const children = new Map<string, T[]>();
+    for (const r of rows) {
+        if (r.parent && ids.has(r.parent)) children.set(r.parent, [...(children.get(r.parent) ?? []), r]);
+    }
+    const out: { row: T; depth: number }[] = [];
+    const visit = (r: T, depth: number) => {
+        out.push({ row: r, depth });
+        // in the order they ran
+        for (const c of [...(children.get(r.id) ?? [])].sort((a, b) => a.started - b.started)) visit(c, depth + 1);
+    };
+    for (const r of rows) if (!(r.parent && ids.has(r.parent))) visit(r, 0);
+    return out;
+}
+
+/** The name of a task: indented under its task, else with the task it ran in */
+const TaskName: React.FC<{ name: string; depth: number; parentName?: string | null; tip?: string }> = ({ name, depth, parentName, tip }) => (
+    <HStack gap={1} pl={depth * 4} wrap="nowrap">
+        {depth > 0 && <Text as="span" color="var(--color-text-muted)">↳</Text>}
+        <Tooltip content={tip || name} showArrow><span>{name}</span></Tooltip>
+        {depth === 0 && parentName && (
+            <Text as="span" fontFamily="body" color="var(--color-text-muted)" whiteSpace="nowrap">in {parentName}</Text>
+        )}
+    </HStack>
+);
+
+/** A task that runs as a step of others (rsync full: of full sync, book_keeping): "in full sync" */
+const ParentsNote: React.FC<{ parents?: JanitorStat['parents'] }> = ({ parents }) => {
+    const steps = (parents ?? []).filter(p => p.name);
+    if (steps.length === 0) return null;
+    const own = (parents ?? []).find(p => !p.name)?.runs ?? 0;
+    const tip = [
+        ...steps.map(p => `${p.runs} run${p.runs > 1 ? 's' : ''} in ${p.name}`),
+        own ? `${own} on its own` : '',
+    ].filter(Boolean).join(', ');
+    return (
+        <Tooltip content={tip} showArrow>
+            <Text as="span" fontFamily="body" color="var(--color-text-muted)" whiteSpace="nowrap">
+                in {steps.map(p => p.name).join(', ')}{own ? ' +' : ''}
+            </Text>
+        </Tooltip>
+    );
+};
+
 const RunningCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
     const now = useNow();
     return (
@@ -157,10 +209,10 @@ const RunningCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
                         </Table.Row>
                     </Table.Header>
                     <Table.Body>
-                        {data.active.map(t => (
+                        {nestSteps(data.active).map(({ row: t, depth }) => (
                             <Table.Row key={t.id}>
                                 <Table.Cell fontFamily="mono" fontSize="xs">
-                                    <Tooltip content={String(t.detail?.command ?? '') || t.name} showArrow><span>{t.name}</span></Tooltip>
+                                    <TaskName name={t.name} depth={depth} parentName={t.parent_name} tip={String(t.detail?.command ?? '')} />
                                 </Table.Cell>
                                 <Table.Cell><Badge size="sm" variant="subtle">{t.kind}</Badge></Table.Cell>
                                 <Table.Cell>{t.cluster || '—'}</Table.Cell>
@@ -208,6 +260,7 @@ const RunningCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
 // ─── Periodic jobs ──────────────────────────────────────────────────
 
 const PERIODIC_HELP: Record<string, string> = {
+    'job status': 'the state of the jobs of the cluster that are not over: their accounting (sacct), the state of the ssh steps (a step whose runner died is LOST). A job seen over stops the sync of its cluster.',
     'full sync': 'pulls the job folders of the cluster while it has unfinished jobs (rsync), then updates the index of the jobs page for what changed. A slow rsync asks for a book keeping.',
     book_keeping: 'full rsync of the cluster, accounting of the finished jobs, then removal of their folders on the cluster. Also runs when a sync of the cluster is slow.',
     reindex: 'every job folder against the index, then the organizer folders',
@@ -355,7 +408,7 @@ const RunsTable: React.FC<{ runs: JanitorRun[] }> = ({ runs }) => (
                 </Table.Row>
             </Table.Header>
             <Table.Body>
-                {runs.map(r => {
+                {nestSteps(runs).map(({ row: r, depth }) => {
                     const d = r.detail || {};
                     const detail = [
                         d.jr_job_id ? `job ${d.jr_job_id}` : '',
@@ -370,7 +423,7 @@ const RunsTable: React.FC<{ runs: JanitorRun[] }> = ({ runs }) => (
                         <Table.Row key={r.id}>
                             <Table.Cell fontSize="xs" whiteSpace="nowrap"><Tooltip content={when(r.started)} showArrow><span>{ago(r.started)}</span></Tooltip></Table.Cell>
                             <Table.Cell fontFamily="mono" fontSize="xs">
-                                <Tooltip content={String(d.command ?? '') || r.name} showArrow><span>{r.name}</span></Tooltip>
+                                <TaskName name={r.name} depth={depth} parentName={r.parent_name} tip={String(d.command ?? '')} />
                             </Table.Cell>
                             <Table.Cell>{r.cluster || '—'}</Table.Cell>
                             <Table.Cell><Direction direction={r.direction} node={d.node} /></Table.Cell>
@@ -507,7 +560,10 @@ const TasksCard: React.FC<{ data: JanitorOverview }> = ({ data }) => {
                                     <Table.Row key={key(s)} cursor="pointer" bg={active ? 'var(--color-bg-stripe)' : undefined}
                                                onClick={() => setSelected(active ? null : s)}>
                                         <Table.Cell fontFamily="mono" fontSize="xs">
-                                            <Tooltip content={PERIODIC_HELP[s.name] || s.name} showArrow><span>{s.name}</span></Tooltip>
+                                            <HStack gap={1} wrap="nowrap">
+                                                <Tooltip content={PERIODIC_HELP[s.name] || s.name} showArrow><span>{s.name}</span></Tooltip>
+                                                <ParentsNote parents={s.parents} />
+                                            </HStack>
                                         </Table.Cell>
                                         <Table.Cell><Badge size="sm" variant="subtle">{s.kind}</Badge></Table.Cell>
                                         <Table.Cell>{s.cluster || '—'}</Table.Cell>
@@ -752,6 +808,14 @@ export const JanitorView: React.FC = () => {
                     <RunningCard data={data} />
                     <PeriodicCard data={data} />
                     <ClustersCard data={data} />
+                    <LinkableCard
+                        id="timeline"
+                        icon={<LuChartGantt />}
+                        title="Timeline"
+                        subtitle="When each periodic task ran over the last 24 hours, and for how long: one lane per cluster and task."
+                    >
+                        <JanitorTimeline />
+                    </LinkableCard>
                     <TasksCard data={data} />
                     <CleanupCard />
                 </VStack>

@@ -3,12 +3,14 @@ export BUJANG_JOB_ID=@JOB_ID@
 export BUJANG_JOB_DIR="$(eval echo @JOB_DIR@)"
 # input/: the files attached at submission; output/: the results (synced back, served as artifacts)
 export BUJANG_INPUT_DIR="$BUJANG_JOB_DIR/input" BUJANG_OUTPUT_DIR="$BUJANG_JOB_DIR/output"
-# scratch space of the job on its node, not synced back (gone when the job ends)
+# scratch space of the job on its node, not synced back (gone when the job ends); except its output/
+# folder, created here: the early sync (early_sync_source, /tmp/<slurm id>/output/) copies it while
+# the job runs
 export BUJANG_TMP_DIR="/tmp/${SLURM_JOB_ID:-$BUJANG_JOB_ID}"
 # the files of the run kept on the cluster (code, data, environments), shared by the steps of a
 # pipeline, outside the job folder: never synced back
 export BUJANG_WORKSPACE_DIR="$(eval echo @WORKSPACE_DIR@)"
-mkdir -p "$BUJANG_JOB_DIR/meta" "$BUJANG_OUTPUT_DIR" "$BUJANG_TMP_DIR" "$BUJANG_WORKSPACE_DIR" 2>/dev/null || true
+mkdir -p "$BUJANG_JOB_DIR/meta" "$BUJANG_OUTPUT_DIR" "$BUJANG_TMP_DIR/output" "$BUJANG_WORKSPACE_DIR" 2>/dev/null || true
 # scontrol snapshot of the job: meta/job_info.json (the job entry, like the local meta/info.json)
 # with jq, the raw `scontrol show job --json` output in meta/job_info.raw.json without it.
 # Best effort, it never fails the job.

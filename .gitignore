@@ -11,4 +11,3 @@ bujang/cli/serve/static/
 .vscode/
 site/
 docs/_build/
-plugins/bujang-milabench/

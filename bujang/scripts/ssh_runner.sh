@@ -66,7 +66,7 @@ __jr_finish() {
             case "$(cat "$(eval echo $__jr_other)/meta/state" 2>/dev/null)" in
                 COMPLETED) ;;
                 # the failed step already cancelled the job
-                FAILED|DEPENDENCY_FAILED) __jr_ready=0; break ;;
+                FAILED|DEPENDENCY_FAILED|LOST) __jr_ready=0; break ;;
                 *) __jr_ready=0; __jr_log "slurm $__jr_job still waits on $__jr_other" ;;
             esac
         done
@@ -96,7 +96,7 @@ for __jr_dep in $BUJANG_SSH_DEPS; do
         __jr_st=$(cat "$(eval echo $__jr_dep)/meta/state" 2>/dev/null)
         case "$__jr_st" in
             COMPLETED) break ;;
-            FAILED|DEPENDENCY_FAILED) __jr_finish DEPENDENCY_FAILED "$__jr_dep ended with $__jr_st"; exit 1 ;;
+            FAILED|DEPENDENCY_FAILED|LOST) __jr_finish DEPENDENCY_FAILED "$__jr_dep ended with $__jr_st"; exit 1 ;;
             *) sleep 30 ;;
         esac
     done

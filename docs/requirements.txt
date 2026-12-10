@@ -3,4 +3,5 @@ sphinx-book-theme
 sphinx-design
 sphinx-notfound-page
 myst-parser
+sphinxcontrib-mermaid
 jinja2

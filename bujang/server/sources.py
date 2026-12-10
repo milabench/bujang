@@ -10,6 +10,7 @@ A user file is one YAML document::
                                 bujang.server.slurm.cluster_profiles
         scripts: dir | [dirs]   its scripts (*.sh) and pipelines (pipeline/*.json)
     global_scripts: dir | [dirs]  scripts and pipelines of every cluster
+    hooks: dir | [dirs]     templates of the blocks bujang inserts in the job scripts (as hooks/ below)
     <field>: value          any other BujangConfig field (local_cache, default_cluster, ...)
 
 A config directory (a plugin, a --config folder) has the layout::
@@ -17,6 +18,10 @@ A config directory (a plugin, a --config folder) has the layout::
     clusters.yaml           {name: cluster}, as under `clusters:`
     *.yaml                  any other file is read as a user file
     layouts/*.yaml          Overview layouts, by script or job pattern (bujang.server.overview)
+    hooks/*.sh              the blocks bujang inserts in the job scripts at `# {START}` / `# {END}`
+                            (hook_start.sh, hook_end.sh, hook_proxy.sh, hook_epilogue.sh, ...), and
+                            the PIPELINE block (hook_pipeline.sh): a file there replaces the one of the
+                            same name in bujang/defaults/hooks (bujang.server.slurm.template_dirs)
 
 Still read, the former layout: a `nodes` file or dict in a cluster (node types and their chunks),
 top-level `profiles` ({name: [args] | {cluster, args}}: the default cluster without `cluster`),
@@ -24,7 +29,7 @@ top-level `profiles` ({name: [args] | {cluster, args}}: the default cluster with
 
 Merge order (later wins): built-in defaults < plugins (sorted by name) < user files < explicit
 config. Clusters merge per key, their `profiles` per profile (or group) name, their `scripts` add up
-(the later source searched first).
+(the later source searched first), so do the `hooks` folders.
 """
 
 from __future__ import annotations
@@ -46,7 +51,7 @@ ENTRY_POINT_GROUP = "bujang.plugins"
 _LAYOUT = ("clusters.yaml", "clusters.yml", "profiles.yaml", "profiles.yml")
 
 # keys of a user file that are not BujangConfig fields
-_CONFIG_KEYS = ("clusters", "profiles", "scripts", "global_scripts")
+_CONFIG_KEYS = ("clusters", "profiles", "scripts", "global_scripts", "hooks")
 
 
 @dataclass(repr=False)
@@ -79,6 +84,8 @@ class ConfigSource:
     scripts: list[str] = field(default_factory=list)
     # folders of the scripts / pipelines of every cluster
     global_scripts: list[str] = field(default_factory=list)
+    # folders of the hook templates (hook_start.sh, ...), see bujang.server.slurm.template_dirs
+    hooks: list[str] = field(default_factory=list)
     settings: dict = field(default_factory=dict)
 
     def describe(self) -> dict:
@@ -216,6 +223,7 @@ def load_file(path, kind="user", name=None) -> ConfigSource:
         profiles=dict(data.get("profiles") or {}),
         scripts=_relative(base, data.get("scripts")),
         global_scripts=_relative(base, data.get("global_scripts")),
+        hooks=_relative(base, data.get("hooks")),
         settings={k: v for k, v in data.items() if k not in _CONFIG_KEYS},
     )
 
@@ -235,6 +243,9 @@ def load_dir(path, kind="user", name=None) -> list[ConfigSource]:
 
     if os.path.isdir(scripts := os.path.join(path, "scripts")):
         source.scripts.append(scripts)
+
+    if os.path.isdir(hooks := os.path.join(path, "hooks")):
+        source.hooks.append(hooks)
 
     sources = [source]
     for filename in sorted(os.listdir(path)):
@@ -331,6 +342,15 @@ class MergedConfig:
                     dirs.append(folder)
         return dirs
 
+    def hook_dirs(self) -> list[str]:
+        """Folders of the hook templates, highest priority first (bujang/defaults/hooks last)"""
+        dirs = []
+        for source in reversed(self.sources):
+            for folder in reversed(source.hooks):
+                if folder not in dirs:
+                    dirs.append(folder)
+        return dirs
+
     def cluster_script_dirs(self) -> list[tuple[str, str]]:
         """(cluster, folder) of the clusters' `scripts`, highest priority first, then the `global_scripts`
         folders as ("common", folder)"""
@@ -350,5 +370,6 @@ class MergedConfig:
             },
             "profiles": {name: {"source": source} for name, source in profile_origin.items()},
             "scripts": self.script_roots(),
+            "hooks": self.hook_dirs(),
             "cluster_scripts": [{"cluster": c, "path": p} for c, p in self.cluster_script_dirs()],
         }

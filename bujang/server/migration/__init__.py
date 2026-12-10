@@ -31,6 +31,7 @@ from . import (
     m003_periodic_result,
     m004_fakeslurm_active,
     m005_fakeslurm_jobs_out_of_state,
+    m006_task_parent,
 )
 
 log = logging.getLogger("bujang")
@@ -41,6 +42,7 @@ MIGRATIONS: tuple[ModuleType, ...] = (
     m002_full_sync_task_name,
     m003_periodic_result,
     m004_fakeslurm_active,
+    m006_task_parent,
 )
 
 # the name `migrate` returns when the index tables were dropped (to be rebuilt from jobs/)

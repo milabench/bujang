@@ -67,8 +67,8 @@ include = ["bujang*"]
 # the built UI: setup.py builds it when missing (npm), the sdist ships it
 "bujang.cli.serve" = ["static/**/*"]
 "bujang.scripts" = ["*.sh"]
-# built-in profiles and the example scripts / pipelines (scripts/common/)
-"bujang" = ["skills/**/*.md", "defaults/*.yaml", "defaults/*.md", "defaults/layouts/*.yaml", "defaults/scripts/**/*.sh", "defaults/scripts/**/*.json"]
+# built-in profiles, the hook templates (hooks/) and the example scripts / pipelines (scripts/common/)
+"bujang" = ["skills/**/*.md", "defaults/*.yaml", "defaults/*.md", "defaults/layouts/*.yaml", "defaults/hooks/*.sh", "defaults/scripts/**/*.sh", "defaults/scripts/**/*.json"]
 
 [tool.uv.sources]
 bujang-mila = { path = "plugins/bujang-mila", editable = true }

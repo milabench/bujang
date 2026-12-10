@@ -68,7 +68,7 @@ what is easy to get wrong.
   (`output/`), `BUJANG_TMP_DIR` (`/tmp/$SLURM_JOB_ID`), `BUJANG_WORKSPACE_DIR` (`<remote_folder>/../workspace/<run id>`,
   pipeline id or job id, `slurm.workspace_dir`: outside the synced remote folder; the pipeline sends
   `pipeline_id` with each step), `BUJANG_PIPELINE_*`; they are set in
-  `bujang/scripts/hook_start.sh`, `ssh_runner.sh` and `dm_runner.sh`, documented in `docs/UserGuide/scripts.rst`
+  `bujang/defaults/hooks/hook_start.sh`, `bujang/scripts/ssh_runner.sh` and `dm_runner.sh`, documented in `docs/UserGuide/scripts.rst`
   ("Environment of a job") and described to the submit page by `Bujang.job_environment` (GET /job/environment).
   Keep the four in sync.
 

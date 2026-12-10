@@ -20,6 +20,7 @@ meta/cluster.txt, meta/job_id.txt, meta/executor.txt (ssh steps) and cached sacc
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
@@ -117,7 +118,8 @@ def load_clusters(path, workdir=None) -> dict[str, ClusterContext]:
 
 
 # final states of the ssh steps (meta/state written by their runner)
-SSH_FINAL_STATES = ("COMPLETED", "FAILED", "DEPENDENCY_FAILED")
+# LOST: its runner died before it ended (bujang found its process gone, see check_cluster_status)
+SSH_FINAL_STATES = ("COMPLETED", "FAILED", "DEPENDENCY_FAILED", "LOST")
 
 # a slurm job folder without job id is a submission in progress, or one that failed
 SUBMISSION_GRACE = 24 * 3600
@@ -194,6 +196,45 @@ def validate_slurm_job_id(s_job_id):
 
 # squeue reasons of a held job (scontrol release lifts JobHeldUser, JobHeldAdmin needs an admin)
 HELD_REASONS = ("JobHeldUser", "JobHeldAdmin")
+
+
+def meta_slurm_id(meta_dir: str, jr_job_id: str | None = None) -> str | None:
+    """The Slurm id of a job from its meta folder, None when none says it:
+
+    1. ``job_id.txt``: written at submission, from the output of sbatch
+    2. ``info.json``: the squeue / scontrol row synced since
+    3. ``job_info.json``: the snapshot the job takes of itself when it starts (the START hook), which
+       comes back with the job folder: the only one there when the submission output did not show the
+       id and the job was over before a sync saw it, or when another bujang (another machine, another
+       server) submitted it into the same remote folder. Its ``comment`` names the job it belongs to.
+    """
+
+    def read(name):
+        try:
+            with open(os.path.join(meta_dir, name)) as fp:
+                return fp.read()
+        except OSError:
+            return None
+
+    text = (read("job_id.txt") or "").strip()
+    if text:
+        return text
+    for name in ("info.json", "job_info.json"):
+        try:
+            data = json.loads(read(name) or "null")
+        except ValueError:
+            continue
+        if not isinstance(data, dict) or not data.get("job_id"):
+            continue
+        comment = data.get("comment")
+        if isinstance(comment, dict):
+            comment = comment.get("job")
+        # another job's (a rerun copies the meta folder of the job it reruns): not this one
+        if jr_job_id and isinstance(comment, str) and "jr_job_id=" in comment:
+            if f"jr_job_id={jr_job_id}" not in comment.split(";"):
+                continue
+        return str(data["job_id"])
+    return None
 
 
 _SUBMITTED = re.compile(r"Submitted batch job (\d+)")
@@ -345,6 +386,8 @@ SSH_STATE_AS_SLURM = {
     "FAILED": "FAILED",
     # a step it waited on failed: it never ran
     "DEPENDENCY_FAILED": "CANCELLED",
+    # its runner died: it will not run
+    "LOST": "FAILED",
 }
 
 
@@ -378,26 +421,42 @@ def ssh_step_info(dir_path):
 
 
 #
-# Scripts shipped with bujang (bujang/scripts), filled with @KEY@ values
+# Script templates, filled with @KEY@ values. Looked up in order: the folders given (scripts_dir:
+# BujangConfig.scripts_dir, then the hooks/ folders of the plugins and config directories, highest
+# priority first), bujang/scripts (prologue, epilogue, runners), bujang/defaults/hooks (the blocks
+# inserted at `# {START}` / `# {END}` and the PIPELINE block of a pipeline step).
 #
 SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts")
+HOOKS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "defaults", "hooks")
+_TEMPLATE_KEY_RE = re.compile(r"@([A-Z][A-Z0-9_]*)@")
+
+
+def template_dirs(scripts_dir=None) -> list[str]:
+    """Folders searched for a script template, first found wins"""
+    if not scripts_dir:
+        dirs = []
+    elif isinstance(scripts_dir, str | os.PathLike):
+        dirs = [os.fspath(scripts_dir)]
+    else:
+        dirs = [os.fspath(d) for d in scripts_dir if d]
+    return [*dirs, SCRIPTS_DIR, HOOKS_DIR]
 
 
 def default_script(name, scripts_dir=None):
-    """Read a script template, empty if missing"""
-    try:
-        with open(os.path.join(scripts_dir or SCRIPTS_DIR, name)) as fp:
-            return fp.read()
-    except OSError:
-        return ""
+    """Read a script template (see template_dirs), empty if missing"""
+    for folder in template_dirs(scripts_dir):
+        try:
+            with open(os.path.join(folder, name)) as fp:
+                return fp.read()
+        except OSError:
+            continue
+    return ""
 
 
 def render_script(name, scripts_dir=None, **values):
-    """Fill the @KEY@ placeholders of a script template"""
+    """Fill the @KEY@ placeholders of a script template (one pass: a value is never filled again)"""
     text = default_script(name, scripts_dir)
-    for key, value in values.items():
-        text = text.replace(f"@{key}@", value)
-    return text
+    return _TEMPLATE_KEY_RE.sub(lambda m: str(values[m.group(1)]) if m.group(1) in values else m.group(0), text)
 
 
 #

@@ -4,7 +4,8 @@ Sync and book keeping
 A job writes its folder on the cluster (``<remote_folder>/<job id>/``: logs, ``meta/``, ``output/``). bujang
 keeps a copy of every job folder on this machine (``<local_cache>/jobs/``) and an index of them in
 ``state.db``. The jobs page, the job page and the MCP server read that copy and that index, not the
-cluster. This page explains how the copy stays fresh, and how the cluster folder stays small.
+cluster. This page explains how the copy stays fresh, and how the cluster folder stays small. The states
+a job goes through, and which file each step updates, are in :doc:`Lifetime of a job </Contributing/lifecycle>`.
 
 .. code-block:: text
 
@@ -33,6 +34,10 @@ Everything bujang does on its own is a **periodic task**: a row of ``state.db``'
    * - ``sync:<cluster>`` (``full sync``)
      - every ``sync_interval`` (30 s)
      - rsyncs the remote folder of the cluster into ``jobs/``, indexes what changed
+   * - ``status:<cluster>`` (``job status``)
+     - every ``status_interval`` (60 s)
+     - asks the cluster about its jobs that are not over (sacct, the ssh steps' state): a job seen over
+       stops the sync of its cluster (see :doc:`Lifetime of a job </Contributing/lifecycle>`)
    * - ``book_keeping:<cluster>``
      - every ``book_keeping_interval`` (1 h), and when a sync of the cluster is slow
      - removes the folders of the finished jobs from the cluster (see below)
@@ -61,7 +66,14 @@ another.
 - **Next run.** A task runs again ``interval`` seconds after it started, and at least 5 seconds after it
   ended. A task without an interval (the scheduled-job checker) runs when its ``next_run`` is set.
 - **History.** Each run goes through the janitor (``kind = periodic``), so it shows on the Janitor page
-  with its duration, status and the data its rsyncs moved. The Periodic jobs card shows one row per
+  with its duration, status and the data its rsyncs moved. Each rsync, scp or ssh a task runs records
+  that task as its ``parent``: the Runs card shows it under its task (``rsync full`` under ``full sync``,
+  or under ``book_keeping``), and the Tasks card says which tasks a step ran in. A step without a parent
+  was asked for directly (a job page, the CLI).
+- **Timeline.** The Timeline card of the Janitor page (``GET /janitor/timeline?hours=24``) draws every run of
+  the periodic tasks of the last 24 hours, one lane per cluster and task: when it ran, how long, how it
+  ended (ok, failed, skipped when the cluster was not connected). A gap in a lane is a cluster with nothing
+  to sync (no unfinished job) or a server that was not running. The Periodic jobs card shows one row per
   task, with a chip per cluster colored by that cluster's last run.
 
 The rows are created when the server starts, one sync and one book keeping per cluster. They follow
@@ -146,6 +158,9 @@ Settings
    * - ``min_refresh_interval``
      - ``30``
      - at most one full rsync (and one ``squeue``, one ``sinfo``) per cluster per this many seconds
+   * - ``status_interval``
+     - ``60``
+     - seconds between two status checks of a cluster with jobs that are not over; ``0``: none
    * - ``book_keeping_interval``
      - ``3600``
      - seconds between two book keepings of a cluster; ``0``: none

@@ -230,3 +230,52 @@ class TestChecker:
         finally:
             b.stop()
         b.submit_slurm.assert_called_once()
+
+
+class TestPipelineSchedules:
+    """A schedule that names a saved pipeline starts a run of it instead of submitting a script"""
+
+    def test_create_with_pipeline_only(self, bujang):
+        created, status = bujang.scheduled.create(
+            {"name": "weekly", "cron_expression": "0 0 * * 0", "pipeline": "simple"}
+        )
+        assert status == 201 and created["pipeline"] == "simple" and created["script"] == ""
+
+    def test_create_unknown_pipeline(self, bujang):
+        error, status = bujang.scheduled.create({"name": "x", "cron_expression": "0 0 * * 0", "pipeline": "nope"})
+        assert status == 400 and "nope" in error["error"]
+
+    def test_create_needs_script_or_pipeline(self, bujang):
+        error, status = bujang.scheduled.create({"name": "x", "cron_expression": "0 0 * * 0"})
+        assert status == 400 and "pipeline" in error["error"]
+
+    def test_due_pipeline_started(self, bujang):
+        bujang.pipeline_run_template = MagicMock(return_value={"success": True, "run_id": "simple_run1"})
+        _add(bujang, name="weekly", script="", pipeline="simple", next_run_time=_utcnow() - timedelta(hours=1))
+        bujang.scheduled.check_scheduled_jobs()
+
+        bujang.submit_slurm.assert_not_called()
+        bujang.pipeline_run_template.assert_called_once_with("simple", {})
+        [job] = _jobs(bujang)
+        assert job.last_job_id == "simple_run1" and job.next_run_time > _utcnow()
+        [run] = _runs(bujang)
+        assert run.status == "submitted" and run.jr_job_id == "simple_run1" and run.slurm_job_id is None
+
+    def test_pipeline_failure_retried(self, bujang):
+        bujang.pipeline_run_template = MagicMock(return_value=({"error": "Pipeline simple not found"}, 404))
+        due = _utcnow() - timedelta(hours=1)
+        _add(bujang, name="weekly", script="", pipeline="simple", next_run_time=due)
+        bujang.scheduled.check_scheduled_jobs()
+
+        [run] = _runs(bujang)
+        assert run.status == "failed" and "not found" in run.error
+        [job] = _jobs(bujang)
+        assert job.next_run_time == due
+
+    def test_update_switches_to_pipeline(self, bujang):
+        _add(bujang, name="weekly")
+        [job] = _jobs(bujang)
+        updated = bujang.scheduled.update(job._id, {"pipeline": "simple"})
+        assert updated["pipeline"] == "simple"
+        error, status = bujang.scheduled.update(job._id, {"pipeline": "nope"})
+        assert status == 400

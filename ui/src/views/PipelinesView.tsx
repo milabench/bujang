@@ -23,7 +23,8 @@ import { Link as RouterLink, useNavigate, useParams, useSearchParams } from 'rea
 import { useBujangPaths } from '../context';
 import { COMPACT_ROWS, NO_JOB_ID } from '../constants';
 import { toaster } from '../toast';
-import { LuArrowLeft, LuPencil, LuPlay, LuPlus, LuSearch } from 'react-icons/lu';
+import { LuArrowLeft, LuCalendar, LuPencil, LuPlay, LuPlus, LuSearch } from 'react-icons/lu';
+import ScheduleDialog from './ScheduleDialog';
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     getSlurmProfiles,
@@ -32,6 +33,7 @@ import {
     savePipelineToFile,
     loadPipelineFromFile,
     runPipelineTemplate,
+    createScheduledJob,
     getPipelineRuns,
     getPipelineRunStatus,
     getSlurmJobStdoutFull,
@@ -602,6 +604,50 @@ const RunButton: React.FC<{ name: string; onStarted: (run: PipelineRunResponse) 
     );
 };
 
+/** Schedule: a scheduled job that starts this saved pipeline (Scheduled Jobs page) */
+const ScheduleButton: React.FC<{ name: string }> = ({ name }) => {
+    const queryClient = useQueryClient();
+    const [open, setOpen] = useState(false);
+    const save = useMutation({
+        mutationFn: ({ schedule, cron }: { schedule: string; cron: string }) =>
+            createScheduledJob({ name: schedule, cron_expression: cron, pipeline: name }),
+        onSuccess: (job) => {
+            queryClient.invalidateQueries({ queryKey: ['scheduled-jobs'] });
+            toaster.create({ title: 'Scheduled', description: `${job.name} starts ${name}`, type: 'success', duration: 4000 });
+            setOpen(false);
+        },
+        onError: (error: ApiError) => {
+            toaster.create({ title: 'Failed to schedule the pipeline', description: error.message, type: 'error', duration: 8000 });
+        },
+    });
+    return (
+        <>
+            <Tooltip content="Start this pipeline on a cron schedule">
+                <Button
+                    size="sm"
+                    variant="outline"
+                    borderColor="var(--color-border)"
+                    color="var(--color-text)"
+                    _hover={{ bg: 'var(--color-bg-hover)' }}
+                    onClick={() => setOpen(true)}
+                >
+                    <LuCalendar /> Schedule
+                </Button>
+            </Tooltip>
+            {open && (
+                <ScheduleDialog
+                    title="Schedule this pipeline"
+                    note="Each time, starts a run of the saved pipeline as it is then: its steps keep their own scripts and profiles."
+                    baseName={name}
+                    onClose={() => setOpen(false)}
+                    onSave={(schedule, cron) => save.mutate({ schedule, cron })}
+                    isSaving={save.isPending}
+                />
+            )}
+        </>
+    );
+};
+
 // the list shows the pipelines run most recently, the search finds the others
 const PIPELINES_SHOWN = 25;
 
@@ -843,6 +889,7 @@ export const PipelineDetailsView: React.FC = () => {
                             >
                                 <LuPencil /> Edit
                             </Button>
+                            <ScheduleButton name={pipelineName} />
                             <RunButton name={pipelineName} onStarted={(run) => selectRun(run.run_id)} />
                         </>
                     )}

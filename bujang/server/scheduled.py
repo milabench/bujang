@@ -1,4 +1,6 @@
-"""Scheduled Slurm jobs: CRUD routes and the periodic checker that submits them when due."""
+"""Scheduled Slurm jobs: CRUD routes and the periodic checker that submits them when due.
+
+A schedule submits its script, or starts a run of a saved pipeline when it names one (`pipeline`)."""
 
 from __future__ import annotations
 
@@ -47,6 +49,19 @@ class ScheduledJobs:
 
     def submit(self, data: dict) -> dict:
         return self.bujang.submit_slurm(data)
+
+    def run_pipeline(self, name: str) -> dict:
+        """Start a run of the saved pipeline `name`, as {"success", "run_id"} or {"error"}"""
+        result = self.bujang.pipeline_run_template(name, {})
+        if isinstance(result, tuple):
+            result = result[0]
+        return result
+
+    def pipeline_exists(self, name: str) -> bool:
+        try:
+            return self.bujang.templates.find_pipeline(name) is not None
+        except Exception:
+            return False
 
     #
     # Source template tracking
@@ -117,20 +132,25 @@ class ScheduledJobs:
             log.error("Reschedule error: %s", exc, exc_info=True)
 
     def submit_scheduled_job(self, sess: Session, job: ScheduledJob) -> dict:
-        """Submit a scheduled job through Bujang.submit_slurm"""
+        """Submit a scheduled job through Bujang.submit_slurm, or start its pipeline"""
         now = _utcnow()
         run = ScheduledJobRun(scheduled_job_id=job._id, submitted_at=now)
         success = False
 
         try:
-            result = self.submit(
-                {
-                    "script": job.script,
-                    "job_name": job.job_name_prefix or job.name,
-                    "cluster": job.cluster,
-                    "sbatch_args": list(job.sbatch_args or []),
-                }
-            )
+            if job.pipeline:
+                # jr_job_id: the run id of the pipeline (its page: /pipeline/runs/<run_id>)
+                result = self.run_pipeline(job.pipeline)
+                result = {**result, "jr_job_id": result.get("run_id"), "job_id": None}
+            else:
+                result = self.submit(
+                    {
+                        "script": job.script,
+                        "job_name": job.job_name_prefix or job.name,
+                        "cluster": job.cluster,
+                        "sbatch_args": list(job.sbatch_args or []),
+                    }
+                )
 
             if result.get("success"):
                 run.jr_job_id = result.get("jr_job_id")
@@ -229,20 +249,25 @@ class ScheduledJobs:
 
         name = data.get("name", "").strip()
         cron_expression = data.get("cron_expression", "").strip()
-        script = data.get("script", "").strip()
+        script = (data.get("script") or "").strip()
+        pipeline = (data.get("pipeline") or "").strip() or None
 
         if not name:
             return {"error": "name is required"}, 400
         if not cron_expression:
             return {"error": "cron_expression is required"}, 400
-        if not script:
-            return {"error": "script is required"}, 400
-        # stored as the user wrote it: bujang's blocks are inserted at each submission
-        script = template_form(script)
-        try:
-            check_placeholders(script)
-        except PlaceholderError as e:
-            return {"error": str(e)}, 400
+        if pipeline:
+            if not self.pipeline_exists(pipeline):
+                return {"error": f"Pipeline {pipeline} not found"}, 400
+        elif not script:
+            return {"error": "script or pipeline is required"}, 400
+        if script:
+            # stored as the user wrote it: bujang's blocks are inserted at each submission
+            script = template_form(script)
+            try:
+                check_placeholders(script)
+            except PlaceholderError as e:
+                return {"error": str(e)}, 400
 
         next_run = compute_next_run(cron_expression)
         if next_run is None:
@@ -258,6 +283,7 @@ class ScheduledJobs:
             script=script,
             sbatch_args=data.get("sbatch_args", []),
             job_name_prefix=data.get("job_name_prefix"),
+            pipeline=pipeline,
             next_run_time=next_run,
             source_template=source_template,
             source_template_hash=self.template_hash(source_template) if source_template else None,
@@ -300,6 +326,13 @@ class ScheduledJobs:
                 job.script = script
             if "sbatch_args" in data:
                 job.sbatch_args = data["sbatch_args"]
+            if "pipeline" in data:
+                pipeline = (data.get("pipeline") or "").strip() or None
+                if pipeline and not self.pipeline_exists(pipeline):
+                    return {"error": f"Pipeline {pipeline} not found"}, 400
+                if not pipeline and not (job.script or "").strip():
+                    return {"error": "script or pipeline is required"}, 400
+                job.pipeline = pipeline
             if "job_name_prefix" in data:
                 job.job_name_prefix = data["job_name_prefix"]
             if "enabled" in data:

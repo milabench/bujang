@@ -102,8 +102,16 @@ Update now
    bujang service update                   # upgrade and restart the running bujang units
 
 or the **Update** button under the version in the UI's side panel. Jobs on the clusters keep
-running. A source checkout is not updated (``git pull``). ``BUJANG_UPDATE_CHECK=0`` turns the daily
-check of PyPI off.
+running. ``BUJANG_UPDATE_CHECK=0`` turns the daily check of PyPI off.
+
+A source checkout (an editable install) is not updated from PyPI. ``systemctl --user restart bujang``
+reloads its Python code but not its UI, which ``bujang serve`` reads from the bundle in
+``bujang/cli/serve/static``:
+
+.. code-block:: bash
+
+   bujang service rebuild                  # npm run build:app in ui/, restart the running bujang units
+   bujang service rebuild --pull --sync    # git pull --ff-only and reinstall the dependencies first
 
 
 Update automatically

@@ -32,9 +32,12 @@ PREFIX = "/api/fakeslurm"
 class FakeSlurmServer:
     """The fake slurm of one database behind the API, framework independent: ``handle`` -> (status, data)"""
 
-    def __init__(self, slurm: "FakeSlurm | str | None" = None, enabled: Callable[[], bool] = lambda: True):
-        """`slurm`: a FakeSlurm or its database; `enabled`: the routes answer 404 while it is false"""
-        self.slurm = slurm if isinstance(slurm, FakeSlurm) else FakeSlurm(slurm)
+    def __init__(
+        self, slurm: "FakeSlurm | str | None" = None, enabled: Callable[[], bool] = lambda: True, **options
+    ):
+        """`slurm`: a FakeSlurm or its database; `enabled`: the routes answer 404 while it is false;
+        `options`: of the FakeSlurm made from a database (max_running, idle_command, ...)"""
+        self.slurm = slurm if isinstance(slurm, FakeSlurm) else FakeSlurm(slurm, **options)
         self.enabled = enabled
 
     @property
@@ -98,14 +101,14 @@ def create_fakeslurm_router(server: FakeSlurmServer, *, prefix: str = PREFIX, de
     return router
 
 
-def create_app(database: str | None = None):
+def create_app(database: str | None = None, **options):
     """A standalone app serving only the fake slurm API (`bujang slurm serve`); its scheduler runs
-    with the app (lifespan)"""
+    with the app (lifespan). `options`: of the FakeSlurm (max_running, idle_command, ...)"""
     from contextlib import asynccontextmanager
 
     from fastapi import FastAPI
 
-    server = FakeSlurmServer(database)
+    server = FakeSlurmServer(database, **options)
 
     @asynccontextmanager
     async def lifespan(app):

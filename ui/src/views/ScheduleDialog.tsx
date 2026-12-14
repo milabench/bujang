@@ -19,9 +19,12 @@ interface ScheduleDialogProps {
     isSaving: boolean;
     /** default name: the template or job name */
     baseName: string;
+    /** the dialog's note on what is saved (default: the submit page's script and settings) */
+    note?: string;
+    title?: string;
 }
 
-const ScheduleDialog: React.FC<ScheduleDialogProps> = ({ onClose, onSave, isSaving, baseName }) => {
+const ScheduleDialog: React.FC<ScheduleDialogProps> = ({ onClose, onSave, isSaving, baseName, note, title }) => {
     const [name, setName] = useState(baseName.replace(/\.sh$/, ''));
     const [preset, setPreset] = useState(CRON_PRESETS[0].cron);
     const [custom, setCustom] = useState(CRON_PRESETS[0].cron);
@@ -34,7 +37,7 @@ const ScheduleDialog: React.FC<ScheduleDialogProps> = ({ onClose, onSave, isSavi
             <Dialog.Positioner>
                 <Dialog.Content className="bujang-dialog">
                     <Dialog.Header py={3} px={4} borderBottom="1px solid" borderColor="var(--color-border)">
-                        <Dialog.Title fontSize="md" color="var(--color-text)">Schedule this job</Dialog.Title>
+                        <Dialog.Title fontSize="md" color="var(--color-text)">{title ?? 'Schedule this job'}</Dialog.Title>
                     </Dialog.Header>
                     <Dialog.Body px={4} py={4}>
                         <VStack align="stretch" gap={3}>
@@ -70,7 +73,7 @@ const ScheduleDialog: React.FC<ScheduleDialogProps> = ({ onClose, onSave, isSavi
                                 />
                             </HStack>
                             <Text fontSize="xs" color="var(--color-text-muted)">
-                                Saves the script and the Slurm settings of the form as they are now.
+                                {note ?? 'Saves the script and the Slurm settings of the form as they are now.'}
                             </Text>
                         </VStack>
                     </Dialog.Body>

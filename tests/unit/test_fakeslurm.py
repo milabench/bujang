@@ -419,3 +419,66 @@ def test_local_cluster_pipeline(local_bujang):
 
     status = bujang.pipeline_run_status(run_id)
     assert status["state"] == "completed", status
+
+
+#
+# One job at a time, and the idle command
+#
+def test_one_job_at_a_time(fs, slurm):
+    assert fs.max_running == 1
+    first = _submit(fs, "--wrap", "sleep 0.5")
+    second = _submit(fs, "--wrap", "true")
+    _wait(fs, first, {"RUNNING"})
+    time.sleep(0.2)
+    assert fs.load(second)["state"] == "PENDING" and fs.load(second)["reason"] == "Resources"
+    assert _wait(fs, second)["state"] == "COMPLETED"
+    assert fs.load(second)["start_time"] >= fs.load(first)["end_time"]
+
+    # a held job does not take the machine: the next one runs
+    held = _submit(fs, "--hold", "--wrap", "true")
+    after = _submit(fs, "--wrap", "true")
+    assert _wait(fs, after)["state"] == "COMPLETED" and fs.load(held)["state"] == "PENDING"
+    fs.scancel([str(held)])
+
+
+def test_no_limit(slurm):
+    fake = F.FakeSlurm(max_running=0)
+    fake.start()
+    try:
+        jobs = [_submit(fake, "--wrap", "sleep 1") for _ in range(3)]
+        for job in jobs:
+            _wait(fake, job, {"RUNNING"})
+    finally:
+        for job in jobs:
+            _wait(fake, job)
+        fake.stop()
+
+
+def test_idle_command(slurm, tmp_path):
+    marker = tmp_path / "idle-ran"
+    # the idle command records its start, and its SIGTERM
+    command = f"trap 'echo stopped >> {marker}; exit 0' TERM; echo started >> {marker}; while true; do sleep 0.05; done"
+    fake = F.FakeSlurm(idle_command=command, idle_delay=0.2, idle_grace=5)
+    fake.start()
+    try:
+        end = time.time() + 10
+        while not fake.idle.alive() and time.time() < end:
+            time.sleep(0.05)
+        idle_pid = fake.idle.pid()
+        assert idle_pid and marker.read_text() == "started\n"
+
+        # a job: the idle command is stopped first, then the job runs, then it starts again
+        job = _submit(fake, "--wrap", f"cat {marker}")
+        assert _wait(fake, job)["state"] == "COMPLETED"
+        assert (slurm / f"slurm-{job}.out").read_text() == "started\nstopped\n"
+        with pytest.raises(ProcessLookupError):
+            os.killpg(idle_pid, 0)
+        end = time.time() + 10
+        while not fake.idle.alive() and time.time() < end:
+            time.sleep(0.05)
+        assert fake.idle.alive() and fake.idle.pid() != idle_pid
+    finally:
+        fake.stop()
+    # the scheduler stops it on its way out
+    assert not fake.idle.alive() and not os.path.exists(fake.idle.pid_file)
+    assert marker.read_text() == "started\nstopped\nstarted\nstopped\n"

@@ -3,7 +3,8 @@
 bujang's modules declare the current schema only (``state.py``: state.db, ``fakeslurm.py``: fakeslurm.db).
 Telling an older format apart and changing it is done here, and only here, one module per migration:
 
-* ``DATABASE``: the file it applies to, ``"state"`` or ``"fakeslurm"``;
+* ``DATABASE``: the file it applies to, ``"state"`` or ``"fakeslurm"``, or ``"scheduled"`` for the
+  scheduled jobs of a standalone bujang (``Bujang.create_tables``);
 * ``needed(conn) -> bool``: the file is in the older format (a missing column, an old name, ...);
 * ``apply(conn)``: change it. It runs in the transaction that opens the file, after the tables that are
   missing were created in the current format, so a new file needs nothing.
@@ -32,6 +33,7 @@ from . import (
     m004_fakeslurm_active,
     m005_fakeslurm_jobs_out_of_state,
     m006_task_parent,
+    m007_scheduled_pipeline,
 )
 
 log = logging.getLogger("bujang")
@@ -43,6 +45,7 @@ MIGRATIONS: tuple[ModuleType, ...] = (
     m003_periodic_result,
     m004_fakeslurm_active,
     m006_task_parent,
+    m007_scheduled_pipeline,
 )
 
 # the name `migrate` returns when the index tables were dropped (to be rebuilt from jobs/)
@@ -50,7 +53,7 @@ INDEX_REBUILT = index_version.__name__.rsplit(".", 1)[-1]
 
 
 def migrate(conn: Connection, database: str) -> list[str]:
-    """Apply the migrations of `database` ("state" or "fakeslurm") that the file opened by `conn` needs;
+    """Apply the migrations of `database` ("state", "fakeslurm" or "scheduled") that the file opened by `conn` needs;
     the names of the ones applied"""
     applied = []
     for migration in MIGRATIONS:

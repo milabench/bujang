@@ -30,7 +30,7 @@ def test_every_migration_is_listed():
     # m005 moves rows between two files: run by move_fake_slurm_jobs, not by migrate
     assert names - listed == {"m005_fakeslurm_jobs_out_of_state"}
     for m in M.MIGRATIONS:
-        assert m.DATABASE in ("state", "fakeslurm") and callable(m.needed) and callable(m.apply)
+        assert m.DATABASE in ("state", "fakeslurm", "scheduled") and callable(m.needed) and callable(m.apply)
 
 
 def test_a_new_state_file_needs_nothing_but_its_index(tmp_path):
@@ -91,3 +91,29 @@ def test_old_fakeslurm_file(tmp_path):
         assert "active" in _columns(path, "slurm_jobs")
     finally:
         fake.close()
+
+
+def test_old_scheduled_jobs_table(tmp_path):
+    """A standalone bujang whose scheduled_jobs predates `pipeline`: create_tables adds the column"""
+    from conftest import make_bujang
+
+    path = tmp_path / "bujang.db"
+    _sql(
+        str(path),
+        "CREATE TABLE scheduled_jobs (_id INTEGER PRIMARY KEY, name VARCHAR(256) NOT NULL, enabled BOOLEAN NOT NULL,"
+        " cron_expression VARCHAR(128) NOT NULL, cluster VARCHAR(128) NOT NULL, script TEXT NOT NULL,"
+        " sbatch_args JSON NOT NULL, job_name_prefix VARCHAR(256), source_template VARCHAR(256),"
+        " source_template_hash VARCHAR(64), created_time DATETIME, modified_time DATETIME, last_run_time DATETIME,"
+        " last_job_id VARCHAR(256), next_run_time DATETIME)",
+        "INSERT INTO scheduled_jobs (name, enabled, cron_expression, cluster, script, sbatch_args)"
+        " VALUES ('old', 1, '0 0 * * 0', 'alpha', 'echo hi', '[]')",
+    )
+    assert "pipeline" not in _columns(str(path), "scheduled_jobs")
+
+    # make_bujang runs create_tables, as the start of `bujang serve` does
+    b = make_bujang(tmp_path / "b", database_url=f"sqlite:///{path}")
+    assert "pipeline" in _columns(str(path), "scheduled_jobs")
+    [job] = b.scheduled.list()
+    assert job["name"] == "old" and job["pipeline"] is None
+    # applied once: the next start finds nothing to do
+    b.create_tables()

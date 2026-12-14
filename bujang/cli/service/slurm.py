@@ -34,6 +34,10 @@ class Slurm(Command):
         db: str = None  # the jobs database (default: $BUJANG_FAKE_SLURM_DB)
         log_level: str = "info"  # uvicorn log level
         shims: str = None  # where to write sbatch, squeue, ... (default: ~/.cache/bujang/fakeslurm/bin)
+        max_running: int = None  # jobs running at a time, 0: no limit (default 1)
+        idle_command: str = None  # run while there is no job, stopped before one starts (a vLLM server)
+        idle_delay: float = None  # seconds without a job before the idle command starts (default 60)
+        idle_grace: float = None  # seconds between the SIGTERM of the idle command and its SIGKILL (default 60)
 
     @classmethod
     def arguments(cls, subparsers):
@@ -81,6 +85,14 @@ class Slurm(Command):
         env = common.captured_env(opts.env, path_first=shims)
         # the jobs that call sbatch, squeue, ... reach this server
         env.setdefault("BUJANG_FAKE_SLURM_URL", url)
+        for key, value in (
+            ("MAX_RUNNING", opts.max_running),
+            ("IDLE_COMMAND", opts.idle_command),
+            ("IDLE_DELAY", opts.idle_delay),
+            ("IDLE_GRACE", opts.idle_grace),
+        ):
+            if value is not None:
+                env[f"BUJANG_FAKE_SLURM_{key}"] = str(value)
 
         text = common.render(opts.name, f"bujang fake slurm on {url}", command, env)
         if opts.print:

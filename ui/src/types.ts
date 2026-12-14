@@ -646,6 +646,8 @@ export interface ScheduledJob {
     script: string;
     sbatch_args: string[];
     job_name_prefix: string | null;
+    /** a saved pipeline the schedule starts instead of submitting `script` (cluster, sbatch_args unused) */
+    pipeline: string | null;
     created_time: string | null;
     modified_time: string | null;
     last_run_time: string | null;

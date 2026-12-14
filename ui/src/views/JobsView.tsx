@@ -48,6 +48,8 @@ interface JobsViewProps {
 
 const AUTO_REFRESH_KEY = 'bujang-jobs-auto-refresh';
 const AUTO_REFRESH_MS = 30_000;
+/** while a sync runs, the index changes cluster by cluster: follow it closely */
+const SYNCING_POLL_MS = 3_000;
 /** On unless turned off on this browser: the page follows the background sync of the server */
 function readAutoRefresh(): boolean {
     try {
@@ -136,15 +138,42 @@ export const JobsView: React.FC<JobsViewProps> = ({ filters, title, pageTitle, h
     const { data: settings } = useQuery<SettingsInfo>({ queryKey: SETTINGS_KEY, queryFn: getSettings, staleTime: 60_000 });
     const merged = settings?.fields.jobs_merged?.value !== false;
     // Queries
+    const invalidateJobs = React.useCallback(() => {
+        queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
+        queryClient.invalidateQueries({ queryKey: ['slurm-persisted-jobs'] });
+        queryClient.invalidateQueries({ queryKey: ['slurm-cluster-status'] });
+        queryClient.invalidateQueries({ queryKey: ['bujang-organizers'] });
+        queryClient.invalidateQueries({ queryKey: ['bujang-sync'] });
+    }, [queryClient]);
+    const refresh = useMutation({
+        mutationFn: syncNow,
+        onSettled: () => invalidateJobs(),
+        onError: (error: ApiError) => {
+            toaster.create({ title: 'Sync failed', description: error.message, type: 'error', duration: 6000 });
+        },
+    });
+
     const { data: sync } = useQuery<SyncStatus>({
         queryKey: ['bujang-sync'],
         queryFn: getSyncStatus,
         refetchOnWindowFocus: false,
-        refetchInterval: 10_000,
+        // follow a running sync (background or the Refresh button) closely, else every 10s
+        refetchInterval: (q) => (refresh.isPending || (q.state.data?.running?.length ?? 0) > 0 ? SYNCING_POLL_MS : 10_000),
         retry: false,
     });
+    const backgroundSyncing = (sync?.running?.length ?? 0) > 0;
+    // a sync indexes each cluster as it is done: show the jobs as they change, not only after the round
+    const syncing = refresh.isPending || (autoRefresh && backgroundSyncing);
     // the pages read the index the background sync keeps: refresh as often as it runs
-    const refetchInterval = autoRefresh ? (sync?.interval ? sync.interval * 1000 : AUTO_REFRESH_MS) : false;
+    const refetchInterval = syncing
+        ? SYNCING_POLL_MS
+        : autoRefresh ? (sync?.interval ? sync.interval * 1000 : AUTO_REFRESH_MS) : false;
+    // the background sync just finished: read its result now rather than at the next interval
+    const wasSyncing = React.useRef(false);
+    React.useEffect(() => {
+        if (wasSyncing.current && !backgroundSyncing && autoRefresh) invalidateJobs();
+        wasSyncing.current = backgroundSyncing;
+    }, [backgroundSyncing, autoRefresh, invalidateJobs]);
 
     const { data: activeJobsData, isLoading: activeJobsLoading, error: activeJobsError } = useQuery({
         queryKey: ['slurm-jobs'],
@@ -168,20 +197,6 @@ export const JobsView: React.FC<JobsViewProps> = ({ filters, title, pageTitle, h
         const timer = window.setInterval(() => setNow(Date.now()), 5000);
         return () => window.clearInterval(timer);
     }, []);
-
-    const refresh = useMutation({
-        mutationFn: syncNow,
-        onSettled: () => {
-            queryClient.invalidateQueries({ queryKey: ['slurm-jobs'] });
-            queryClient.invalidateQueries({ queryKey: ['slurm-persisted-jobs'] });
-            queryClient.invalidateQueries({ queryKey: ['slurm-cluster-status'] });
-            queryClient.invalidateQueries({ queryKey: ['bujang-organizers'] });
-            queryClient.invalidateQueries({ queryKey: ['bujang-sync'] });
-        },
-        onError: (error: ApiError) => {
-            toaster.create({ title: 'Sync failed', description: error.message, type: 'error', duration: 6000 });
-        },
-    });
 
     const { data: organizers = [] } = useQuery<OrganizerGroups[]>({
         queryKey: ['bujang-organizers'],

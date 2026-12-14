@@ -59,7 +59,7 @@ function cronHumanLabel(cron: string): string {
 
 // ─── Run history sub-component ──────────────────────────────────────
 
-const RunHistory: React.FC<{ jobId: number }> = ({ jobId }) => {
+const RunHistory: React.FC<{ jobId: number; pipeline?: string | null }> = ({ jobId, pipeline }) => {
     const paths = useBujangPaths();
     const { data: runs, isLoading } = useQuery<ScheduledJobRun[]>({
         queryKey: ['scheduled-runs', jobId],
@@ -91,7 +91,13 @@ const RunHistory: React.FC<{ jobId: number }> = ({ jobId }) => {
                             </Badge>
                         </Table.Cell>
                         <Table.Cell fontSize="xs" fontFamily="mono">
-                            {r.jr_job_id && r.slurm_job_id ? (
+                            {r.jr_job_id && pipeline ? (
+                                <Link asChild colorPalette="blue">
+                                    <RouterLink to={paths.pipelineDetails(pipeline, r.jr_job_id)}>
+                                        <ClipText text={r.jr_job_id} maxW={CLIP.id} />
+                                    </RouterLink>
+                                </Link>
+                            ) : r.jr_job_id && r.slurm_job_id ? (
                                 <Link asChild colorPalette="blue">
                                     <RouterLink to={paths.jobLogs(r.slurm_job_id, r.jr_job_id)}>
                                         <ClipText text={r.jr_job_id} maxW={CLIP.id} />
@@ -462,6 +468,7 @@ const EditScheduledJobDialog: React.FC<{
 // ─── Main View ──────────────────────────────────────────────────────
 
 export const ScheduledJobsView: React.FC = () => {
+    const paths = useBujangPaths();
     const queryClient = useQueryClient();
     const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
     const [editingJob, setEditingJob] = useState<ScheduledJob | null>(null);
@@ -566,7 +573,15 @@ export const ScheduledJobsView: React.FC = () => {
                                                 <Text fontSize="xs" color="var(--color-text-muted)" fontFamily="mono">{job.cron_expression}</Text>
                                             </VStack>
                                         </Table.Cell>
-                                        <Table.Cell><Badge variant="outline">{job.cluster}</Badge></Table.Cell>
+                                        <Table.Cell>
+                                            {job.pipeline ? (
+                                                <Tooltip content="Starts this saved pipeline: its steps choose their clusters" showArrow>
+                                                    <Badge variant="outline" colorPalette="purple">pipeline</Badge>
+                                                </Tooltip>
+                                            ) : (
+                                                <Badge variant="outline">{job.cluster}</Badge>
+                                            )}
+                                        </Table.Cell>
                                         <Table.Cell>
                                             <Badge colorPalette={job.enabled ? 'green' : 'gray'} variant="subtle">
                                                 {job.enabled ? 'Enabled' : 'Disabled'}
@@ -588,14 +603,16 @@ export const ScheduledJobsView: React.FC = () => {
                                                         Update
                                                     </Button>
                                                 )}
-                                                <Button
-                                                    variant="ghost"
-                                                    size="xs"
-                                                    title="Edit script"
-                                                    onClick={() => setEditingJob(job)}
-                                                >
-                                                    <LuPencil />
-                                                </Button>
+                                                {!job.pipeline && (
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="xs"
+                                                        title="Edit script"
+                                                        onClick={() => setEditingJob(job)}
+                                                    >
+                                                        <LuPencil />
+                                                    </Button>
+                                                )}
                                                 <Button
                                                     variant="ghost"
                                                     size="xs"
@@ -635,11 +652,21 @@ export const ScheduledJobsView: React.FC = () => {
                                                     <Card.Root variant="outline" p={3} bg="var(--color-bg-card)">
                                                         <VStack align="stretch" gap={3}>
                                                             <Heading size="sm">Configuration</Heading>
-                                                            <HStack gap={6} flexWrap="wrap">
+                                                            {job.pipeline && (
                                                                 <VStack align="start" gap={0}>
-                                                                    <Text fontSize="xs" color="var(--color-text-muted)">Cluster</Text>
-                                                                    <Text fontSize="sm" fontWeight="medium">{job.cluster}</Text>
+                                                                    <Text fontSize="xs" color="var(--color-text-muted)">Pipeline</Text>
+                                                                    <Link asChild colorPalette="blue" fontSize="sm" fontWeight="medium">
+                                                                        <RouterLink to={paths.pipelineDetails(job.pipeline)}>{job.pipeline}</RouterLink>
+                                                                    </Link>
                                                                 </VStack>
+                                                            )}
+                                                            <HStack gap={6} flexWrap="wrap">
+                                                                {!job.pipeline && (
+                                                                    <VStack align="start" gap={0}>
+                                                                        <Text fontSize="xs" color="var(--color-text-muted)">Cluster</Text>
+                                                                        <Text fontSize="sm" fontWeight="medium">{job.cluster}</Text>
+                                                                    </VStack>
+                                                                )}
                                                                 <VStack align="start" gap={0}>
                                                                     <Text fontSize="xs" color="var(--color-text-muted)">Cron</Text>
                                                                     <Code fontSize="sm">{job.cron_expression}</Code>
@@ -650,7 +677,7 @@ export const ScheduledJobsView: React.FC = () => {
                                                                         <Text fontSize="sm" fontWeight="medium">{job.job_name_prefix}</Text>
                                                                     </VStack>
                                                                 )}
-                                                                <VStack align="start" gap={0}>
+                                                                {!job.pipeline && <VStack align="start" gap={0}>
                                                                     <Text fontSize="xs" color="var(--color-text-muted)">Source Template</Text>
                                                                     {job.source_template ? (
                                                                         <Code fontSize="sm">{job.source_template}</Code>
@@ -659,7 +686,7 @@ export const ScheduledJobsView: React.FC = () => {
                                                                             custom (not tracked)
                                                                         </Text>
                                                                     )}
-                                                                </VStack>
+                                                                </VStack>}
                                                                 <VStack align="start" gap={0}>
                                                                     <Text fontSize="xs" color="var(--color-text-muted)">Created</Text>
                                                                     <Text fontSize="sm">{formatDate(job.created_time)}</Text>
@@ -669,7 +696,7 @@ export const ScheduledJobsView: React.FC = () => {
                                                                     <Text fontSize="sm">{formatDate(job.modified_time)}</Text>
                                                                 </VStack>
                                                             </HStack>
-                                                            {job.sbatch_args && job.sbatch_args.length > 0 && (
+                                                            {!job.pipeline && job.sbatch_args && job.sbatch_args.length > 0 && (
                                                                 <VStack align="start" gap={1}>
                                                                     <Text fontSize="xs" color="var(--color-text-muted)">Sbatch Arguments</Text>
                                                                     <HStack gap={1} flexWrap="wrap">
@@ -679,7 +706,7 @@ export const ScheduledJobsView: React.FC = () => {
                                                                     </HStack>
                                                                 </VStack>
                                                             )}
-                                                            <VStack align="start" gap={1}>
+                                                            {!job.pipeline && <VStack align="start" gap={1}>
                                                                 <HStack justify="space-between" w="100%">
                                                                     <Text fontSize="xs" color="var(--color-text-muted)">Script</Text>
                                                                     <Button
@@ -708,7 +735,7 @@ export const ScheduledJobsView: React.FC = () => {
                                                                 >
                                                                     {job.script}
                                                                 </Box>
-                                                            </VStack>
+                                                            </VStack>}
                                                         </VStack>
                                                     </Card.Root>
 
@@ -716,7 +743,7 @@ export const ScheduledJobsView: React.FC = () => {
                                                     <Card.Root variant="outline" p={3} bg="var(--color-bg-card)">
                                                         <VStack align="stretch" gap={3}>
                                                             <Heading size="sm">Run History</Heading>
-                                                            <RunHistory jobId={job._id} />
+                                                            <RunHistory jobId={job._id} pipeline={job.pipeline} />
                                                         </VStack>
                                                     </Card.Root>
                                                 </Grid>

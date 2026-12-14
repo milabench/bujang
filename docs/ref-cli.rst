@@ -55,6 +55,8 @@ Server
      - The installed bujang, the latest release and the state of its user services.
    * - ``bujang service update``
      - Upgrade bujang from PyPI and restart its running services. ``--check``, ``--unit``.
+   * - ``bujang service rebuild``
+     - A source checkout (editable install): build its UI (``npm run build:app``) and restart its running services. ``--pull``, ``--sync``, ``--no-build``, ``--unit``.
    * - ``bujang service auto-update``
      - Update bujang periodically (a user timer running ``bujang service update``). ``--on-calendar``, ``--delay``, ``--run-now``, ``--uninstall``.
 

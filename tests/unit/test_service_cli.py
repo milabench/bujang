@@ -176,3 +176,56 @@ def test_launchd_calendar():
     assert calendar("weekly") == [{"Weekday": 1, "Hour": 0, "Minute": 0}]
     assert calendar("*-*-* 04:15:00") == [{"Hour": 4, "Minute": 15}]
     assert calendar("Mon,Thu 4:00") == [{"Weekday": 1, "Hour": 4, "Minute": 0}, {"Weekday": 4, "Hour": 4, "Minute": 0}]
+
+
+# ── a source checkout: bujang service rebuild ───────────────────────────
+
+
+@pytest.fixture
+def fake_rebuild(fake_update, tmp_path, monkeypatch):
+    from bujang.cli.service import rebuild
+
+    state, method = fake_update
+    method.update(kind="editable", command=None, hint="git pull")
+    root = tmp_path / "checkout"
+    (root / "ui" / "node_modules").mkdir(parents=True)
+    (root / "ui" / "package.json").write_text("{}")
+    (root / "ui" / "package-lock.json").write_text("{}")
+    (root / "ui" / "node_modules" / ".package-lock.json").write_text("{}")
+    ran = []
+
+    def run(command, cwd=None, timeout=None):
+        ran.append((command[1:], cwd))
+        return type("P", (), {"returncode": state.get("fail", {}).get(command[1], 0)})()
+
+    monkeypatch.setattr(rebuild, "checkout_root", lambda: root)
+    monkeypatch.setattr(rebuild.subprocess, "run", run)
+    return state, ran, root
+
+
+def test_rebuild_builds_the_ui_and_restarts(fake_rebuild):
+    state, ran, root = fake_rebuild
+    assert main(["service", "rebuild"]) == 0
+    # node_modules is newer than the lock file: no npm install
+    assert ran == [(["run", "build:app"], str(root / "ui"))]
+    assert state["restarted"] == [("restart", "bujang.service")]
+
+
+def test_rebuild_pull_install_and_a_failed_build(fake_rebuild):
+    state, ran, root = fake_rebuild
+    (root / "ui" / "node_modules" / ".package-lock.json").unlink()
+    state["fail"] = {"run": 1}
+    assert main(["service", "rebuild", "--pull"]) == 1
+    assert ran == [
+        (["pull", "--ff-only"], str(root)),
+        (["install"], str(root / "ui")),
+        (["run", "build:app"], str(root / "ui")),
+    ]
+    # the build failed: the services keep running the previous UI
+    assert state["restarted"] == []
+
+
+def test_rebuild_refuses_an_install_from_pypi(fake_update):
+    state, _ = fake_update
+    assert main(["service", "rebuild"]) == 2
+    assert state["restarted"] == []

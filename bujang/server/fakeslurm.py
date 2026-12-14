@@ -16,8 +16,13 @@ Supported: the options bujang and most scripts use (#SBATCH lines too), ``--depe
 afterany, afternotok, after; ``,`` = and), ``--hold`` / ``scontrol release``, ``--time`` (TIMEOUT),
 ``--wrap``, ``--parsable``, ``--wait``, output patterns (%j %x %u %N %%), the ``--json`` output of
 squeue / sacct / scontrol and their ``-o`` / ``-P`` / ``-h`` forms. The job gets the environment and
-folder of the caller of sbatch (--export=ALL). Resources are recorded, not enforced: every job starts
-as soon as it may. Not supported: job arrays, srun / salloc.
+folder of the caller of sbatch (--export=ALL). Resources are recorded, not enforced: the machine
+runs `max_running` jobs at a time (1 by default, $BUJANG_FAKE_SLURM_MAX_RUNNING, 0: no limit), the
+others wait (reason Resources) in the order of their ids. Not supported: job arrays, srun / salloc.
+
+The idle command ($BUJANG_FAKE_SLURM_IDLE_COMMAND, e.g. a vLLM server) runs while the machine has no
+job: started after `idle_delay` seconds without one, stopped (SIGTERM to its process group, SIGKILL
+after `idle_grace` seconds) before the next job starts, which waits for it to be gone.
 """
 
 from __future__ import annotations
@@ -64,6 +69,15 @@ FINAL = {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEM
 POLL = float(os.environ.get("BUJANG_FAKE_SLURM_POLL", "0.5"))
 # a job RUNNING without a pid for longer (its server died while starting it) failed
 _START_GRACE = 30.0
+
+
+def _env_number(name: str, default, kind=float):
+    value = os.environ.get(name, "").strip()
+    try:
+        return kind(value) if value else default
+    except ValueError:
+        log.warning("fakeslurm: $%s=%r is not a number, using %s", name, value, default)
+        return default
 
 # the job: its script and arguments, its exit code written to the rc file (kept when the server dies)
 _JOB_SHELL = 'rc=$1; shift; bash "$@"; code=$?; echo $code > "$rc"; exit $code'
@@ -132,6 +146,16 @@ def _kill(pgid, grace=5.0):
         pass
 
 
+def _group_alive(pgid) -> bool:
+    try:
+        os.killpg(int(pgid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def _kill_soon(pgid):
     """_kill without waiting: the scheduler records the end"""
     threading.Thread(target=_kill, args=(pgid,), daemon=True, name=f"fakeslurm-kill-{pgid}").start()
@@ -147,6 +171,121 @@ def _ids(values) -> list[str]:
 def _active(job) -> bool:
     """The scheduler looks at the job: waiting, running, or its process not reaped yet"""
     return job["state"] in (PENDING, RUNNING) or (bool(job.get("pid")) and job.get("exit_code") is None)
+
+
+def _occupies(job) -> bool:
+    """The job holds the machine: running, or its process not gone yet (cancelled, timed out)"""
+    return job["state"] == RUNNING or (job["state"] != PENDING and _active(job))
+
+
+class IdleTask:
+    """A command the machine runs while it has no job (a vLLM server, ...): ``update(busy)`` each round
+    of the scheduler starts it after `delay` seconds without a job, and stops it when a job wants the
+    machine (SIGTERM to its process group, SIGKILL after `grace` seconds). Its pid is in
+    <spool>/idle.pid (a next server finds it), its output in <spool>/idle.log."""
+
+    def __init__(self, command: str, spool: str, delay: float = 60.0, grace: float = 60.0):
+        self.command = command
+        self.spool = spool
+        self.delay = delay
+        self.grace = grace
+        self.pid_file = os.path.join(spool, "idle.pid")
+        self.log_file = os.path.join(spool, "idle.log")
+        self._proc: subprocess.Popen | None = None
+        self._idle_since: float | None = None
+        self._term_at: float | None = None
+
+    def pid(self) -> int | None:
+        try:
+            with open(self.pid_file) as fp:
+                return int(fp.read().strip())
+        except (OSError, ValueError):
+            return None
+
+    def alive(self) -> bool:
+        """Its process group is still there (the server that started it reaps the leader)"""
+        if self._proc is not None and self._proc.poll() is not None:
+            self._proc = None
+        pid = self.pid()
+        return bool(pid) and _group_alive(pid)
+
+    def update(self, busy: bool, now: float | None = None) -> bool:
+        """`busy`: a job runs or wants to start. True while the idle command is still there (the
+        jobs wait for it to be gone)"""
+        now = time.time() if now is None else now
+        alive = self.alive()
+        if busy:
+            self._idle_since = None
+            if alive:
+                self._terminate(now)
+            return alive
+        if alive:
+            if self._term_at is not None:
+                # stopped for a job that went away: let it end, start it again later
+                self._terminate(now)
+            return True
+        self._forget()
+        if self._idle_since is None:
+            self._idle_since = now
+        elif now - self._idle_since >= self.delay:
+            self._start()
+        return False
+
+    def stop(self):
+        """Stop it now (the scheduler stops)"""
+        pid = self.pid() if self.alive() else None
+        if pid:
+            log.info("fakeslurm: stopping the idle command (pid %s)", pid)
+            _kill(pid, self.grace)
+        if self._proc is not None:
+            try:
+                self._proc.wait(1)
+            except subprocess.TimeoutExpired:
+                pass
+        self._proc = None
+        self._forget()
+        self._idle_since = None
+
+    def _terminate(self, now: float):
+        pid = self.pid()
+        try:
+            if self._term_at is None:
+                log.info("fakeslurm: a job wants the machine, stopping the idle command (pid %s)", pid)
+                self._term_at = now
+                os.killpg(pid, signal.SIGTERM)
+            elif now - self._term_at > self.grace:
+                os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, TypeError):
+            pass
+
+    def _forget(self):
+        self._term_at = None
+        try:
+            os.unlink(self.pid_file)
+        except OSError:
+            pass
+
+    def _start(self):
+        os.makedirs(self.spool, exist_ok=True)
+        try:
+            with open(self.log_file, "a") as out:
+                out.write(f"\n# {time.strftime('%Y-%m-%d %H:%M:%S')} fakeslurm: idle command: {self.command}\n")
+                out.flush()
+                self._proc = subprocess.Popen(
+                    ["bash", "-c", self.command],
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+        except OSError as exc:
+            log.warning("fakeslurm: could not start the idle command: %s", exc)
+            self._idle_since = time.time()
+            return
+        with open(self.pid_file, "w") as fp:
+            fp.write(f"{self._proc.pid}\n")
+        self._term_at = None
+        log.info("fakeslurm: the machine is idle, started the idle command (pid %s)", self._proc.pid)
 
 
 #
@@ -566,10 +705,36 @@ class FakeSlurm:
     (``start`` / ``stop``, or ``tick`` by hand). Several processes may share a database: the state
     changes are transactions, a job started by another process is watched by its pid and rc file."""
 
-    def __init__(self, database: str | None = None, poll: float | None = None):
+    def __init__(
+        self,
+        database: str | None = None,
+        poll: float | None = None,
+        *,
+        max_running: int | None = None,
+        idle_command: str | None = None,
+        idle_delay: float | None = None,
+        idle_grace: float | None = None,
+    ):
+        """`max_running`: jobs running at a time (0: no limit), $BUJANG_FAKE_SLURM_MAX_RUNNING or 1.
+        `idle_command`: run while there is no job ($BUJANG_FAKE_SLURM_IDLE_COMMAND), started after
+        `idle_delay` seconds without a job ($BUJANG_FAKE_SLURM_IDLE_DELAY, 60), killed `idle_grace`
+        seconds after its SIGTERM ($BUJANG_FAKE_SLURM_IDLE_GRACE, 60)."""
         self.database = os.path.abspath(os.path.expanduser(database or default_database()))
         self.spool = os.path.splitext(self.database)[0] + ".spool"
         self.poll = POLL if poll is None else poll
+        if max_running is None:
+            max_running = _env_number("BUJANG_FAKE_SLURM_MAX_RUNNING", 1, int)
+        self.max_running = max(0, int(max_running))
+        if idle_command is None:
+            idle_command = os.environ.get("BUJANG_FAKE_SLURM_IDLE_COMMAND", "")
+        self.idle: IdleTask | None = None
+        if idle_command.strip():
+            self.idle = IdleTask(
+                idle_command,
+                self.spool,
+                delay=_env_number("BUJANG_FAKE_SLURM_IDLE_DELAY", 60.0) if idle_delay is None else idle_delay,
+                grace=_env_number("BUJANG_FAKE_SLURM_IDLE_GRACE", 60.0) if idle_grace is None else idle_grace,
+            )
         os.makedirs(os.path.dirname(self.database), exist_ok=True)
         # the write transaction the thread is in (load / save inside `_locked` join it)
         self._tx = threading.local()
@@ -1000,7 +1165,8 @@ class FakeSlurm:
         if thread is not None:
             self._stopping.set()
             self._wake.set()
-            thread.join(timeout)
+            # the thread stops the idle command on its way out: give it its grace
+            thread.join(timeout + (self.idle.grace if self.idle is not None and self.idle.alive() else 0))
 
     @property
     def running(self) -> bool:
@@ -1016,15 +1182,29 @@ class FakeSlurm:
                 self._wake.wait(self.poll)
                 self._wake.clear()
         finally:
+            if self.idle is not None:
+                self.idle.stop()
             self.close()
 
     def tick(self):
-        """One round of the scheduler"""
+        """One round of the scheduler: the started jobs, then the pending ones in the order of their
+        ids while the machine has room (`max_running`), the idle command"""
         for job in self._active_jobs():
-            if job["state"] == PENDING:
-                self._consider(job)
-            else:
+            if job["state"] != PENDING:
                 self._watch(job)
+        jobs = self._active_jobs()
+        ready = [job for job in jobs if job["state"] == PENDING and self._consider(job)]
+        running = sum(1 for job in jobs if _occupies(job))
+        idle_there = self.idle.update(busy=bool(running or ready)) if self.idle is not None else False
+        for job in ready:
+            if idle_there or not self._has_room(running) or not self._launch(job["job_id"]):
+                if job["reason"] != "Resources":
+                    self.update(job["job_id"], reason="Resources")
+                continue
+            running += 1
+
+    def _has_room(self, running: int) -> bool:
+        return not self.max_running or running < self.max_running
 
     def _dependencies_state(self, job) -> tuple[bool, bool]:
         """(ready, never): the dependencies allow the job to start / can no longer be satisfied"""
@@ -1042,29 +1222,32 @@ class FakeSlurm:
                 return False, True
         return True, False
 
-    def _consider(self, job):
-        """A pending job: start it when its dependencies and hold allow it"""
+    def _consider(self, job) -> bool:
+        """A pending job: True when its dependencies and hold allow it to start"""
         if job["held"]:
-            return
+            return False
         ready, never = self._dependencies_state(job)
         if never:
             self.update(job["job_id"], state="CANCELLED", reason="DependencyNeverSatisfied", end_time=time.time())
         elif not ready:
             if job["reason"] != "Dependency":
                 self.update(job["job_id"], reason="Dependency")
-        else:
-            self._launch(job["job_id"])
+        return ready
 
     def _files(self, job_id) -> tuple[str, str]:
         """(script, rc file) of a job, in the spool folder"""
         return os.path.join(self.spool, f"{job_id}.sh"), os.path.join(self.spool, f"{job_id}.rc")
 
-    def _launch(self, job_id: int):
+    def _launch(self, job_id: int) -> bool:
+        """Start the job: False when it no longer may, or the machine has no room (counted in the
+        transaction: another server on the database may have started one)"""
         host = socket.gethostname()
         with self._locked():
             job = self.load(job_id)
             if job is None or job["state"] != PENDING or job["held"]:
-                return
+                return False
+            if not self._has_room(sum(1 for j in self._active_jobs() if _occupies(j))):
+                return False
             job.update(state=RUNNING, reason="None", start_time=time.time(), batch_host=host)
             self.save(job)
 
@@ -1121,9 +1304,10 @@ class FakeSlurm:
             log.warning("fakeslurm: could not start job %s: %s", job_id, exc)
             self.update(job_id, state="FAILED", reason="LaunchFailed", end_time=time.time(), exit_code=1)
             self._cleanup(job_id)
-            return
+            return True
         self._procs[job_id] = proc
         self.update(job_id, pid=proc.pid)
+        return True
 
     def _watch(self, job):
         """A started job: its end, its time limit"""

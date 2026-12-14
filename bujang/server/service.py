@@ -506,7 +506,11 @@ class Bujang:
         from ..models import Base
 
         if self.engine is not None:
-            Base.metadata.create_all(self.engine)
+            from .migration import migrate
+
+            with self.engine.begin() as conn:
+                Base.metadata.create_all(conn)
+                migrate(conn, "scheduled")
 
     def session(self):
         """Context manager yielding a SQLAlchemy Session"""

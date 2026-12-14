@@ -46,6 +46,11 @@ class ScheduledJob(Base):
     sbatch_args = Column(JSON, nullable=False, default=list)
     job_name_prefix = Column(String(256), nullable=True)
 
+    # Name of a saved pipeline (list_pipelines) to run instead of `script`: when set, the schedule
+    # starts a run of that pipeline (its steps carry their own scripts, clusters and profiles) and
+    # `script`, `cluster` and `sbatch_args` are not used.
+    pipeline = Column(String(256), nullable=True)
+
     # Name of the script template (BujangConfig.cluster_scripts) this job's script was loaded
     # from (if any), and the sha256 of that file's content at the time it
     # was last pulled in -- lets us detect when the template has since
@@ -75,6 +80,7 @@ class ScheduledJob(Base):
             "script": self.script,
             "sbatch_args": self.sbatch_args,
             "job_name_prefix": self.job_name_prefix,
+            "pipeline": self.pipeline,
             "source_template": self.source_template,
             "source_template_hash": self.source_template_hash,
             "created_time": self.created_time.isoformat() if self.created_time else None,

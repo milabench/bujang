@@ -18,8 +18,10 @@ The fake Slurm (``bujang/server/fakeslurm.py``) has ``sbatch``, ``squeue``, ``sa
 ``scontrol`` (show job, hold, release), ``scancel`` and ``sinfo``, with the options bujang and most
 scripts use: ``#SBATCH`` lines, ``--dependency`` (afterok, afterany, afternotok, after), ``--hold``,
 ``--time`` (TIMEOUT), ``--wrap``, ``--parsable``, ``--wait``, output patterns, and the ``--json``, ``-o`` and
-``-P`` outputs. Resources are recorded, not enforced: a job starts as soon as its dependencies allow.
-No job arrays, no srun / salloc. The job runs with the folder and environment of its ``sbatch``.
+``-P`` outputs. Resources (GPUs, memory, ...) are recorded, not enforced: instead the machine runs one
+job at a time, and the others wait (reason ``Resources``) in the order of their ids, as soon as
+their dependencies allow. No job arrays, no srun / salloc. The job runs with the folder and
+environment of its ``sbatch``.
 
 The server does all the work: it keeps the jobs in a database of their own (``<job folder>/fakeslurm.db``
 for a local cluster, ``$BUJANG_FAKE_SLURM_DB`` for ``bujang slurm serve``), and a scheduler thread starts
@@ -53,6 +55,25 @@ running after logout.
    bujang service serve --fake-slurm              # bujang.service: `bujang serve` with the given options
    bujang service slurm --add-to-path             # bujang-fakeslurm.service on :8001, its shims, and PATH in ~/.bashrc
    journalctl --user -u bujang-fakeslurm -f
+
+Jobs at a time, and an idle command
+-----------------------------------
+
+The machine runs ``--max-running`` jobs at a time (``$BUJANG_FAKE_SLURM_MAX_RUNNING``, 1 by default,
+0 for no limit). An idle command can use the machine while it has no job, a vLLM inference server
+for example: it starts after ``--idle-delay`` seconds without a job (60, so that the steps of a
+pipeline do not restart it between them), and a job that wants to start first stops it: SIGTERM to
+its process group, SIGKILL after ``--idle-grace`` seconds (60). The job waits until it is gone, so
+it has the GPUs. The idle command runs with ``bash -c`` in the server's environment; its output is in
+``<database>.spool/idle.log``. A server stopping stops it too, and a server that died is found again
+by the next one (``idle.pid``).
+
+.. code-block:: bash
+
+   bujang service slurm --add-to-path --idle-command 'vllm serve Qwen/Qwen3-8B --port 8000'
+   # or, for bujang serve --fake-slurm: the same settings as environment variables
+   export BUJANG_FAKE_SLURM_IDLE_COMMAND='vllm serve Qwen/Qwen3-8B --port 8000'
+   export BUJANG_FAKE_SLURM_IDLE_DELAY=120 BUJANG_FAKE_SLURM_IDLE_GRACE=60
 
 Another machine running the fake Slurm
 --------------------------------------

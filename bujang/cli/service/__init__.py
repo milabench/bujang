@@ -5,6 +5,7 @@
     bujang service serve --print                       # show the unit, change nothing
     bujang service slurm --uninstall                   # stop, disable and remove it (and the PATH line)
     bujang service update                              # upgrade bujang from PyPI, restart the running units
+    bujang service rebuild                             # a source checkout: build its UI, restart the units
     bujang service auto-update                         # a daily timer running `bujang service update`
     bujang service status                              # versions and the state of the units
 
@@ -35,7 +36,7 @@ class Service(ParentCommand):
     @classmethod
     def execute(cls, args):
         if vars(args).get(cls.command_field()) is None:
-            print("usage: bujang service {serve,slurm,update,auto-update,status} ...", file=sys.stderr)
+            print("usage: bujang service {serve,slurm,update,rebuild,auto-update,status} ...", file=sys.stderr)
             return 1
         return super().execute(args)
 

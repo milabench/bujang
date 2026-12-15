@@ -41,7 +41,7 @@ import { JobImportantStar } from './JobMarks';
 import { AgentBadge } from './AgentActivityView';
 import { COMPACT_ROWS, NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
 import type { AgentTag, PersitedJobInfo, SlurmJob } from '../types';
-import { statusPalette } from '../jobStatus';
+import { statusPalette, statusRank } from '../jobStatus';
 
 /** One row of the jobs table: a job in squeue, a job folder, or both (same jr job id) */
 export interface JobRow {
@@ -66,7 +66,17 @@ export interface JobRow {
     pipeline?: { run_id: string; name: string } | null;
     /** seconds since the job folder last changed */
     freshness: number | null;
+    /** epoch seconds; null when unknown. squeue's start/end of a pending/running job are forecasts: see runtimeOf */
+    submitted: number | null;
+    started: number | null;
+    ended: number | null;
 }
+
+/** a slurm time (epoch seconds): 0 or unset means none */
+const epoch = (v: { number?: number; set?: boolean } | number | null | undefined): number | null => {
+    const n = typeof v === 'number' ? v : v && v.set !== false ? v.number : undefined;
+    return n && n > 0 ? n : null;
+};
 
 /** squeue reasons of a held job (submitted with --hold, waits for `scontrol release`) */
 const HELD_REASONS = ['JobHeldUser', 'JobHeldAdmin'];
@@ -98,6 +108,9 @@ export const fromActive = (job: SlurmJob): JobRow => {
         groups: [],
         pipeline: null,
         freshness: null,
+        submitted: epoch(job.submit_time),
+        started: epoch(job.start_time),
+        ended: epoch(job.end_time),
     };
 };
 
@@ -134,6 +147,9 @@ export const fromPersisted = (p: PersitedJobInfo): JobRow => {
         groups: p.groups || [],
         pipeline: p.pipeline,
         freshness: p.freshness,
+        submitted: epoch(acc?.time?.submission) ?? epoch(job.submit_time),
+        started: epoch(acc?.time?.start) ?? epoch(job.start_time),
+        ended: epoch(acc?.time?.end) ?? epoch(job.end_time),
     };
 };
 
@@ -154,6 +170,10 @@ export const mergeRows = (active: SlurmJob[], persisted: PersitedJobInfo[]): Job
                 jobId: row.jobId,
                 status: row.status,
                 agent: row.agent ?? folder.agent,
+                // squeue's times are live; the folder's when squeue has none
+                submitted: row.submitted ?? folder.submitted,
+                started: row.started ?? folder.started,
+                ended: row.ended,
             });
         } else {
             live.push(row);
@@ -224,9 +244,40 @@ const formatAge = (seconds: number) => {
     return `${minutes}m ago`;
 };
 
+const WAITING = ['pending', 'pd', 'held', 'configuring', 'cf'];
+const isWaiting = (status: string) => WAITING.includes(status.toLowerCase());
+
+/** seconds the job ran so far: up to now while it runs, 0 before it starts (pending, held, cancelled while waiting) */
+const runtimeOf = (r: JobRow): number | null => {
+    // a pending job's start_time (squeue) is slurm's estimate of when it will start, not a start
+    if (r.started === null || isWaiting(r.status)) return 0;
+    const now = Date.now() / 1000;
+    // a running job's end_time (squeue, and the submission snapshot) is its start + time limit, a forecast:
+    // only a finished job's end is an end
+    const end = isFinal(r.status) ? r.ended : now;
+    return end === null ? null : Math.max(0, Math.min(end, now) - r.started);
+};
+
+const formatDuration = (seconds: number) => {
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${minutes}m`;
+    if (minutes > 0) return `${minutes}m ${Math.floor(seconds % 60)}s`;
+    return `${Math.floor(seconds)}s`;
+};
+
+const pad = (n: number) => String(n).padStart(2, '0');
+/** MM-DD HH:MM in local time (the year on hover) */
+const formatSubmit = (seconds: number) => {
+    const d = new Date(seconds * 1000);
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
 // --- header: filters | sort ----------------------------------------------------------------------
 
-type ColumnId = 'jobId' | 'pipeline' | 'name' | 'status' | 'cluster' | 'partition' | 'user' | 'time';
+type ColumnId = 'jobId' | 'pipeline' | 'name' | 'status' | 'cluster' | 'partition' | 'user' | 'submitted' | 'runtime' | 'time';
 
 interface Column {
     id: ColumnId;
@@ -302,12 +353,15 @@ const COLUMNS: Column[] = [
         filter: 'values',
         choices: JOB_STATES,
         text: (r) => r.status,
-        sort: (r) => r.status,
+        // by kind (running, waiting, failed, cancelled, completed), then by name inside a kind
+        sort: (r) => `${statusRank(r.status)} ${r.status}`,
     },
     { id: 'cluster', label: 'Cluster', filter: 'values', text: (r) => r.cluster, sort: (r) => r.cluster },
     { id: 'partition', label: 'Partition', filter: 'values', text: (r) => r.partition, sort: (r) => r.partition, hideBelow: SMALL_SCREEN },
     { id: 'user', label: 'User', filter: 'text', text: (r) => r.user, sort: (r) => r.user, hideBelow: SMALL_SCREEN },
-    { id: 'time', label: 'Time', filter: null, text: (r) => r.timeLimit, sort: (r) => r.timeLimitMin, hideBelow: SMALL_SCREEN },
+    { id: 'submitted', label: 'Submitted', filter: null, text: (r) => (r.submitted ? formatSubmit(r.submitted) : ''), sort: (r) => r.submitted },
+    { id: 'runtime', label: 'Runtime', filter: null, text: (r) => { const t = runtimeOf(r); return t === null ? '' : formatDuration(t); }, sort: runtimeOf },
+    { id: 'time', label: 'Limit', filter: null, text: (r) => r.timeLimit, sort: (r) => r.timeLimitMin, hideBelow: SMALL_SCREEN },
 ];
 
 type Sort = { column: ColumnId; dir: 'asc' | 'desc' } | null;
@@ -790,6 +844,14 @@ const JobRowView: React.FC<{
         <Table.Cell hideBelow={SMALL_SCREEN}>
             <ClipText text={row.user} maxW={CLIP.short} color="var(--color-text)" />
         </Table.Cell>
+        <Table.Cell>
+            <Text color="var(--color-text)" whiteSpace="nowrap" title={row.submitted ? new Date(row.submitted * 1000).toLocaleString() : undefined}>
+                {row.submitted ? formatSubmit(row.submitted) : '-'}
+            </Text>
+        </Table.Cell>
+        <Table.Cell>
+            <RuntimeText row={row} />
+        </Table.Cell>
         <Table.Cell hideBelow={SMALL_SCREEN}>
             <Text color="var(--color-text)">{row.timeLimit}</Text>
         </Table.Cell>
@@ -820,3 +882,21 @@ const JobRowView: React.FC<{
         </Table.Cell>
     </Table.Row>
 );
+
+/** the runtime of a job; a running one ticks every 30 s */
+const RuntimeText: React.FC<{ row: JobRow }> = ({ row }) => {
+    const ticking = row.started !== null && !isFinal(row.status) && !isWaiting(row.status);
+    const [, tick] = React.useState(0);
+    React.useEffect(() => {
+        if (!ticking) return;
+        const id = window.setInterval(() => tick((n) => n + 1), 30_000);
+        return () => window.clearInterval(id);
+    }, [ticking]);
+    const seconds = runtimeOf(row);
+    const title = row.started && !isWaiting(row.status) ? `Started ${new Date(row.started * 1000).toLocaleString()}` : undefined;
+    return (
+        <Text color="var(--color-text)" whiteSpace="nowrap" title={title}>
+            {seconds === null ? '-' : formatDuration(seconds)}
+        </Text>
+    );
+};

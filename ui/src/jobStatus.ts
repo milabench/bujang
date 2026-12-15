@@ -31,3 +31,25 @@ export const statusPalette = (status?: string | null): string => {
     const upper = (status ?? '').toUpperCase().trim();
     return PALETTE[SHORT[upper] ?? upper] ?? 'gray';
 };
+
+/**
+ * The order of the states when the jobs are sorted by status: what needs attention first (running, then
+ * waiting), then what ended badly, then what was cancelled, then what completed. Unknown states before completed.
+ */
+const RANK: Record<string, number> = {
+    RUNNING: 0, COMPLETING: 0, CONFIGURING: 0,
+    PENDING: 1, STARTING: 1, SUBMITTED: 1,
+    HELD: 2, REQUEUED: 2, SUSPENDED: 2,
+    FAILED: 3, NODE_FAIL: 3, BOOT_FAIL: 3, OUT_OF_MEMORY: 3, DEPENDENCY_FAILED: 3, LOST: 3,
+    TIMEOUT: 3, DEADLINE: 3, PREEMPTED: 3,
+    CANCELLED: 4,
+    COMPLETED: 6,
+};
+const UNKNOWN_RANK = 5;
+
+export const statusRank = (status?: string | null): number => {
+    const upper = (status ?? '').toUpperCase().trim();
+    // sacct writes "CANCELLED by 1234"
+    const state = SHORT[upper] ?? upper.split(/\s/)[0];
+    return RANK[state] ?? UNKNOWN_RANK;
+};

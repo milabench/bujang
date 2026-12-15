@@ -8,9 +8,10 @@ their dependencies and hold allow it, watches them, enforces their time limit an
 ended. The sbatch, squeue, ... of the local shell are shims (bujang.fakeslurm_shim) that send the
 command line to the fake slurm API (bujang.server.fakeslurm_api), which calls ``FakeSlurm.execute``.
 
-A job is ``sh -c 'bash <script> <args>; echo $? > <rc file>'`` in a session of its own: when the
-server restarts, the new one finds the running jobs by their pid and their exit code in the rc file;
-the pending ones are in the database.
+A job is ``sh -c 'bash <script> <args>; echo $? > <rc file>'`` in a session of its own (on Windows: the
+interpreter of its ``#!`` line, see bujang.server.fakeslurm_exec.windows): when
+the server restarts, the new one finds the running jobs by their pid and their exit code in the rc
+file; the pending ones are in the database.
 
 Supported: the options bujang and most scripts use (#SBATCH lines too), ``--dependency`` (afterok,
 afterany, afternotok, after; ``,`` = and), ``--hold`` / ``scontrol release``, ``--time`` (TIMEOUT),
@@ -28,6 +29,7 @@ after `idle_grace` seconds) before the next job starts, which waits for it to be
 from __future__ import annotations
 
 import getpass
+import glob
 import json
 import logging
 import os
@@ -44,6 +46,7 @@ from sqlalchemy import Column, Index, Integer, MetaData, Table, Text, select
 from sqlalchemy.engine import Engine
 
 from . import migration
+from .fakeslurm_exec import Executor, LaunchError, default_executor, posix
 from .state import read_options, sqlite_engine
 
 log = logging.getLogger("bujang")
@@ -79,9 +82,6 @@ def _env_number(name: str, default, kind=float):
         log.warning("fakeslurm: $%s=%r is not a number, using %s", name, value, default)
         return default
 
-# the job: its script and arguments, its exit code written to the rc file (kept when the server dies)
-_JOB_SHELL = 'rc=$1; shift; bash "$@"; code=$?; echo $code > "$rc"; exit $code'
-
 
 class SlurmError(Exception):
     """An error a slurm command reports on stderr (exit code 1)"""
@@ -101,64 +101,12 @@ def default_database() -> str:
     return os.path.abspath(os.path.expanduser(path))
 
 
-def _alive(pid) -> bool:
-    if not pid:
-        return False
+def _signal_name(signum) -> str:
     try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    # a zombie (exited, not reaped yet) is not running
-    try:
-        with open(f"/proc/{int(pid)}/stat") as fp:
-            return fp.read().rpartition(")")[2].split()[0] != "Z"
-    except FileNotFoundError:
-        if os.path.isdir("/proc"):
-            return True
-    except (OSError, IndexError):
-        return True
-    # no /proc (macOS): ask ps for the state
-    try:
-        out = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
-        return not out.stdout.strip().startswith("Z")
-    except (OSError, subprocess.SubprocessError):
-        return True
-
-
-def _kill(pgid, grace=5.0):
-    """SIGTERM the job's process group, SIGKILL after `grace` seconds"""
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        return
-    end = time.time() + grace
-    while time.time() < end:
-        try:
-            os.killpg(pgid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.1)
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-
-
-def _group_alive(pgid) -> bool:
-    try:
-        os.killpg(int(pgid), 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _kill_soon(pgid):
-    """_kill without waiting: the scheduler records the end"""
-    threading.Thread(target=_kill, args=(pgid,), daemon=True, name=f"fakeslurm-kill-{pgid}").start()
+        return signal.Signals(signum).name
+    except ValueError:
+        # a number this OS has no name for (Windows knows only a few)
+        return f"SIG{signum}"
 
 
 def _ids(values) -> list[str]:
@@ -179,7 +127,9 @@ def _occupies(job) -> bool:
 
 
 class IdleTask:
-    """A command the machine runs while it has no job (a vLLM server, ...): ``update(busy)`` each round
+    """POSIX only (bujang.server.fakeslurm_exec.posix).
+
+    A command the machine runs while it has no job (a vLLM server, ...): ``update(busy)`` each round
     of the scheduler starts it after `delay` seconds without a job, and stops it when a job wants the
     machine (SIGTERM to its process group, SIGKILL after `grace` seconds). Its pid is in
     <spool>/idle.pid (a next server finds it), its output in <spool>/idle.log."""
@@ -207,7 +157,7 @@ class IdleTask:
         if self._proc is not None and self._proc.poll() is not None:
             self._proc = None
         pid = self.pid()
-        return bool(pid) and _group_alive(pid)
+        return bool(pid) and posix.group_alive(pid)
 
     def update(self, busy: bool, now: float | None = None) -> bool:
         """`busy`: a job runs or wants to start. True while the idle command is still there (the
@@ -236,7 +186,7 @@ class IdleTask:
         pid = self.pid() if self.alive() else None
         if pid:
             log.info("fakeslurm: stopping the idle command (pid %s)", pid)
-            _kill(pid, self.grace)
+            posix.kill(pid, self.grace)
         if self._proc is not None:
             try:
                 self._proc.wait(1)
@@ -500,7 +450,7 @@ def _exit(job):
         "return_code": _number(rc),
         "signal": {
             "id": _number(job.get("signal")),
-            "name": signal.Signals(job["signal"]).name if job.get("signal") else "",
+            "name": _signal_name(job["signal"]) if job.get("signal") else "",
         },
     }
 
@@ -714,11 +664,14 @@ class FakeSlurm:
         idle_command: str | None = None,
         idle_delay: float | None = None,
         idle_grace: float | None = None,
+        executor: Executor | None = None,
     ):
         """`max_running`: jobs running at a time (0: no limit), $BUJANG_FAKE_SLURM_MAX_RUNNING or 1.
         `idle_command`: run while there is no job ($BUJANG_FAKE_SLURM_IDLE_COMMAND), started after
         `idle_delay` seconds without a job ($BUJANG_FAKE_SLURM_IDLE_DELAY, 60), killed `idle_grace`
-        seconds after its SIGTERM ($BUJANG_FAKE_SLURM_IDLE_GRACE, 60)."""
+        seconds after its SIGTERM ($BUJANG_FAKE_SLURM_IDLE_GRACE, 60); POSIX only.
+        `executor`: how the jobs start and stop on this OS (bujang.server.fakeslurm_exec)."""
+        self.executor = executor or default_executor()
         self.database = os.path.abspath(os.path.expanduser(database or default_database()))
         self.spool = os.path.splitext(self.database)[0] + ".spool"
         self.poll = POLL if poll is None else poll
@@ -729,6 +682,9 @@ class FakeSlurm:
             idle_command = os.environ.get("BUJANG_FAKE_SLURM_IDLE_COMMAND", "")
         self.idle: IdleTask | None = None
         if idle_command.strip():
+            if self.executor.name != "posix":
+                # process groups, bash -c, SIGTERM: no Windows version yet
+                raise SystemExit("fakeslurm: the idle command ($BUJANG_FAKE_SLURM_IDLE_COMMAND) is POSIX only")
             self.idle = IdleTask(
                 idle_command,
                 self.spool,
@@ -889,8 +845,10 @@ class FakeSlurm:
         cwd = os.path.abspath(cwd)
         if opts.get("wrap") not in (None, True):
             text = f"#!/bin/bash\n{opts['wrap']}\n"
+            wrapped = True
             script_path, script_args = None, []
         elif rest:
+            wrapped = False
             script_path = os.path.abspath(os.path.join(caller_cwd, os.path.expanduser(rest[0])))
             script_args = rest[1:]
             try:
@@ -901,7 +859,7 @@ class FakeSlurm:
         elif stdin is None:
             raise NeedsStdin("Batch job submission failed: no script")
         elif stdin:
-            text, script_path, script_args = stdin, None, []
+            text, script_path, script_args, wrapped = stdin, None, [], False
         else:
             raise SlurmError("Batch job submission failed: no script")
 
@@ -932,6 +890,8 @@ class FakeSlurm:
                 "script_text": text,
                 "script_path": script_path,
                 "args": script_args,
+                # a --wrap command: on Windows without bash, cmd.exe runs it
+                "wrapped": wrapped,
                 "environment": dict(os.environ if env is None else env),
                 "output": text_option("output", "slurm-%j.out"),
                 "error": text_option("error"),
@@ -984,7 +944,7 @@ class FakeSlurm:
                 job.update(state="CANCELLED", reason="None", end_time=time.time())
                 self.save(job)
             if was_running and job.get("pid"):
-                _kill_soon(job["pid"])
+                self._kill_soon(job)
         return ""
 
     def scontrol(self, argv: list[str]) -> str:
@@ -1235,8 +1195,15 @@ class FakeSlurm:
         return ready
 
     def _files(self, job_id) -> tuple[str, str]:
-        """(script, rc file) of a job, in the spool folder"""
+        """(script, rc file) of a job, in the spool folder (the script's suffix is the executor's: .sh, .ps1, ...)"""
         return os.path.join(self.spool, f"{job_id}.sh"), os.path.join(self.spool, f"{job_id}.rc")
+
+    def _stop_file(self, job_id) -> str:
+        """Created to stop a job politely (Windows: the runner sends it a Ctrl-Break)"""
+        return os.path.join(self.spool, f"{job_id}.stop")
+
+    def _kill_soon(self, job):
+        self.executor.kill_soon(job["pid"], self._stop_file(job["job_id"]))
 
     def _launch(self, job_id: int) -> bool:
         """Start the job: False when it no longer may, or the machine has no room (counted in the
@@ -1276,31 +1243,30 @@ class FakeSlurm:
         if job["time_limit"] is not None:
             env["SLURM_JOB_END_TIME"] = str(int(job["start_time"] + job["time_limit"]))
 
-        script, rc_file = self._files(job_id)
+        _, rc_file = self._files(job_id)
+        base = os.path.join(self.spool, str(job_id))
         try:
             os.makedirs(self.spool, exist_ok=True)
-            with open(script, "w") as fp:
-                fp.write(job["script_text"])
-            if os.path.exists(rc_file):
-                os.unlink(rc_file)
+            for path in (rc_file, self._stop_file(job_id)):
+                if os.path.exists(path):
+                    os.unlink(path)
             os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
             os.makedirs(os.path.dirname(err) or ".", exist_ok=True)
             with open(out, mode) as fout:
                 ferr = fout if err == out else open(err, mode)
                 try:
-                    proc = subprocess.Popen(
-                        ["sh", "-c", _JOB_SHELL, "fakeslurm-job", rc_file, script, *job["args"]],
-                        cwd=job["cwd"],
-                        env=env,
-                        stdin=subprocess.DEVNULL,
-                        stdout=fout,
-                        stderr=ferr,
-                        start_new_session=True,
-                    )
+                    try:
+                        proc = self.executor.launch(
+                            job, base, rc_file, self._stop_file(job_id), env=env, stdout=fout, stderr=ferr
+                        )
+                    except LaunchError as exc:
+                        # where the user looks: the job's error file
+                        ferr.write(f"fakeslurm: job {job_id} cannot start: {exc}\n")
+                        raise
                 finally:
                     if ferr is not fout:
                         ferr.close()
-        except OSError as exc:
+        except (OSError, LaunchError) as exc:
             log.warning("fakeslurm: could not start job %s: %s", job_id, exc)
             self.update(job_id, state="FAILED", reason="LaunchFailed", end_time=time.time(), exit_code=1)
             self._cleanup(job_id)
@@ -1324,7 +1290,7 @@ class FakeSlurm:
             if time.time() - (job.get("start_time") or 0) > _START_GRACE:
                 self._finish(job_id, None)
             return
-        elif not _alive(job["pid"]):
+        elif not self.executor.alive(job["pid"], since=job.get("start_time")):
             # started by another server: its exit code is in the rc file
             self._finish(job_id, self._read_rc(job_id))
             return
@@ -1333,7 +1299,7 @@ class FakeSlurm:
         if job["state"] == RUNNING and limit is not None and time.time() > job["start_time"] + limit:
             if not job.get("timed_out"):
                 self.update(job_id, timed_out=True)
-                _kill_soon(job["pid"])
+                self._kill_soon(job)
 
     def _read_rc(self, job_id) -> int | None:
         try:
@@ -1350,7 +1316,12 @@ class FakeSlurm:
                 return
             signum = None
             if rc is None:
-                if job["state"] not in FINAL:
+                # killed before it wrote its exit code: at its time limit, or the node failed
+                if job["state"] in FINAL:
+                    pass
+                elif job.get("timed_out"):
+                    job.update(state="TIMEOUT", reason="TimeLimit")
+                else:
                     job.update(state="NODE_FAIL", reason="NodeDown")
                 exit_code = 1
             else:
@@ -1358,8 +1329,8 @@ class FakeSlurm:
                     signum, exit_code = -rc, 128 - rc
                 else:
                     exit_code = rc
-                    # `$?` of the shell for a script killed by a signal
-                    if rc > 128 and rc - 128 < signal.NSIG:
+                    # `$?` of the shell for a script killed by a signal (on Windows, a code is a code)
+                    if self.executor.name == "posix" and rc > 128 and rc - 128 < signal.NSIG:
                         signum = rc - 128
                 if job["state"] in FINAL:
                     pass
@@ -1376,7 +1347,8 @@ class FakeSlurm:
         self._cleanup(job_id)
 
     def _cleanup(self, job_id):
-        for path in self._files(job_id):
+        # <id>.sh / .ps1 / .cmd / ..., <id>.rc, <id>.stop (not <id>0.sh: the dot comes right after the id)
+        for path in glob.glob(os.path.join(glob.escape(self.spool), f"{job_id}.*")):
             try:
                 os.unlink(path)
             except OSError:

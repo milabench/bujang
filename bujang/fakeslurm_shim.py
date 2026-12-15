@@ -79,6 +79,24 @@ exec {python} -I {module} {command} "$@"
 """
 
 
+# Windows (cmd.exe, PowerShell): sbatch.cmd, ... next to the sh shims (Git Bash runs those)
+CMD_SHIM = """@echo off
+rem bujang fake slurm ({command}): sent to the fake slurm server (%BUJANG_FAKE_SLURM_URL%)
+setlocal
+if not defined BUJANG_FAKE_SLURM_URL set "BUJANG_FAKE_SLURM_URL={url}"
+"{python}" -I "{module}" {command} %*
+exit /b %ERRORLEVEL%
+"""
+
+
+def _console_python(executable: str) -> str:
+    """python.exe next to pythonw.exe (a service runs pythonw): the shims print to a console"""
+    folder, base = os.path.split(executable)
+    if base.lower() == "pythonw.exe" and os.path.exists(os.path.join(folder, "python.exe")):
+        return os.path.join(folder, "python.exe")
+    return executable
+
+
 def default_shims_folder() -> str:
     """Where bujang writes the shims of its local clusters: the user cache, out of the job folder"""
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
@@ -92,24 +110,33 @@ def write_shims(folder: str | None = None, url: str | None = None, python: str |
     """
     folder = os.path.abspath(os.path.expanduser(folder or default_shims_folder()))
     os.makedirs(folder, exist_ok=True)
+    python = _console_python(python or sys.executable)
+    module = os.path.abspath(__file__)
     for command in COMMANDS:
-        path = os.path.join(folder, command)
         text = SHIM.format(
             command=command,
             url=url or DEFAULT_URL,
-            python=shlex.quote(python or sys.executable),
-            module=shlex.quote(os.path.abspath(__file__)),
+            python=shlex.quote(python),
+            module=shlex.quote(module),
         )
-        try:
-            with open(path) as fp:
-                if fp.read() == text:
-                    continue
-        except OSError:
-            pass
-        with open(path, "w") as fp:
-            fp.write(text)
-        os.chmod(path, 0o755)
+        _write(os.path.join(folder, command), text, "\n")
+        if os.name == "nt":
+            text = CMD_SHIM.format(command=command, url=url or DEFAULT_URL, python=python, module=module)
+            _write(os.path.join(folder, f"{command}.cmd"), text, "\r\n")
     return folder
+
+
+def _write(path: str, text: str, newline: str):
+    """`text` with these line endings, unless the file has it already"""
+    try:
+        with open(path, newline="") as fp:
+            if fp.read() == text.replace("\n", newline):
+                return
+    except OSError:
+        pass
+    with open(path, "w", newline=newline) as fp:
+        fp.write(text)
+    os.chmod(path, 0o755)
 
 
 if __name__ == "__main__":

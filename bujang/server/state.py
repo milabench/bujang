@@ -1045,6 +1045,11 @@ def _alive(pid: int) -> bool:
     """The process `pid` runs (on this machine: the processes sharing state.db are local)"""
     if pid == os.getpid():
         return True
+    if os.name == "nt":
+        # os.kill(pid, 0) terminates the process on Windows
+        from .fakeslurm_exec.windows import process_running
+
+        return process_running(pid)
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:

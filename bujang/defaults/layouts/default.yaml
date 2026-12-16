@@ -57,6 +57,21 @@ panels:
       height: 60
       autosize: {type: fit-x, contains: padding}
 
+  - id: health
+    kind: health
+    title: Run Health
+    only_with_metrics: true
+
+  - kind: section
+    title: Visuals
+    subtitle: Periodic model previews & extreme examples
+
+  - id: auto_previews
+    kind: auto-previews
+
+  - kind: section
+    title: Convergence & Metrics
+
   - kind: columns
     columns:
       - - id: loss
@@ -139,6 +154,15 @@ panels:
   - id: events
     kind: events
 
+  - id: auto_lr_loss
+    kind: auto-lr-loss
+
+  - id: auto_loss_breakdown
+    kind: auto-loss-breakdown
+
+  - kind: section
+    title: Hardware & Utilization
+
   - kind: columns
     columns:
       - - id: gpu
@@ -212,6 +236,107 @@ panels:
                   color: {datum: total}
             width: container
             height: 320
+            autosize: {type: fit-x, contains: padding}
+
+  # Flame-style hierarchical timing breakdown (bujang.instrumentation.Timer or plugin timing events)
+  - kind: section
+    title: Speed & Bottlenecks
+    subtitle: Hierarchical step timing & per-call latency
+
+  - kind: columns
+    widths: [2, 1]
+    columns:
+      - - id: timing_gantt
+          kind: chart
+          title: Timing Gantt (cumulative s)
+          needs: {timing: [start, end, lane, avg_ms]}
+          event: timing
+          spec:
+            $schema: https://vega.github.io/schema/vega-lite/v5.json
+            data: {name: rows}
+            transform:
+              - filter: isValid(datum.lane) && isValid(datum.start) && isValid(datum.end)
+              - joinaggregate: [{op: max, field: snapshot_id, as: _max_snap}]
+              - filter: "!isValid(datum.snapshot_id) || datum.snapshot_id === datum._max_snap"
+              - calculate: >-
+                  datum.depth === 0 ? 'L0 · loop' :
+                  datum.depth === 1 ? 'L1 · stage' :
+                  datum.depth === 2 ? 'L2 · detail' : 'L' + datum.depth
+                as: gantt_lane
+              - calculate: (datum.start + datum.end) / 2
+                as: mid
+              - calculate: "datum.pct >= 5 ? datum.name + ' (' + format(datum.pct, '.0f') + '%)' : ''"
+                as: bar_label
+            layer:
+              - mark: {type: bar, clip: true, cornerRadius: 3, stroke: "#111827", strokeWidth: 1, strokeOpacity: 0.65, tooltip: true}
+                encoding:
+                  x: {field: start, type: quantitative, title: cumulative seconds, scale: {zero: true}}
+                  x2: {field: end}
+                  "y":
+                    field: gantt_lane
+                    type: nominal
+                    title: null
+                    sort: {field: depth, op: min, order: ascending}
+                  color:
+                    field: name
+                    type: nominal
+                    title: null
+                    legend: {orient: bottom, columns: 4, labelLimit: 160}
+                  tooltip:
+                    - {field: path, title: path}
+                    - {field: avg_ms, title: avg (ms), format: .2f}
+                    - {field: min_ms, title: min (ms), format: .2f}
+                    - {field: max_ms, title: max (ms), format: .2f}
+                    - {field: count, title: calls}
+                    - {field: seconds, title: total (s), format: .2f}
+                    - {field: pct, title: "% of run", format: .1f}
+              - mark: {type: text, align: center, baseline: middle, fontSize: 11, fontWeight: bold, color: "#ffffff", clip: true}
+                encoding:
+                  x: {field: mid, type: quantitative}
+                  "y":
+                    field: gantt_lane
+                    type: nominal
+                    sort: {field: depth, op: min, order: ascending}
+                  text: {field: bar_label}
+            width: container
+            height: {step: 40}
+            autosize: {type: fit-x, contains: padding}
+
+      - - id: timing_speed
+          kind: chart
+          title: Speed (avg ms / call)
+          needs: {timing: [lane, avg_ms]}
+          event: timing
+          spec:
+            $schema: https://vega.github.io/schema/vega-lite/v5.json
+            data: {name: rows}
+            transform:
+              - filter: isValid(datum.lane) && isValid(datum.avg_ms)
+              - joinaggregate: [{op: max, field: snapshot_id, as: _max_snap}]
+              - filter: "!isValid(datum.snapshot_id) || datum.snapshot_id === datum._max_snap"
+            mark: {type: bar, cornerRadiusEnd: 2, tooltip: true}
+            encoding:
+              x:
+                field: avg_ms
+                type: quantitative
+                title: avg ms / call (symlog)
+                scale: {type: symlog, constant: 10, zero: true}
+              "y":
+                field: lane
+                type: nominal
+                title: null
+                sort: {field: order, op: min, order: ascending}
+                axis: {labelLimit: 180}
+              color: {field: name, type: nominal, legend: null}
+              tooltip:
+                - {field: path, title: path}
+                - {field: avg_ms, title: avg (ms), format: .2f}
+                - {field: min_ms, title: min (ms), format: .2f}
+                - {field: max_ms, title: max (ms), format: .2f}
+                - {field: sd_ms, title: sd (ms), format: .2f}
+                - {field: count, title: calls}
+            width: container
+            height: {step: 22}
             autosize: {type: fit-x, contains: padding}
 
   # the Gantt chart next to what each of its lanes takes
@@ -294,6 +419,9 @@ panels:
           needs: {span: [start, end, seconds, name]}
           metrics: [{event: span, field: seconds, by: "task,name,worker"}]
           show: [total, busy, count, mean, p95, max]
+
+  - kind: section
+    title: Logs & Artifacts
 
   - kind: columns
     columns:

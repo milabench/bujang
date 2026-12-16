@@ -28,10 +28,13 @@ Events (times in epoch seconds, durations in seconds):
 
 from __future__ import annotations
 
+import math
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -126,6 +129,7 @@ class TimedIterator:
         batch_size_fn: Callable[[Any], int] | None = None,
         task: str = "train",
         max_spans: int | None = 2000,
+        timer: Timer | None = None,
     ):
         self.loader = loader
         self.event_fn = event_fn or default_event()
@@ -139,6 +143,7 @@ class TimedIterator:
         self.batch_size_fn = batch_size_fn
         self.task = task
         self.max_spans = max_spans
+        self.timer = timer
 
         self.created = time.time()
         self.batch_id = 0
@@ -263,6 +268,8 @@ class TimedIterator:
 
         if init is not None:
             self._span(INIT, *init)
+            if self.timer is not None:
+                self.timer.record(INIT, init[1] - init[0])
         for batch, size in zip(batches, sizes):
             batch.end.synchronize()
             previous, start, end = wall(batch.previous), wall(batch.start), wall(batch.end)
@@ -277,10 +284,16 @@ class TimedIterator:
                 start=previous,
                 end=end,
             )
+            if self.timer is not None:
+                if batch.wait is not None:
+                    self.timer.record(NEXT, batch.wait[1] - batch.wait[0])
+                self.timer.record(BODY, max(0.0, end - start))
             if self.max_spans is None or batch.id < self.max_spans:
                 if batch.wait is not None:
                     self._span(NEXT, *batch.wait, batch=batch.id)
                 self._span(BODY, start, end, batch=batch.id)
+        if self.timer is not None:
+            self.timer.flush()
 
     def _timing(self, batches: list[_Batch]) -> None:
         """The ``timing`` event of this rank for the pass that ends (CPU clock only)"""
@@ -358,3 +371,242 @@ class TimedDataset:
                 items=len(samples),
             )
         return samples
+
+
+@dataclass
+class _TimerNode:
+    id: int
+    name: str
+    parent_id: int | None
+    drop_obs: int = 0
+    seen: int = 0
+    count: int = 0
+    mean: float = 0.0
+    m2: float = 0.0
+    min_s: float = math.inf
+    max_s: float = 0.0
+    last_s: float = 0.0
+
+    def observe(self, seconds: float) -> None:
+        val = max(0.0, float(seconds))
+        self.seen += 1
+        self.last_s = val
+        if self.seen <= self.drop_obs:
+            return
+        self.count += 1
+        delta = val - self.mean
+        self.mean += delta / self.count
+        self.m2 += delta * (val - self.mean)
+        if val < self.min_s:
+            self.min_s = val
+        if val > self.max_s:
+            self.max_s = val
+
+    @property
+    def avg_s(self) -> float:
+        return self.mean if self.count > 0 else self.last_s
+
+    @property
+    def effective_count(self) -> int:
+        return self.count if self.count > 0 else self.seen
+
+    @property
+    def total_s(self) -> float:
+        return self.avg_s * self.effective_count
+
+    @property
+    def sd_s(self) -> float:
+        if self.count < 2:
+            return 0.0
+        return math.sqrt(max(0.0, self.m2 / (self.count - 1)))
+
+
+class Timer:
+    """Hierarchical context-manager timer with Welford online stats and flame-chart Gantt export.
+
+    ::
+
+        from bujang.instrumentation import Timer
+
+        timer = Timer()
+        with timer.time("dataloader.work"):
+            with timer.time("forward"):
+                ...
+            with timer.time("backward"):
+                ...
+        timer.flush()
+
+    Nested ``timer.time(...)`` calls build a parent/child tree per thread. ``flush()`` emits
+    ``timing`` events with ``lane``, ``path``, ``root``, ``depth``, ``order``, ``start``, ``end``,
+    ``seconds``, ``avg_ms``, ``min_ms``, ``max_ms``, ``sd_ms``, ``count``, and ``pct`` — directly
+    rendered by bujang's built-in flame-style Timing Gantt and Speed charts.
+    """
+
+    def __init__(
+        self,
+        *,
+        push: Callable[[str, dict], None] = event,
+        drop_obs: int = 2,
+        task: str = "train",
+    ):
+        self.push = push
+        self.drop_obs = max(0, int(drop_obs))
+        self.task = task
+        self._lock = threading.Lock()
+        self._local = threading.local()
+        self._nodes: dict[tuple[int | None, str], _TimerNode] = {}
+        self._by_id: dict[int, _TimerNode] = {}
+        self._children: dict[int | None, list[int]] = {}
+        self._next_id = 1
+        self._flush_seq = 0
+
+    def _stack(self) -> list[int]:
+        st = getattr(self._local, "stack", None)
+        if st is None:
+            st = []
+            self._local.stack = st
+        return st
+
+    def _get_or_create(self, name: str, parent_id: int | None, drop_obs: int | None = None) -> _TimerNode:
+        key = (parent_id, name)
+        with self._lock:
+            node = self._nodes.get(key)
+            if node is None:
+                nid = self._next_id
+                self._next_id += 1
+                node = _TimerNode(
+                    id=nid,
+                    name=name,
+                    parent_id=parent_id,
+                    drop_obs=self.drop_obs if drop_obs is None else max(0, int(drop_obs)),
+                )
+                self._nodes[key] = node
+                self._by_id[nid] = node
+                self._children.setdefault(parent_id, []).append(nid)
+            return node
+
+    def record(self, name: str, seconds: float, *, parent: str | None = None, drop_obs: int | None = None) -> None:
+        """Record a pre-measured duration under the current active scope (or named root `parent`)."""
+        if parent is not None:
+            pnode = self._get_or_create(parent, None, drop_obs=drop_obs)
+            parent_id: int | None = pnode.id
+        else:
+            st = self._stack()
+            parent_id = st[-1] if st else None
+        node = self._get_or_create(name, parent_id, drop_obs=drop_obs)
+        with self._lock:
+            node.observe(seconds)
+
+    @contextmanager
+    def time(self, name: str, *, gpu: bool = False, drop_obs: int | None = None):
+        """Time a block as a child of the currently active ``time()`` block on this thread."""
+        st = self._stack()
+        parent_id = st[-1] if st else None
+        node = self._get_or_create(name, parent_id, drop_obs=drop_obs)
+        if gpu:
+            _sync()
+        began = time.perf_counter()
+        st.append(node.id)
+        try:
+            yield node
+        finally:
+            st.pop()
+            if gpu:
+                _sync()
+            elapsed = time.perf_counter() - began
+            with self._lock:
+                node.observe(elapsed)
+
+    def snapshot(self) -> list[dict]:
+        """Build hierarchical flame-chart waterfall rows for all timed nodes."""
+        with self._lock:
+            nodes = dict(self._by_id)
+            children = {k: list(v) for k, v in self._children.items()}
+
+        roots = [nid for nid in children.get(None, ()) if nid in nodes and nodes[nid].total_s > 0]
+        if not roots:
+            return []
+
+        grand_total = sum(nodes[r].total_s for r in roots) or 1.0
+        rows: list[dict] = []
+        order_idx = 0
+
+        def walk(nid: int, start_s: float, depth: int, prefix: str, root_name: str, parent_name: str) -> None:
+            nonlocal order_idx
+            node = nodes[nid]
+            total_s = node.total_s
+            if total_s <= 0 or node.effective_count <= 0:
+                return
+            end_s = start_s + total_s
+            path = f"{prefix}/{node.name}" if prefix else node.name
+            indent = "\u00a0\u00a0" * depth
+            min_s = node.min_s if math.isfinite(node.min_s) else node.avg_s
+            max_s = node.max_s if node.count > 0 else node.avg_s
+            rows.append(
+                {
+                    "task": self.task,
+                    "name": node.name,
+                    "lane": f"{indent}{node.name}",
+                    "path": path,
+                    "parent": parent_name,
+                    "root": root_name,
+                    "depth": depth,
+                    "order": order_idx,
+                    "start": round(start_s, 4),
+                    "end": round(end_s, 4),
+                    "seconds": round(total_s, 4),
+                    "avg_ms": round(node.avg_s * 1000.0, 3),
+                    "min_ms": round(min_s * 1000.0, 3),
+                    "max_ms": round(max_s * 1000.0, 3),
+                    "sd_ms": round(node.sd_s * 1000.0, 3),
+                    "count": node.effective_count,
+                    "pct": round(100.0 * total_s / grand_total, 1),
+                }
+            )
+            order_idx += 1
+
+            cursor = start_s
+            for cid in children.get(nid, ()):
+                if cid in nodes and nodes[cid].total_s > 0:
+                    walk(cid, cursor, depth + 1, path, root_name, node.name)
+                    cursor += nodes[cid].total_s
+
+        cursor = 0.0
+        for rid in roots:
+            walk(rid, cursor, 0, "", nodes[rid].name, "")
+            cursor += nodes[rid].total_s
+        return rows
+
+    def flush(self) -> list[dict]:
+        """Emit the current timing tree snapshot as ``timing`` events (tagged with ``snapshot_id``)."""
+        rows = self.snapshot()
+        if not rows:
+            return []
+        self._flush_seq += 1
+        seq = self._flush_seq
+        for row in rows:
+            self.push("timing", {**row, "snapshot_id": seq})
+        return rows
+
+
+def progress(
+    current: int,
+    total: int,
+    *,
+    elapsed: float | None = None,
+    task: str = "train",
+    rank: int = 0,
+    push: Callable[[str, dict], None] = event,
+    **extra: Any,
+) -> None:
+    """Emit a ``progress`` event consumed by bujang's built-in Overview progress bar."""
+    payload: dict[str, Any] = {
+        "task": task,
+        "rank": int(rank),
+        "global_current_step": int(current),
+        "global_total_step": int(total),
+    }
+    if elapsed is not None:
+        payload["elapsed"] = round(float(elapsed), 2)
+    payload.update(extra)
+    push("progress", payload)

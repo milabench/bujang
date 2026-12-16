@@ -134,7 +134,7 @@ export function defineBujangExtension<E extends BujangExtension>(extension: E): 
     return extension;
 }
 
-export const BUILTIN_BLOCK_KINDS = ['logs', 'chart', 'artifacts', 'files', 'stats', 'compare', 'columns'] as const;
+export const BUILTIN_BLOCK_KINDS = ['logs', 'chart', 'artifacts', 'files', 'stats', 'compare', 'preview-row', 'preview', 'preview-compare', 'section', 'health', 'columns'] as const;
 
 /** Everything the extensions add, merged: later extensions win on a duplicate id / kind / brand field */
 export interface BujangExtensions {

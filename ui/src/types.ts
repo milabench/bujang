@@ -1136,6 +1136,11 @@ export type StatName = 'total' | 'busy' | 'count' | 'mean' | 'std' | 'min' | 'me
 export type OverviewBlock =
     | { kind: 'artifacts'; title?: string; files?: string }
     | { kind: 'files'; title?: string }
+    | { kind: 'section'; title?: string; subtitle?: string; collapsed?: boolean }
+    | { kind: 'health'; title?: string }
+    | { kind: 'preview-row'; title?: string; step?: number | 'latest'; scale?: number; views?: string[]; glob?: string; folder?: string }
+    | { kind: 'preview'; title?: string; view?: string; viewIndex?: number; step?: number | 'latest'; scale?: number; glob?: string; folder?: string }
+    | { kind: 'preview-compare'; title?: string; view?: string; stepA?: number | 'earliest'; stepB?: number | 'latest'; scale?: number; glob?: string; folder?: string }
     | { kind: 'stats'; title?: string; metrics?: StatsMetric[]; show?: StatName[] }
     /** a row per job: its arguments (`args`: their names; absent: the ones that differ), its state, the `metrics` */
     | { kind: 'compare'; title?: string; metrics?: CompareMetric[]; args?: string[] }

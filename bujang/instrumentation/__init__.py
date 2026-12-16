@@ -6,7 +6,7 @@ Standard library only (``pip install --no-deps bujang``). The GPU monitoring nee
 
 from .logs import EventWriter, JsonlWriter, event, event_writer, setup_events
 from .reader.tail import FolderTail, JsonlTail
-from .timing import TimedDataset, TimedIterator
+from .timing import TimedDataset, TimedIterator, Timer, progress
 
 __all__ = [
     "EventWriter",
@@ -15,7 +15,9 @@ __all__ = [
     "JsonlWriter",
     "TimedDataset",
     "TimedIterator",
+    "Timer",
     "event",
     "event_writer",
+    "progress",
     "setup_events",
 ]

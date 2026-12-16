@@ -11,6 +11,7 @@ import { ChakraProvider, createSystem, defaultConfig, Box, Button, Drawer, Flex,
 import { LuBookOpen, LuBug, LuCircleArrowUp, LuMenu, LuMoon, LuPanelLeftClose, LuPanelLeftOpen, LuSun } from 'react-icons/lu';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { BujangDashboardsNav } from '../components/DashboardsNav';
 import { BujangOrganizerNav } from '../components/OrganizerNav';
 import { BujangProjectsNav } from '../components/ProjectsNav';
 import { Tooltip } from '../components/tooltip';
@@ -298,6 +299,7 @@ function Panel({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onTogg
                 <NavItems collapsed={collapsed} onNavigate={onNavigate} />
                 <VStack align="stretch" gap={4} mt={4}>
                     <BujangProjectsNav collapsed={collapsed} onNavigate={onNavigate} />
+                    <BujangDashboardsNav collapsed={collapsed} onNavigate={onNavigate} />
                     {/* only shown when there are some */}
                     <BujangOrganizerNav organizer="experiments" collapsed={collapsed} onNavigate={onNavigate} />
                     <BujangOrganizerNav organizer="groups" collapsed={collapsed} onNavigate={onNavigate} />

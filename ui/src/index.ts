@@ -11,6 +11,8 @@ export { ScheduledJobsView } from './views/ScheduledJobsView';
 export { ProjectsView } from './views/ProjectsView';
 export { ProjectDetailsView } from './views/ProjectDetailsView';
 export { BujangProjectsNav, useBujangProjects } from './components/ProjectsNav';
+export { BujangDashboardsNav } from './components/DashboardsNav';
+export type { BujangDashboardsNavProps } from './components/DashboardsNav';
 export { BujangOrganizerNav } from './components/OrganizerNav';
 export type { BujangOrganizerNavProps } from './components/OrganizerNav';
 export { OrganizerValuesView, OrganizerValueView } from './views/OrganizerValuesView';

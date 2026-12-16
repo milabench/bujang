@@ -1,5 +1,5 @@
 import type { IconType } from 'react-icons';
-import { LuBot, LuBrush, LuCalendarClock, LuCpu, LuLayoutDashboard, LuList, LuRocket, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
+import { LuBot, LuBrush, LuCalendarClock, LuCpu, LuList, LuRocket, LuSend, LuSettings, LuWorkflow } from 'react-icons/lu';
 
 /** Names of the bujang views. */
 export type BujangView =
@@ -152,7 +152,6 @@ export function bujangNavItems(paths: BujangPaths = createBujangPaths(), options
     const items: BujangNavItem[] = [
         { view: 'setup', label: 'Setup Guide', path: paths.setup(), icon: LuRocket },
         { view: 'jobs', label: 'Jobs', path: paths.jobs(), icon: LuList },
-        { view: 'dashboards', label: 'Dashboards', path: paths.dashboards(), icon: LuLayoutDashboard },
         { view: 'submitJob', label: 'Submit Job', path: paths.submitJob(), icon: LuSend },
         { view: 'scheduled', label: 'Scheduled Jobs', path: paths.scheduled(), icon: LuCalendarClock },
         { view: 'pipelines', label: 'Pipelines', path: paths.pipelines(), icon: LuWorkflow },

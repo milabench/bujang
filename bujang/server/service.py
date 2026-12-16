@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import contextvars
 import dataclasses
+import fnmatch
 import functools
 import json
 import logging
@@ -632,14 +633,14 @@ class Bujang:
 
         def text(name):
             try:
-                with open(os.path.join(meta, name)) as fp:
+                with open(os.path.join(meta, name), encoding="utf-8", errors="replace") as fp:
                     return fp.read().strip() or None
             except OSError:
                 return None
 
         def data(name):
             try:
-                with open(os.path.join(meta, name)) as fp:
+                with open(os.path.join(meta, name), encoding="utf-8", errors="replace") as fp:
                     return json.load(fp)
             except (OSError, ValueError):
                 return None
@@ -1281,8 +1282,19 @@ class Bujang:
         with self.cache_invalidator(jr_job_id, "limiter.json", limit=limit) as r:
             yield r
 
+    def _is_in_place_local(self) -> bool:
+        """True when the current cluster is local and writes directly into the local jobs/ folder."""
+        if not self.current_cluster().is_local:
+            return False
+        try:
+            return os.path.abspath(self.remote_folder()) == os.path.abspath(self.local_folder())
+        except OSError:
+            return False
+
     def clean_remote(self):
         """Remove job directories older than 7 days from the remote folder."""
+        if self._is_in_place_local():
+            return
         try:
             folder = self.remote_folder()
             cmd = f"'find {folder} -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {{}} +'"
@@ -1292,6 +1304,8 @@ class Bujang:
 
     def remove_job_from_remote(self, jr_job_id):
         assert jr_job_id != ""
+        if self._is_in_place_local():
+            return
 
         cmd = f"'rm -rf {self.remote_folder()}/{jr_job_id}'"
         self.remote_command(self.ssh_host(), cmd, timeout=30)
@@ -1328,10 +1342,27 @@ class Bujang:
             return True
         return self.state.claim(f"limit:full:{cluster}", max(0.0, gap - _TIMER_SLACK))
 
+    def _sync_disabled(self) -> bool:
+        """Disable rsync when `rsync` is not installed on this host or remote == local folder."""
+        if shutil.which("rsync") is None:
+            if not getattr(self, "_rsync_missing_logged", False):
+                self._rsync_missing_logged = True
+                log.info("bujang: `rsync` not found on PATH; remote sync disabled on this host")
+            return True
+        if self.current_cluster().is_local:
+            try:
+                if os.path.abspath(self.remote_folder()) == os.path.abspath(self.local_folder()):
+                    return True
+            except OSError:
+                pass
+        return False
+
     def rsync_jobrunner_folder(self, timeout=5, force=False, wait=600):
         """rsync the remote folder of the current cluster into jobs/: 0 done, RSYNC_RECENT not run
         (one ran less than min_refresh_interval ago, whoever asked; `force` does not change that),
         1 failed"""
+        if self._sync_disabled():
+            return 0
         if not self._full_rsync_claim(self.current_cluster().name):
             log.debug("RSYNC [full] %s: synced less than %s s ago", self.current_cluster().name,
                       self.config.min_refresh_interval)  # fmt: skip
@@ -1391,6 +1422,8 @@ class Bujang:
     def _rsync_job(self, jr_job_id) -> bool:
         """The job folder copied back through bujang.remote (throttled, counted): False when it could
         not be (no connection, rsync failed): the local copy is what there is"""
+        if self._sync_disabled():
+            return True
         result = refresh(RSYNC_JOB, self, [jr_job_id])
         return not (result.errors or result.skipped)
 
@@ -1461,6 +1494,10 @@ class Bujang:
             return None
         active = {c.name for c in self.clusters_in_use(fallback=False)}
         with self.use_cluster(cluster):
+            if self._is_in_place_local():
+                # Local cluster writes directly into local jobs/: never prune it as a remote scratch folder
+                task.discard = True
+                return 0
             with self.system_file(None, f"bookkeeping_{cluster.name}.json", {"remaining": None}) as state:
                 if state is False:
                     task.discard = True
@@ -3759,9 +3796,161 @@ class Bujang:
         folder = self.projects.folder_of(name)
         return os.path.join(folder, overview.LAYOUTS, "overview.yaml") if folder else None
 
+    def _dashboards_file(self) -> str:
+        return os.path.join(self.local_folder(), "dashboards.json")
+
+    def _load_dashboards(self) -> dict[str, dict]:
+        path = self._dashboards_file()
+        if not os.path.isfile(path):
+            return {}
+        try:
+            with open(path, encoding="utf-8") as fp:
+                raw = json.load(fp)
+            if isinstance(raw, dict):
+                return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+        except (OSError, ValueError) as exc:
+            log.warning("bujang: cannot read %s: %s", path, exc)
+        return {}
+
+    def _save_dashboards(self, items: dict[str, dict]) -> None:
+        path = self._dashboards_file()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fp:
+            json.dump(items, fp, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+
+    def _match_dashboard_rows(self, dash: dict) -> list[dict]:
+        """Return non-pipeline job index rows matched by a dashboard's manual `jobs` list and/or `glob` pattern."""
+        self.ensure_index()
+        all_rows = [r for r in self.state.jobs(kind=None) if r["kind"] != PIPELINE_KIND]
+        manual = {str(j).strip() for j in (dash.get("jobs") or []) if str(j).strip()}
+        raw_glob = str(dash.get("glob") or "").strip()
+        parts = [p.strip() for p in raw_glob.split(",") if p.strip()]
+        positive = [p.lower() for p in parts if not p.startswith("!")]
+        negative = [p[1:].lower() for p in parts if p.startswith("!") and len(p) > 1]
+
+        matched: list[dict] = []
+        for r in all_rows:
+            jr = r["jr_job_id"]
+            if jr in manual:
+                matched.append(r)
+                continue
+            if not positive and not negative:
+                continue
+            info = r.get("info") or {}
+            candidates = [
+                jr.lower(),
+                str(r.get("label") or "").lower(),
+                str(info.get("name") or "").lower(),
+                *[str(g).lower() for g in (r.get("groups") or [])],
+            ]
+            pos_ok = not positive or any(fnmatch.fnmatchcase(c, pat) for pat in positive for c in candidates if c)
+            neg_ok = all(not fnmatch.fnmatchcase(c, pat) for pat in negative for c in candidates if c)
+            if pos_ok and neg_ok:
+                matched.append(r)
+
+        matched.sort(key=lambda r: r.get("created") or 0, reverse=True)
+        return matched[:MAX_COLLECTION_JOBS]
+
+    def _dashboard_summary(self, dash: dict) -> dict:
+        rows = self._match_dashboard_rows(dash)
+        return {
+            "id": dash["id"],
+            "name": dash.get("name") or dash["id"],
+            "description": dash.get("description") or "",
+            "glob": dash.get("glob") or "",
+            "jobs": list(dash.get("jobs") or []),
+            "created": dash.get("created"),
+            "updated": dash.get("updated"),
+            "matched_count": len(rows),
+            "matched_jobs": [
+                {
+                    "jr_job_id": r["jr_job_id"],
+                    "slurm_id": r.get("slurm_id") or "-",
+                    "name": (r.get("info") or {}).get("name") or r["jr_job_id"],
+                    "label": r.get("label") or "",
+                    "state": self._job_state(r),
+                    "created": r.get("created"),
+                }
+                for r in rows
+            ],
+        }
+
+    def dashboards_list(self):
+        """GET /dashboards: list all saved custom dashboards with their matched job counts."""
+        items = self._load_dashboards()
+        out = [self._dashboard_summary(d) for d in items.values()]
+        out.sort(key=lambda d: d.get("updated") or d.get("created") or 0, reverse=True)
+        return {"dashboards": out}
+
+    def dashboard_get(self, dashboard_id: str):
+        """GET /dashboards/<id>: return one custom dashboard and its matched jobs."""
+        items = self._load_dashboards()
+        dash = items.get(dashboard_id)
+        if dash is None:
+            raise BujangError(404, {"error": f"no dashboard {dashboard_id}"})
+        return self._dashboard_summary(dash)
+
+    def dashboard_save(self, body: dict):
+        """POST /dashboards: create or update a custom dashboard ({id?, name, description?, glob?, jobs?})."""
+        if not isinstance(body, dict):
+            raise BujangError(400, {"error": "expected a JSON object"})
+        name = str(body.get("name") or "").strip()
+        raw_id = str(body.get("id") or "").strip()
+        if not name and not raw_id:
+            raise BujangError(400, {"error": "dashboard name is required"})
+        slug_src = raw_id or name
+        dash_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", slug_src).strip("-._").lower()[:80]
+        if not dash_id:
+            raise BujangError(400, {"error": "invalid dashboard id"})
+
+        items = self._load_dashboards()
+        existing = items.get(dash_id)
+        now = time.time()
+        jobs_list = body.get("jobs")
+        if jobs_list is None:
+            jobs_clean = list(existing.get("jobs") or []) if existing else []
+        elif isinstance(jobs_list, list):
+            jobs_clean = list(dict.fromkeys(str(j).strip() for j in jobs_list if str(j).strip()))
+        else:
+            raise BujangError(400, {"error": "jobs must be a list of job IDs"})
+
+        dash = {
+            "id": dash_id,
+            "name": name or (existing.get("name") if existing else dash_id),
+            "description": str(body.get("description") or "").strip(),
+            "glob": str(body.get("glob") or "").strip(),
+            "jobs": jobs_clean,
+            "created": existing.get("created", now) if existing else now,
+            "updated": now,
+        }
+        items[dash_id] = dash
+        self._save_dashboards(items)
+        return self._dashboard_summary(dash)
+
+    def dashboard_delete(self, dashboard_id: str):
+        """DELETE /dashboards/<id>: delete a custom dashboard and any saved layout for it."""
+        items = self._load_dashboards()
+        if dashboard_id not in items:
+            raise BujangError(404, {"error": f"no dashboard {dashboard_id}"})
+        del items[dashboard_id]
+        self._save_dashboards(items)
+        try:
+            self.state.delete_overview_layout("dashboards", dashboard_id)
+        except Exception:
+            pass
+        return {"deleted": dashboard_id}
+
     def _collection_jobs(self, organizer, value) -> list[dict]:
         """The index rows of the jobs of <organizer>/<value> (not the pipeline runs: their steps), the most
         recent MAX_COLLECTION_JOBS"""
+        if organizer == "dashboards":
+            items = self._load_dashboards()
+            dash = items.get(value)
+            if dash is None:
+                raise BujangError(404, {"error": f"no dashboard {value}"})
+            return self._match_dashboard_rows(dash)
         if organizer not in overview.COLLECTIONS or organizer not in {o.name for o in self.organizers}:
             raise BujangError(404, {"error": f"no collection {organizer}"})
         self.ensure_index()

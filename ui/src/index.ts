@@ -1,5 +1,6 @@
 // Views
 export { JobsView } from './views/JobsView';
+export { DashboardsView, DashboardDetailsView } from './views/DashboardsView';
 export { JobSubmitView } from './views/JobSubmitView';
 export { JobDetailsView } from './views/JobDetails';
 export { JobLogsView } from './views/JobLogs';
@@ -75,6 +76,15 @@ export { BujangToaster } from './components/toaster';
 export { bujangToaster, setBujangToastHandler } from './toast';
 export type { BujangToastOptions, BujangToastHandler } from './toast';
 export { NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from './constants';
+export {
+    GROUP_PALETTES,
+    GROUP_SWATCH_HEX,
+    groupColorPalette,
+    getGroupColors,
+    setGroupColor,
+    setDefaultGroupColors,
+    useGroupColors,
+} from './jobStatus';
 
 // API client and types
 export * from './api';

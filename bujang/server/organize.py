@@ -7,6 +7,7 @@ The organizers themselves (the base class, the job model, the built-in ones) are
 
 from __future__ import annotations
 
+import errno
 import importlib
 import importlib.util
 import logging
@@ -337,6 +338,30 @@ class Organize:
         os.symlink(relative, link)
         return True
 
+    @staticmethod
+    def _is_symlink_unsupported(exc: OSError) -> bool:
+        if getattr(exc, "winerror", None) in (1, 1314):
+            return True
+        return exc.errno in (errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EPERM)
+
+    def _try_link(self, organizer, link: str, target: str) -> bool:
+        if getattr(self, "_symlinks_supported", True) is False:
+            return False
+        try:
+            return self._link(link, target)
+        except OSError as exc:
+            if self._is_symlink_unsupported(exc):
+                self._symlinks_supported = False
+                log.info(
+                    "organize: filesystem at %s does not support symlinks (%s); "
+                    "organizer groups remain indexed in state.db",
+                    self.local_cache,
+                    exc,
+                )
+                return False
+            log.warning("organizer %s: cannot link %s: %s", organizer.name, link, exc)
+            return False
+
     def _record(self, organizer, wanted: dict[str, str], nested: dict[str, str] | None = None, job_ids=None):
         """The links of `organizer` in state.db (all of them, or the ones of `job_ids`); the nested steps
         too, at their path inside their run: the filters of the UI list them under the run's value"""
@@ -428,10 +453,7 @@ class Organize:
                         except OSError as exc:
                             log.warning("organizer %s: cannot remove %s: %s", organizer.name, link, exc)
             for link, target in wanted.items():
-                try:
-                    made += self._link(link, target)
-                except OSError as exc:
-                    log.warning("organizer %s: cannot link %s: %s", organizer.name, link, exc)
+                made += self._try_link(organizer, link, target)
             self._record(organizer, wanted, nested, ids)
         return made
 
@@ -502,10 +524,7 @@ class Organize:
                 continue
             added.append(os.path.relpath(link, self.local_cache))
             if not dry_run:
-                try:
-                    self._link(link, target)
-                except OSError as exc:
-                    log.warning("organizer %s: cannot link %s: %s", organizer.name, link, exc)
+                self._try_link(organizer, link, target)
 
         if not dry_run:
             self._record(organizer, wanted, nested)

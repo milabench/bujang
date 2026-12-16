@@ -63,7 +63,7 @@ log = logging.getLogger("bujang")
 SCOPES = ("experiment", "script")
 # the Overview of a collection of jobs (an experiment, a group, a project: the jobs compared), saved by
 # its organizer and value; a project's in its repository (<project folder>/layouts/overview.yaml)
-COLLECTIONS = ("experiments", "groups", "projects")
+COLLECTIONS = ("experiments", "groups", "projects", "dashboards")
 BLOCK_KINDS = ("logs", "chart", "artifacts", "files", "stats", "compare")
 PANEL_KINDS = (*BLOCK_KINDS, "columns")
 # kinds the plugins add (`Plugin.overview_blocks()`): their fields besides kind and title, None for any

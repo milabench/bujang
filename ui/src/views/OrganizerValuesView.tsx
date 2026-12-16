@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { Box, Button, Heading, HStack, Input, NativeSelect, Spinner, Table, Text } from '@chakra-ui/react';
+import { Badge, Box, Button, Heading, HStack, Input, NativeSelect, Spinner, Table, Text } from '@chakra-ui/react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { LuChevronLeft, LuChevronRight, LuSearch } from 'react-icons/lu';
 import { getOrganizerValues } from '../api';
@@ -10,6 +10,7 @@ import { useBujangPaths } from '../context';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { JobsView } from './JobsView';
 import { CollectionOverview, CollectionTabs, useCollectionTab } from './CollectionView';
+import { GROUP_PALETTES, GROUP_SWATCH_HEX, groupColorPalette, setGroupColor, useGroupColors } from '../jobStatus';
 
 const PAGE_SIZES = [25, 50, 100];
 type Sort = 'last' | 'name' | 'jobs';
@@ -79,6 +80,8 @@ export const OrganizerValuesView: React.FC<{ organizer: keyof typeof ORGANIZER_P
     const total = data?.total ?? 0;
     const pages = Math.max(1, Math.ceil(total / size));
     const Icon = page.icon;
+    const groupColors = useGroupColors();
+    const isGroups = organizer === 'groups';
 
     const header = (key: Sort, label: string, align?: 'end') => (
         <Table.ColumnHeader textAlign={align} color="var(--color-text-muted)">
@@ -118,6 +121,7 @@ export const OrganizerValuesView: React.FC<{ organizer: keyof typeof ORGANIZER_P
                         <Table.Header>
                             <Table.Row bg="transparent">
                                 {header('name', 'Name')}
+                                {isGroups && <Table.ColumnHeader color="var(--color-text-muted)">Color</Table.ColumnHeader>}
                                 {header('jobs', 'Jobs', 'end')}
                                 {header('last', 'Last activity')}
                                 <Table.ColumnHeader color="var(--color-text-muted)">First job</Table.ColumnHeader>
@@ -126,23 +130,59 @@ export const OrganizerValuesView: React.FC<{ organizer: keyof typeof ORGANIZER_P
                         <Table.Body>
                             {data.values.length === 0 && (
                                 <Table.Row bg="transparent">
-                                    <Table.Cell colSpan={4} color="var(--color-text-muted)" fontStyle="italic">
+                                    <Table.Cell colSpan={isGroups ? 5 : 4} color="var(--color-text-muted)" fontStyle="italic">
                                         {query ? `No ${page.singular} matches "${query}".` : `No ${page.singular} yet.`}
                                     </Table.Cell>
                                 </Table.Row>
                             )}
-                            {data.values.map((v) => (
+                            {data.values.map((v) => {
+                                const activeColor = isGroups ? groupColorPalette(v.value, groupColors) : 'purple';
+                                return (
                                 <Table.Row key={v.value} bg="transparent" _hover={{ bg: 'var(--color-bg-hover)' }}>
                                     <Table.Cell>
                                         <Link to={page.detail(paths, v.value)}>
-                                            <Text color="var(--color-text)" fontWeight="medium" _hover={{ textDecoration: 'underline' }}>{v.value}</Text>
+                                            {isGroups ? (
+                                                <Badge size="sm" variant="subtle" colorPalette={activeColor}>
+                                                    {v.value}
+                                                </Badge>
+                                            ) : (
+                                                <Text color="var(--color-text)" fontWeight="medium" _hover={{ textDecoration: 'underline' }}>{v.value}</Text>
+                                            )}
                                         </Link>
                                     </Table.Cell>
+                                    {isGroups && (
+                                        <Table.Cell>
+                                            <HStack gap={1}>
+                                                {GROUP_PALETTES.map((pal) => (
+                                                    <button
+                                                        key={pal}
+                                                        type="button"
+                                                        aria-label={`Set ${v.value} color to ${pal}`}
+                                                        title={pal}
+                                                        onClick={() => setGroupColor(v.value, pal)}
+                                                        style={{
+                                                            width: '14px',
+                                                            height: '14px',
+                                                            borderRadius: '9999px',
+                                                            border: 'none',
+                                                            padding: 0,
+                                                            cursor: 'pointer',
+                                                            backgroundColor: GROUP_SWATCH_HEX[pal],
+                                                            outline: activeColor === pal ? '2px solid var(--color-text)' : 'none',
+                                                            outlineOffset: '1px',
+                                                            opacity: activeColor === pal ? 1 : 0.65,
+                                                        }}
+                                                    />
+                                                ))}
+                                            </HStack>
+                                        </Table.Cell>
+                                    )}
                                     <Table.Cell textAlign="end" color="var(--color-text)">{v.jobs}</Table.Cell>
                                     <Table.Cell color="var(--color-text)" title={when(v.last)}>{ago(v.last)}</Table.Cell>
                                     <Table.Cell color="var(--color-text-muted)">{when(v.first)}</Table.Cell>
                                 </Table.Row>
-                            ))}
+                                );
+                            })}
                         </Table.Body>
                     </Table.Root>
                 </Box>

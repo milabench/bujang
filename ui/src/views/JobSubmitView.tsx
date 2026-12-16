@@ -23,7 +23,7 @@ export const JobSubmitView: React.FC = () => {
         staleTime: 600000,
     });
 
-    const { data: profiles } = useQuery({
+    const { data: profiles, isLoading: profilesLoading, error: profilesError } = useQuery({
         queryKey: ['slurm-profiles'],
         queryFn: getSlurmProfiles,
         refetchOnWindowFocus: false,
@@ -46,7 +46,7 @@ export const JobSubmitView: React.FC = () => {
         staleTime: 600000,
     });
 
-    if (!profiles) {
+    if (profilesLoading && !profiles) {
         return (
             <Box display="flex" justifyContent="center" alignItems="center" height="80vh">
                 <VStack gap={4}>
@@ -58,15 +58,32 @@ export const JobSubmitView: React.FC = () => {
     }
 
     return (
-        <JobSubmissionForm
-            templates={templateNames || []}
-            profiles={profiles || []}
-            clusters={clusters || []}
-            activeJobs={activeJobs || []}
-            onClose={() => navigate(paths.jobs())}
-            // open the logs of the new job; the page finds its Slurm id when the submission did not show it
-            onSubmitted={(result) => navigate(result.jr_job_id ? paths.jobLogs(result.job_id || NO_JOB_ID, result.jr_job_id) : paths.jobs())}
-            syncUrl
-        />
+        <>
+            {profilesError && (
+                <Box
+                    mx={4}
+                    mt={3}
+                    px={3}
+                    py={2}
+                    borderRadius="md"
+                    fontSize="sm"
+                    bg="var(--color-log-stderr-bg)"
+                    color="var(--color-log-stderr-text)"
+                    border="1px solid var(--color-status-failed)"
+                >
+                    Could not load profiles: {profilesError instanceof Error ? profilesError.message : String(profilesError)}
+                </Box>
+            )}
+            <JobSubmissionForm
+                templates={templateNames || []}
+                profiles={profiles || []}
+                clusters={clusters || []}
+                activeJobs={activeJobs || []}
+                onClose={() => navigate(paths.jobs())}
+                // open the logs of the new job; the page finds its Slurm id when the submission did not show it
+                onSubmitted={(result) => navigate(result.jr_job_id ? paths.jobLogs(result.job_id || NO_JOB_ID, result.jr_job_id) : paths.jobs())}
+                syncUrl
+            />
+        </>
     );
 };

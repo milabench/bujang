@@ -262,6 +262,16 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, files, panel, 
                 <Button
                     size="2xs"
                     variant={follow ? 'solid' : 'outline'}
+                    {...(follow
+                        ? {
+                              bg: 'var(--color-primary)',
+                              color: 'var(--color-primary-text)',
+                              _hover: { bg: 'var(--color-primary-hover)' },
+                          }
+                        : {
+                              borderColor: 'var(--color-border)',
+                              color: 'var(--color-text)',
+                          })}
                     aria-pressed={follow}
                     onClick={() => setFollow(!follow)}
                     title="Keep the end of the log in view as records arrive (scrolling up stops it, the bottom starts it again)"
@@ -1103,10 +1113,11 @@ const SOURCE_TEXT: Record<JobOverviewLayout['source']['kind'], string> = {
     experiments: 'saved for the experiment',
     groups: 'saved for the group',
     projects: 'saved in the project folder',
+    dashboards: 'saved for the dashboard',
 };
 
 /** The singular of a collection scope, for the buttons */
-const SCOPE_NAME: Record<string, string> = { experiments: 'experiment', groups: 'group', projects: 'project' };
+const SCOPE_NAME: Record<string, string> = { experiments: 'experiment', groups: 'group', projects: 'project', dashboards: 'dashboard' };
 
 /** The layout shown: the one of the job, or the built-in explorer of its data */
 export type OverviewView = 'job' | 'explore';

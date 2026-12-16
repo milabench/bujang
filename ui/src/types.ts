@@ -1178,7 +1178,28 @@ export interface OverviewLayout {
 }
 
 /** A collection of jobs with an Overview of its own (the jobs compared): its organizer */
-export type CollectionScope = 'experiments' | 'groups' | 'projects';
+export type CollectionScope = 'experiments' | 'groups' | 'projects' | 'dashboards';
+
+export interface DashboardMatchedJob {
+    jr_job_id: string;
+    slurm_id: string;
+    name: string;
+    label: string;
+    state: string;
+    created?: number | null;
+}
+
+export interface CustomDashboard {
+    id: string;
+    name: string;
+    description: string;
+    glob: string;
+    jobs: string[];
+    created?: number | null;
+    updated?: number | null;
+    matched_count: number;
+    matched_jobs: DashboardMatchedJob[];
+}
 
 export type OverviewScope = 'experiment' | 'script' | CollectionScope;
 

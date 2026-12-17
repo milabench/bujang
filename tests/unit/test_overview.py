@@ -92,7 +92,11 @@ def test_validate():
     assert overview.validate({"panels": [gantt]}) == {"panels": [gantt]}
     for bad, message in [
         ([], "expected"),
-        ({"panels": [{"kind": "table"}]}, "kind logs or chart or artifacts or files or stats or compare or columns"),
+        (
+            {"panels": [{"kind": "table"}]},
+            "kind logs or chart or artifacts or files or stats or compare or preview-row or preview"
+            " or preview-compare or section or health or columns",
+        ),
         ({"panels": [{"kind": "stats", "metrics": "rate"}]}, "metrics must be"),
         ({"panels": [{"kind": "stats", "metrics": [{"event": "rate"}]}]}, "metrics must be"),
         ({"panels": [{"kind": "stats", "metrics": [{"event": "rate", "field": 3}]}]}, "metrics must be"),
@@ -134,20 +138,29 @@ def _event(name, *fields, role="metric", count=10):
     }
 
 
-def _default(*files):
+def _sections(*files):
+    """The panels of the default layout, section headers included"""
     layout = overview.default_layout({"files": [{"events": list(events)} for events in files]})
-    *panels, last = overview.validate(layout)["panels"]
-    assert last == {"kind": "columns", "columns": [[LOG_VIEW], [FILES]]}  # always at the end
-    return [*panels, LOG_VIEW]
+    *panels, header, last = overview.validate(layout)["panels"]
+    # always at the end: the log view and the files, under their section
+    assert header == {"kind": "section", "title": "Logs & Artifacts"}
+    assert last == {"kind": "columns", "columns": [[LOG_VIEW], [FILES]]}
+    return panels
+
+
+def _default(*files):
+    """The panels of the default layout without the section headers, the log view last"""
+    return [p for p in _sections(*files) if p["kind"] != "section"] + [LOG_VIEW]
 
 
 LOG_VIEW = {"kind": "logs", "title": "Logs"}
 FILES = {"kind": "files", "title": "Files"}
+HEALTH = {"kind": "health", "title": "Run Health"}
 
 
 def test_default_layout():
-    """Losses | throughput, the log view under them"""
-    columns, logs = _default(
+    """Run health, losses | throughput, the learning rate against the loss, the log view under them"""
+    health, columns, lr, logs = _default(
         [_event("log", role="log", count=100)],
         [
             _event("progress", "epoch", "step", "samples", count=500),
@@ -156,7 +169,8 @@ def test_default_layout():
             _event("test", "epoch", "loss", "accuracy"),
         ],
     )
-    assert logs == LOG_VIEW and columns["kind"] == "columns"
+    assert health == HEALTH and logs == LOG_VIEW and columns["kind"] == "columns"
+    assert (lr["title"], lr["event"]) == ("LR Schedule & Loss", "train")
     [loss], [throughput] = columns["columns"]
     assert loss["event"] == "train,test" and throughput["event"] == "epoch"
     train, val = loss["spec"]["layer"]
@@ -173,9 +187,9 @@ def test_default_layout():
 
 def test_default_layout_progress_on_top():
     progress = _event("progress", "epoch", "global_current_step", "global_total_step", "elapsed")
-    bar, loss, logs = _default([progress, _event("train", "step", "loss")])
+    bar, health, loss, logs = _default([progress, _event("train", "step", "loss")])
     assert (bar["title"], bar["event"], bar["spec"]["height"]) == ("Progress", "progress", 60)
-    assert loss["title"] == "Loss" and logs == LOG_VIEW
+    assert health == HEALTH and loss["title"] == "Loss" and logs == LOG_VIEW
 
 
 def test_default_layout_of_an_instrumented_job():
@@ -187,16 +201,17 @@ def test_default_layout_of_an_instrumented_job():
     train = [_event("train", "step", "loss"), _event("epoch", "epoch", "samples_per_second")]
     panels = _default([*instruments, *train])
     assert [p.get("title") or [c[0]["title"] for c in p["columns"]] for p in panels] == [
+        "Run Health",
         ["Loss", "Throughput"],
         ["GPU", "GPU memory"],
         ["Gantt", "Where the time goes"],
         "Logs",
     ]
-    assert panels[2]["widths"] == [2, 1]
+    assert panels[3]["widths"] == [2, 1]
     # spans without name: the Gantt chart on the whole width
     [gantt, _] = _default([_event("span", "start", "seconds", role="other")])
     assert gantt["title"] == "Gantt"
-    for [chart] in panels[1]["columns"]:
+    for [chart] in panels[2]["columns"]:
         assert chart["event"] == "gpu" and set(chart) == {"kind", "title", "event", "spec"}
     # no loss nor throughput: no second chart of the gpu events
     rate, gpus, gantt, logs = _default(instruments)
@@ -213,10 +228,12 @@ def test_default_layout_of_other_data():
     assert loss["event"] == "metrics" and len(loss["spec"]["layer"]) == 2 and not loss["spec"]["transform"]
     assert logs == LOG_VIEW
     # in another file: the steps of the epoch, whatever the file
-    loss, _ = _default([_event("train", "epoch", "step", "loss")], [_event("val", "epoch", "loss")])
+    # (train / val events: the run health on top)
+    health, loss, _ = _default([_event("train", "epoch", "step", "loss")], [_event("val", "epoch", "loss")])
+    assert health == HEALTH
     assert loss["spec"]["transform"][0]["groupby"] == ["epoch"]
     # a validation loss that cannot be placed on the steps
-    loss, _ = _default([_event("train", "step", "loss"), _event("eval", "loss")])
+    _, loss, _ = _default([_event("train", "step", "loss"), _event("eval", "loss")])
     assert loss["event"] == "train" and len(loss["spec"]["layer"]) == 1
     # neither: a chart per plotted event
     data = [_event("gpu", "power"), _event("bench", "rate", count=30), _event("line", role="other")]
@@ -228,6 +245,28 @@ def test_default_layout_of_other_data():
     assert _default() == [LOG_VIEW]
 
 
+def test_default_layout_sections():
+    """A section header over each group of panels, none over an empty group"""
+
+    def headers(*files):
+        return [p["title"] for p in _sections(*files) if p["kind"] == "section"]
+
+    instruments = [
+        _event("gpu", "sampled", "device", "load", "power", "memory_used", "memory_total", count=240),
+        _event("span", "start", "end", "seconds", "name", role="other", count=4000),
+    ]
+    assert headers(*[[*instruments, _event("train", "step", "loss")]]) == [
+        "Convergence & Metrics",
+        "Hardware & Utilization",
+        "Speed & Bottlenecks",
+    ]
+    assert headers([_event("gpu", "sampled", "load", "power")]) == ["Hardware & Utilization"]
+    # the visuals (model previews) and the health need data this job does not have
+    assert headers([_event("metrics", "global_step", "train/loss")]) == ["Convergence & Metrics"]
+    assert HEALTH not in _sections([_event("metrics", "global_step", "train/loss")])
+    assert headers() == []
+
+
 def test_layout_files(http, monkeypatch, caplog, tmp_path):
     bujang, client = http
     _job(bujang, template="mila/mnist.sh")
@@ -237,7 +276,15 @@ def test_layout_files(http, monkeypatch, caplog, tmp_path):
         return reply["source"], reply["layout"]["panels"], reply["blocks"]
 
     # the charts to add: the ones whose spec needs no field of the job, or has it
-    assert [b["title"] for b in found()[2]] == ["Progress", "Loss", "GPU", "GPU memory", "Gantt"]
+    assert [b["title"] for b in found()[2]] == [
+        "Progress",
+        "Loss",
+        "GPU",
+        "GPU memory",
+        "Timing Gantt (cumulative s)",
+        "Speed (avg ms / call)",
+        "Gantt",
+    ]
 
     plugin, user = tmp_path / "plugin", tmp_path / "user"
     for folder in (plugin, user):
@@ -346,8 +393,8 @@ def test_sources_in_order(http, monkeypatch):
     found = layout()
     assert found["source"] == {"kind": "default", "name": None}
     assert found["keys"] == {"experiment": "lr sweep", "script": "mnist"}
-    # train and test loss (no samples per second), then the log view
-    assert [p["kind"] for p in found["layout"]["panels"]] == ["chart", "columns"]
+    # the run health, train and test loss (no samples per second), then the log view, each group under its section
+    assert [p["kind"] for p in found["layout"]["panels"]] == ["health", "section", "chart", "section", "columns"]
 
     # 4. the setting
     bujang.config.overview_layout = {"panels": [LOGS]}

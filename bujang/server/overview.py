@@ -64,7 +64,19 @@ SCOPES = ("experiment", "script")
 # the Overview of a collection of jobs (an experiment, a group, a project: the jobs compared), saved by
 # its organizer and value; a project's in its repository (<project folder>/layouts/overview.yaml)
 COLLECTIONS = ("experiments", "groups", "projects", "dashboards")
-BLOCK_KINDS = ("logs", "chart", "artifacts", "files", "stats", "compare", "preview-row", "preview", "preview-compare", "section", "health")
+BLOCK_KINDS = (
+    "logs",
+    "chart",
+    "artifacts",
+    "files",
+    "stats",
+    "compare",
+    "preview-row",
+    "preview",
+    "preview-compare",
+    "section",
+    "health",
+)
 PANEL_KINDS = (*BLOCK_KINDS, "columns")
 # kinds the plugins add (`Plugin.overview_blocks()`): their fields besides kind and title, None for any
 _PLUGIN_KINDS: dict[str, frozenset | None] = {}
@@ -121,7 +133,22 @@ _FIELDS = {
         "zero",
     },
 }
-_STRINGS = {"title", "event", "files", "mark", "x", "y", "aggregate", "color", "column", "row", "glob", "view", "folder", "subtitle"}
+_STRINGS = {
+    "title",
+    "event",
+    "files",
+    "mark",
+    "x",
+    "y",
+    "aggregate",
+    "color",
+    "column",
+    "row",
+    "glob",
+    "view",
+    "folder",
+    "subtitle",
+}
 _BOOLS = {"log_x", "log_y", "zero", "collapsed"}
 _JOB_SUFFIX = re.compile(r"_[0-9a-f]{8}$")
 
@@ -663,9 +690,7 @@ def _collect_event_fields(data: dict) -> dict[str, set[str]]:
             if ev_name is None:
                 continue
             fields = e.get("fields") or []
-            events.setdefault(ev_name, set()).update(
-                x["name"] for x in fields if isinstance(x, dict) and "name" in x
-            )
+            events.setdefault(ev_name, set()).update(x["name"] for x in fields if isinstance(x, dict) and "name" in x)
     return events
 
 
@@ -683,9 +708,7 @@ def build_loss_breakdown_panels(data: dict) -> list[dict]:
     comp_fields = sorted(
         f for f in (train_fields | val_fields) if f.startswith("loss_") and f not in _AGGREGATE_LOSS_NAMES
     )
-    train_comp_fields = sorted(
-        f for f in train_fields if f.startswith("loss_") and f not in _AGGREGATE_LOSS_NAMES
-    )
+    train_comp_fields = sorted(f for f in train_fields if f.startswith("loss_") and f not in _AGGREGATE_LOSS_NAMES)
     comp_names = [f[5:] for f in comp_fields]
 
     has_breakdown_ev = "loss_breakdown" in events and {"component", "value"} <= events["loss_breakdown"]
@@ -740,7 +763,13 @@ def build_loss_breakdown_panels(data: dict) -> list[dict]:
                         },
                     },
                     {
-                        "mark": {"type": "text", "radius": 80, "fontSize": 11, "fontWeight": "bold", "color": "#ffffff"},
+                        "mark": {
+                            "type": "text",
+                            "radius": 80,
+                            "fontSize": 11,
+                            "fontWeight": "bold",
+                            "color": "#ffffff",
+                        },
                         "encoding": {
                             "theta": {"field": "abs_value", "type": "quantitative", "stack": True},
                             "order": {"field": "abs_value", "type": "quantitative", "sort": "descending"},
@@ -804,7 +833,13 @@ def build_loss_breakdown_panels(data: dict) -> list[dict]:
                         },
                     },
                     {
-                        "mark": {"type": "text", "radius": 80, "fontSize": 11, "fontWeight": "bold", "color": "#ffffff"},
+                        "mark": {
+                            "type": "text",
+                            "radius": 80,
+                            "fontSize": 11,
+                            "fontWeight": "bold",
+                            "color": "#ffffff",
+                        },
                         "encoding": {
                             "theta": {"field": "abs_value", "type": "quantitative", "stack": True},
                             "order": {"field": "abs_value", "type": "quantitative", "sort": "descending"},
@@ -883,14 +918,23 @@ def build_loss_breakdown_panels(data: dict) -> list[dict]:
                     },
                     {"calculate": "replace(datum.raw_component, /^loss_/, '')", "as": "component"},
                     {"calculate": "abs(datum.loss_val)", "as": "abs_loss"},
-                    {"joinaggregate": [{"op": "sum", "field": "abs_loss", "as": "step_total_abs"}], "groupby": ["step"]},
+                    {
+                        "joinaggregate": [{"op": "sum", "field": "abs_loss", "as": "step_total_abs"}],
+                        "groupby": ["step"],
+                    },
                     {
                         "calculate": "datum.step_total_abs > 0 ? 100 * datum.abs_loss / datum.step_total_abs : 0",
                         "as": "share_pct",
                     },
-                    {"joinaggregate": [{"op": "argmax", "field": "step", "as": "latest_row"}], "groupby": ["component"]},
                     {
-                        "calculate": "abs(datum.latest_row.loss_val) > 1e-9 ? datum.abs_loss / abs(datum.latest_row.loss_val) : 0",
+                        "joinaggregate": [{"op": "argmax", "field": "step", "as": "latest_row"}],
+                        "groupby": ["component"],
+                    },
+                    {
+                        "calculate": (
+                            "abs(datum.latest_row.loss_val) > 1e-9"
+                            " ? datum.abs_loss / abs(datum.latest_row.loss_val) : 0"
+                        ),
                         "as": "rel_latest",
                     },
                     {
@@ -966,9 +1010,13 @@ def build_preview_panels(job: JobInfo) -> list[dict]:
         main_preview["glob"] = "!worst_*, !best_*"
     panels: list[dict] = [main_preview]
     if has_worst:
-        panels.append({"kind": "preview-row", "title": "Worst Examples", "step": "latest", "scale": 55, "glob": "worst_*"})
+        panels.append(
+            {"kind": "preview-row", "title": "Worst Examples", "step": "latest", "scale": 55, "glob": "worst_*"}
+        )
     if has_best:
-        panels.append({"kind": "preview-row", "title": "Best Examples", "step": "latest", "scale": 55, "glob": "best_*"})
+        panels.append(
+            {"kind": "preview-row", "title": "Best Examples", "step": "latest", "scale": 55, "glob": "best_*"}
+        )
     return panels
 
 

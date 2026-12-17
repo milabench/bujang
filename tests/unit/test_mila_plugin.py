@@ -55,7 +55,10 @@ def test_mnist_layout(tmp_path):
         {"kind": "plugin", "name": "mila/mnist_example.yaml"},
         ["Loss", "Validation samples", ["Logs", "Files"]],
     )
-    assert layout("train_0123abcd") == ({"kind": "default", "name": None}, ["Loss", ["Logs", "Files"]])
+    assert layout("train_0123abcd") == (
+        {"kind": "default", "name": None},
+        ["Run Health", "Convergence & Metrics", "Loss", "Logs & Artifacts", ["Logs", "Files"]],
+    )
 
 
 def test_disabled_with_empty_plugin_list(tmp_path):

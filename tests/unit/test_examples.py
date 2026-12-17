@@ -461,7 +461,8 @@ def test_pipeline_job_proxy_round_trip():
 # The code describes bujang on its own terms
 #
 def test_no_origin_mentions():
-    pattern = re.compile(r"dashboard|milabench|\bported\b", re.IGNORECASE)
+    # "dashboard" is not in the list: Dashboards is a page of bujang (DashboardsView, /dashboards routes)
+    pattern = re.compile(r"milabench|\bported\b", re.IGNORECASE)
     offenders = []
     for folder in (ROOT / "bujang", ROOT / "ui" / "src", ROOT / "ui" / "app", ROOT / "tests"):
         for path in folder.rglob("*"):

@@ -32,9 +32,7 @@ PREFIX = "/api/fakeslurm"
 class FakeSlurmServer:
     """The fake slurm of one database behind the API, framework independent: ``handle`` -> (status, data)"""
 
-    def __init__(
-        self, slurm: "FakeSlurm | str | None" = None, enabled: Callable[[], bool] = lambda: True, **options
-    ):
+    def __init__(self, slurm: "FakeSlurm | str | None" = None, enabled: Callable[[], bool] = lambda: True, **options):
         """`slurm`: a FakeSlurm or its database; `enabled`: the routes answer 404 while it is false;
         `options`: of the FakeSlurm made from a database (max_running, idle_command, ...)"""
         self.slurm = slurm if isinstance(slurm, FakeSlurm) else FakeSlurm(slurm, **options)

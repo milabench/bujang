@@ -70,18 +70,29 @@ def serve(argv: list[str]) -> int:
     parser.add_argument("--db", default=None, help="the jobs database (default: $BUJANG_FAKE_SLURM_DB)")
     parser.add_argument("--shims", default=None, help="also write sbatch, squeue, ... calling this server here")
     parser.add_argument(
-        "--max-running", type=int, default=None, help="jobs running at a time, 0: no limit ($BUJANG_FAKE_SLURM_MAX_RUNNING, 1)"
+        "--max-running",
+        type=int,
+        default=None,
+        help="jobs running at a time, 0: no limit ($BUJANG_FAKE_SLURM_MAX_RUNNING, 1)",
     )
     parser.add_argument(
         "--idle-command",
         default=None,
-        help="run while there is no job, stopped before one starts, e.g. a vLLM server ($BUJANG_FAKE_SLURM_IDLE_COMMAND)",
+        help=(
+            "run while there is no job, stopped before one starts, e.g. a vLLM server ($BUJANG_FAKE_SLURM_IDLE_COMMAND)"
+        ),
     )
     parser.add_argument(
-        "--idle-delay", type=float, default=None, help="seconds without a job before it starts ($BUJANG_FAKE_SLURM_IDLE_DELAY, 60)"
+        "--idle-delay",
+        type=float,
+        default=None,
+        help="seconds without a job before it starts ($BUJANG_FAKE_SLURM_IDLE_DELAY, 60)",
     )
     parser.add_argument(
-        "--idle-grace", type=float, default=None, help="seconds between its SIGTERM and SIGKILL ($BUJANG_FAKE_SLURM_IDLE_GRACE, 60)"
+        "--idle-grace",
+        type=float,
+        default=None,
+        help="seconds between its SIGTERM and SIGKILL ($BUJANG_FAKE_SLURM_IDLE_GRACE, 60)",
     )
     parser.add_argument("--log-level", default="info")
     opts = parser.parse_args(argv)
@@ -102,7 +113,9 @@ def serve(argv: list[str]) -> int:
     )
     slurm = app.state.fake_slurm.slurm
     limit = slurm.max_running or "no limit"
-    print(f"[slurm] jobs at a time: {limit}; idle command: {slurm.idle.command if slurm.idle else '-'}", file=sys.stderr)
+    print(
+        f"[slurm] jobs at a time: {limit}; idle command: {slurm.idle.command if slurm.idle else '-'}", file=sys.stderr
+    )
     url = f"http://{'127.0.0.1' if opts.host in ('0.0.0.0', '::') else opts.host}:{opts.port}{PREFIX}"
     print(f"[slurm] fake slurm on {url}  (jobs in {app.state.fake_slurm.database})", file=sys.stderr)
     if opts.shims:

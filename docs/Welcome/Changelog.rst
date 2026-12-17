@@ -1,6 +1,17 @@
 Changelog
 =========
 
+2026-12-17 (0.1.36)
+-------------------
+
+* **0.1.36**: Dashboards page (saved sets of runs, by glob pattern and/or a list of jobs, compared side by
+  side: ``GET / POST / DELETE /dashboards``); a new built-in Overview layout in sections (Run Health,
+  Visuals, Convergence & Metrics, Hardware & Utilization, Speed & Bottlenecks, Logs & Artifacts), with
+  model previews, LR schedule against the loss, loss breakdown and timing charts (Gantt, avg ms per call);
+  ``bujang.instrumentation.timing`` (``TimedDataset``, ``TimedIterator``: where each batch spends its time);
+  custom tailers (a ``DataProcessor`` with ``open_tail(path)`` is read incrementally); chart ``skip`` counts
+  x values; a local cluster that writes into the jobs folder is not rsynced; job filtering and Windows fixes
+
 2026-12-17 (0.1.35)
 -------------------
 

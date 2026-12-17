@@ -1,6 +1,17 @@
 Changelog
 =========
 
+2026-12-17 (0.1.35)
+-------------------
+
+* **0.1.35**: the fake slurm runs ``max_running`` jobs at a time (1 by default,
+  ``$BUJANG_FAKE_SLURM_MAX_RUNNING`` / ``bujang slurm serve --max-running``, 0: no limit), the others
+  stay PENDING (reason Resources) and start in the order of their ids; an idle command
+  (``$BUJANG_FAKE_SLURM_IDLE_COMMAND``) runs while no job does; scheduled jobs can be pipelines;
+  ``bujang service rebuild`` (UI build + restart of a source checkout); the fake slurm runs on Windows (``bujang.server.fakeslurm_exec``: one
+  executor per OS, ``.cmd`` shims), a job killed at its time limit before writing its exit code is
+  TIMEOUT (was NODE_FAIL); jobs table status ordering
+
 2026-12-10 (0.1.34)
 -------------------
 

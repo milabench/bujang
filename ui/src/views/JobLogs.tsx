@@ -80,16 +80,16 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
 
     usePageTitle(`Job Logs - ${slurmJobId || 'Unknown'}`);
 
-    // [Logs | Overview]: kept in the URL (?tab=overview) so the view can be linked
+    // [Overview | Logs | ...]: Overview is the default tab; kept in the URL (?tab=logs) so the view can be linked
     const [searchParams, setSearchParams] = useSearchParams();
     const { jobTabs } = useBujangExtensions();
     const requestedTab = searchParams.get('tab');
-    const activeTab: JobLogsTab = requestedTab === 'overview' || jobTabs.some((t) => t.id === requestedTab) ? requestedTab! : 'logs';
+    const activeTab: JobLogsTab = requestedTab === 'logs' || jobTabs.some((t) => t.id === requestedTab) ? requestedTab! : 'overview';
     const extensionTab = jobTabs.find((t) => t.id === activeTab);
     const setActiveTab = (tab: string) => {
         setSearchParams((params) => {
             const next = new URLSearchParams(params);
-            if (tab !== 'logs') next.set('tab', tab);
+            if (tab !== 'overview') next.set('tab', tab);
             else next.delete('tab');
             return next;
         }, { replace: true });
@@ -125,6 +125,21 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
     };
 
+    // Check cluster/executor metadata when there is no Slurm job ID so we know whether this is
+    // an ssh step (executor === 'ssh') or a non-Slurm/imported job folder.
+    const missingSlurmId = !slurmJobId || slurmJobId === NO_JOB_ID;
+    const { data: resolvedJob } = useQuery({
+        queryKey: ['slurm-job-id', jrJobId],
+        queryFn: () => getSlurmJobCluster(jrJobId!),
+        enabled: !!jrJobId && missingSlurmId,
+        refetchInterval: (query) => {
+            const d = query.state.data;
+            // ssh steps have no Slurm id
+            return d && (d.slurm_id || (d.executor && d.executor !== 'slurm')) ? false : 5000;
+        },
+    });
+    const isSshStep = resolvedJob?.executor === 'ssh';
+
     // Primary job status query - this is our main data source
     const {
         data: jobStatusData,
@@ -132,18 +147,18 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         error: statusError,
         refetch: refetchStatus
     } = useQuery({
-        queryKey: ['slurm-job-status-simple', jrJobId, slurmJobId],
+        queryKey: ['slurm-job-status-simple', jrJobId, slurmJobId, isSshStep],
         queryFn: () => {
             if (!jrJobId) {
                 throw new Error('Missing job IDs');
             }
-            // no slurm job id: a pipeline step running over ssh (data mover), its state is in its job folder
-            if (!slurmJobId || slurmJobId === '-') {
+            // no slurm job id: only call ssh status when bujang says this job is an ssh step
+            if (missingSlurmId) {
                 return getSshJobStatus(jrJobId);
             }
-            return getSlurmJobStatusSimple(jrJobId, slurmJobId);
+            return getSlurmJobStatusSimple(jrJobId, slurmJobId!);
         },
-        enabled: !!jrJobId && shouldPoll,
+        enabled: !!jrJobId && shouldPoll && (!missingSlurmId || isSshStep),
         refetchInterval: shouldPoll ? 30000 : false, // Refresh every 30 seconds when polling
         refetchIntervalInBackground: true,
         staleTime: 5000, // Consider data fresh for 5 seconds to avoid excessive requests
@@ -192,18 +207,6 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
 
     // Opened without its Slurm id (/joblogs/-/<id>: a submission whose output did not show it, a link
     // that only knew the bujang id): ask the server until it knows it (the squeue sync finds it), then
-    // put it in the URL
-    const missingSlurmId = !slurmJobId || slurmJobId === NO_JOB_ID;
-    const { data: resolvedJob } = useQuery({
-        queryKey: ['slurm-job-id', jrJobId],
-        queryFn: () => getSlurmJobCluster(jrJobId!),
-        enabled: !!jrJobId && missingSlurmId,
-        refetchInterval: (query) => {
-            const d = query.state.data;
-            // ssh steps have no Slurm id
-            return d && (d.slurm_id || (d.executor && d.executor !== 'slurm')) ? false : 5000;
-        },
-    });
     // no Slurm job, once the server said so (not while it may still find one)
     const canDelete = missingSlurmId && !!resolvedJob && !resolvedJob.slurm_id;
     useEffect(() => {
@@ -213,7 +216,8 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         }
     }, [missingSlurmId, jrJobId, resolvedJob, navigate, paths, searchParams]);
 
-    // Backup job info query for additional details (non-polling)
+    // Backup job info query for additional details (non-polling).
+    // For local/imported jobs without a Slurm ID (and not ssh steps), load directly from meta/info.json.
     const {
         data: jobInfoData,
         isLoading: jobInfoLoading,
@@ -223,9 +227,22 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
             const useJobId = slurmJobId && slurmJobId !== '-' ? slurmJobId : undefined;
             return getSlurmJobInfo(jrJobId!, useJobId);
         },
-        enabled: !!jrJobId && !!jobStatus, // Only load after we have status
+        enabled: !!jrJobId && (!!jobStatus || (missingSlurmId && !isSshStep)),
         staleTime: 60 * 1000, // Cache for 60 seconds
     });
+
+    // Populate status & terminal flag from meta/info.json when no live Slurm/SSH status query runs
+    useEffect(() => {
+        if (!jobStatus && jobInfoData?.job_state && jobInfoData.job_state.length > 0) {
+            const st = String(jobInfoData.job_state[0]);
+            if (st) {
+                setJobStatus(st);
+                const terminal = isStateTerminal(st);
+                setIsJobTerminal(terminal);
+                if (terminal) setShouldPoll(false);
+            }
+        }
+    }, [jobStatus, jobInfoData]);
 
     // Cluster status query to show stale badge when offline
     const { data: clusterStatus } = useQuery({
@@ -281,9 +298,16 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
             return formatElapsedSeconds(accountingData.time.elapsed);
         }
 
-        // If job has explicit elapsed time, use it
-        if (jobData.elapsed) {
-            return jobData.elapsed;
+        // If job has explicit elapsed time, use it (number of seconds or formatted string)
+        if (jobData.elapsed !== undefined && jobData.elapsed !== null && jobData.elapsed !== '') {
+            if (typeof jobData.elapsed === 'number') {
+                return formatElapsedSeconds(jobData.elapsed);
+            }
+            const asNum = Number(jobData.elapsed);
+            if (!Number.isNaN(asNum) && /^\d+(\.\d+)?$/.test(String(jobData.elapsed).trim())) {
+                return formatElapsedSeconds(asNum);
+            }
+            return String(jobData.elapsed);
         }
 
         // Calculate duration from timestamps (real-time for running jobs)
@@ -916,7 +940,10 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                             {slurmJobId && (
                                 <WrapItem>
                                     <Text fontSize="sm" color="var(--color-text)">
-                                        <strong>Slurm Job ID:</strong> {slurmJobId}
+                                        <strong>Slurm Job ID:</strong>{' '}
+                                        {missingSlurmId
+                                            ? (resolvedJob?.slurm_id || jobInfoData?.job_id || (jobClusterData?.cluster ? `local (${jobClusterData.cluster})` : 'local'))
+                                            : slurmJobId}
                                     </Text>
                                 </WrapItem>
                             )}

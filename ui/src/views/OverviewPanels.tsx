@@ -12,6 +12,8 @@ import { MonacoEditor } from '../components/MonacoEditor';
 import { formatSize } from './JobArtifacts';
 import { BUILTIN_BLOCK_KINDS, ExtensionBoundary, useBujangExtensions } from '../extensions';
 import type { BujangBlockDefinition, ExtensionBlock } from '../extensions';
+import { PreviewCompareBody, PreviewRowBody, PreviewSingleBody } from './PreviewBlocks';
+import { HealthPanelBody } from './HealthBlock';
 import {
     FILE_FIELDS,
     ROW_LIMIT,
@@ -262,6 +264,16 @@ export const LogPanel: React.FC<PanelProps<'logs'>> = ({ jrJobId, files, panel, 
                 <Button
                     size="2xs"
                     variant={follow ? 'solid' : 'outline'}
+                    {...(follow
+                        ? {
+                              bg: 'var(--color-primary)',
+                              color: 'var(--color-primary-text)',
+                              _hover: { bg: 'var(--color-primary-hover)' },
+                          }
+                        : {
+                              borderColor: 'var(--color-border)',
+                              color: 'var(--color-text)',
+                          })}
                     aria-pressed={follow}
                     onClick={() => setFollow(!follow)}
                     title="Keep the end of the log in view as records arrive (scrolling up stops it, the bottom starts it again)"
@@ -1103,10 +1115,11 @@ const SOURCE_TEXT: Record<JobOverviewLayout['source']['kind'], string> = {
     experiments: 'saved for the experiment',
     groups: 'saved for the group',
     projects: 'saved in the project folder',
+    dashboards: 'saved for the dashboard',
 };
 
 /** The singular of a collection scope, for the buttons */
-const SCOPE_NAME: Record<string, string> = { experiments: 'experiment', groups: 'group', projects: 'project' };
+const SCOPE_NAME: Record<string, string> = { experiments: 'experiment', groups: 'group', projects: 'project', dashboards: 'dashboard' };
 
 /** The layout shown: the one of the job, or the built-in explorer of its data */
 export type OverviewView = 'job' | 'explore';
@@ -1300,6 +1313,11 @@ const AddButtons: React.FC<{ files: JobData['files']; blocks: OverviewBlock[]; o
                 <LuPlus /> {block.title}
             </Button>
         ))}
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'section', title: 'New Section' })}><LuPlus /> Section</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'health', title: 'Run Health' })}><LuPlus /> Health</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'preview-row', title: 'Previews', step: 'latest', scale: 55 })}><LuPlus /> Preview Row</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'preview', title: 'Preview', step: 'latest', scale: 65 })}><LuPlus /> Preview</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'preview-compare', title: 'Before / After Preview', stepA: 'earliest', stepB: 'latest', scale: 65 })}><LuPlus /> Compare Preview</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'artifacts', title: 'Artifacts' })}><LuPlus /> Artifacts</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'files', title: 'Files' })}><LuPlus /> Files</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'stats', title: 'Stats' })}><LuPlus /> Stats</Button>
@@ -1338,6 +1356,7 @@ export const LayoutPanels: React.FC<{
 }> = ({ jrJobId, files, oneRank, layout, available, editing, onChange, onEditor }) => {
     const { panels } = layout;
     const extensions = useBujangExtensions();
+    const [collapsedSections, setCollapsedSections] = useState<Record<number, boolean>>({});
     const setPanels = (next: OverviewPanel[] | null) => next && onChange({ panels: next });
     // without widths: the same for all
     const setColumns = (i: number, columns: OverviewBlock[][], widths?: number[]) => setPanels(replaced(panels, i, {
@@ -1355,6 +1374,87 @@ export const LayoutPanels: React.FC<{
             return definition
                 ? <ExtensionPanel key={id} jrJobId={jrJobId} files={files} panel={panel as unknown as ExtensionBlock} definition={definition} actions={actions} />
                 : <UnknownPanel key={id} panel={panel as { kind: string; title?: string }} actions={actions} />;
+        }
+        if (panel.kind === 'health') {
+            return (
+                <PanelFrame key={id} title={panel.title || 'Run Health'} kind="health" actions={actions}>
+                    <HealthPanelBody jrJobId={jrJobId} />
+                </PanelFrame>
+            );
+        }
+        if (panel.kind === 'preview-compare') {
+            return (
+                <PanelFrame key={id} title={panel.title || 'Before / After Preview'} kind="preview-compare" actions={actions}>
+                    <PreviewCompareBody
+                        jrJobId={jrJobId}
+                        view={panel.view}
+                        stepA={panel.stepA}
+                        stepB={panel.stepB}
+                        scale={panel.scale}
+                        glob={panel.glob}
+                        folder={panel.folder}
+                        title={panel.title}
+                        editing={actions.editing}
+                        onChange={(patch) => actions.onChange({ ...panel, ...patch })}
+                    />
+                </PanelFrame>
+            );
+        }
+        if (panel.kind === 'section') {
+            return (
+                <Box key={id} pt={2} pb={1} borderBottom="1px solid var(--color-border)">
+                    <HStack justify="space-between" align="center" gap={2}>
+                        <Box>
+                            <Text fontSize="sm" fontWeight="bold" letterSpacing="wide" textTransform="uppercase" color="var(--color-text)">
+                                {panel.title || 'Section'}
+                            </Text>
+                            {panel.subtitle && <Text fontSize="xs" color="var(--color-text-muted)">{panel.subtitle}</Text>}
+                        </Box>
+                        {actions.editing && (
+                            <HStack gap={0}>
+                                <Button size="2xs" variant="ghost" onClick={() => actions.onMove(-1)} title="Move up"><LuArrowUp /></Button>
+                                <Button size="2xs" variant="ghost" onClick={() => actions.onMove(1)} title="Move down"><LuArrowDown /></Button>
+                                <Button size="2xs" variant="ghost" onClick={actions.onRemove} title="Remove"><LuX /></Button>
+                            </HStack>
+                        )}
+                    </HStack>
+                </Box>
+            );
+        }
+        if (panel.kind === 'preview-row') {
+            return (
+                <PanelFrame key={id} title={panel.title || 'Previews'} kind="preview-row" actions={actions}>
+                    <PreviewRowBody
+                        jrJobId={jrJobId}
+                        step={panel.step}
+                        scale={panel.scale}
+                        glob={panel.glob}
+                        views={panel.views}
+                        folder={panel.folder}
+                        title={panel.title}
+                        editing={actions.editing}
+                        onChange={(patch) => actions.onChange({ ...panel, ...patch })}
+                    />
+                </PanelFrame>
+            );
+        }
+        if (panel.kind === 'preview') {
+            return (
+                <PanelFrame key={id} title={panel.title || 'Preview'} kind="preview" actions={actions}>
+                    <PreviewSingleBody
+                        jrJobId={jrJobId}
+                        view={panel.view}
+                        viewIndex={panel.viewIndex}
+                        step={panel.step}
+                        scale={panel.scale}
+                        glob={panel.glob}
+                        folder={panel.folder}
+                        title={panel.title}
+                        editing={actions.editing}
+                        onChange={(patch) => actions.onChange({ ...panel, ...patch })}
+                    />
+                </PanelFrame>
+            );
         }
         if (panel.kind === 'artifacts') {
             return <ArtifactPanel key={id} jrJobId={jrJobId} files={files} panel={panel} actions={actions} />;
@@ -1455,18 +1555,83 @@ export const LayoutPanels: React.FC<{
                     The layout has no panel: add some with Edit, or charts from the Explore data layout.
                 </Text>
             )}
-            {panels.map((panel, i) => (
-                panel.kind === 'columns'
-                    ? columnsPanel(panel, i)
-                    : block(panel, String(i), {
-                        editing,
-                        onEditor,
-                        onMove: (by) => setPanels(swapped(panels, i, by)),
-                        onRemove: () => setPanels(without(panels, i)),
-                        onSplit: () => setColumns(i, [[panel], []]),
-                        onChange: (next) => setPanels(replaced(panels, i, next)),
-                    })
-            ))}
+            {(() => {
+                let hidden = false;
+                return panels.map((panel, i) => {
+                    if (panel.kind === 'section') {
+                        const isCollapsed = !editing && (collapsedSections[i] ?? !!panel.collapsed);
+                        hidden = isCollapsed;
+                        return (
+                            <Box
+                                key={`section-${i}`}
+                                pt={i === 0 ? 0 : 2}
+                                pb={1.5}
+                                borderBottom="1px solid var(--color-border)"
+                            >
+                                <HStack justify="space-between" align="center" gap={2} wrap="wrap">
+                                    {editing ? (
+                                        <HStack gap={2} flex={1} wrap="wrap">
+                                            <Input
+                                                size="xs"
+                                                w="220px"
+                                                fontWeight="bold"
+                                                placeholder="Section title"
+                                                value={panel.title ?? ''}
+                                                onChange={(e) => setPanels(replaced(panels, i, { ...panel, title: e.target.value }))}
+                                            />
+                                            <Input
+                                                size="xs"
+                                                flex={1}
+                                                minW="200px"
+                                                placeholder="Optional subtitle"
+                                                value={panel.subtitle ?? ''}
+                                                onChange={(e) => setPanels(replaced(panels, i, { ...panel, subtitle: e.target.value || undefined }))}
+                                            />
+                                        </HStack>
+                                    ) : (
+                                        <HStack
+                                            gap={2}
+                                            cursor="pointer"
+                                            userSelect="none"
+                                            onClick={() => setCollapsedSections((prev) => ({ ...prev, [i]: !isCollapsed }))}
+                                        >
+                                            <Text fontSize="xs" color="var(--color-text-muted)">
+                                                {isCollapsed ? '▸' : '▾'}
+                                            </Text>
+                                            <Text fontSize="sm" fontWeight="bold" letterSpacing="wide" textTransform="uppercase" color="var(--color-text)">
+                                                {panel.title || 'Section'}
+                                            </Text>
+                                            {panel.subtitle && (
+                                                <Text fontSize="xs" color="var(--color-text-muted)">
+                                                    · {panel.subtitle}
+                                                </Text>
+                                            )}
+                                        </HStack>
+                                    )}
+                                    {editing && (
+                                        <HStack gap={0}>
+                                            <Button size="2xs" variant="ghost" onClick={() => setPanels(swapped(panels, i, -1))} title="Move up"><LuArrowUp /></Button>
+                                            <Button size="2xs" variant="ghost" onClick={() => setPanels(swapped(panels, i, 1))} title="Move down"><LuArrowDown /></Button>
+                                            <Button size="2xs" variant="ghost" onClick={() => setPanels(without(panels, i))} title="Remove section header"><LuX /></Button>
+                                        </HStack>
+                                    )}
+                                </HStack>
+                            </Box>
+                        );
+                    }
+                    if (hidden) return null;
+                    return panel.kind === 'columns'
+                        ? columnsPanel(panel, i)
+                        : block(panel, String(i), {
+                            editing,
+                            onEditor,
+                            onMove: (by) => setPanels(swapped(panels, i, by)),
+                            onRemove: () => setPanels(without(panels, i)),
+                            onSplit: () => setColumns(i, [[panel], []]),
+                            onChange: (next) => setPanels(replaced(panels, i, next)),
+                        });
+                });
+            })()}
             {editing && (
                 <AddButtons files={files} blocks={available} onAdd={(added) => setPanels([...panels, added])}>
                     {[2, 3].map((n) => (

@@ -3,6 +3,7 @@ import { Badge, Box, Button, Dialog, Field, HStack, Input, Text, VStack, Wrap } 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LuFolderPlus, LuGitCommitHorizontal, LuStar } from 'react-icons/lu';
 import { getJobMarks, saveSlurmJob, setJobMarks } from '../api';
+import { groupColorPalette } from '../jobStatus';
 import type { ApiError, JobMarks } from '../types';
 import { toaster } from '../toast';
 
@@ -162,7 +163,7 @@ export const JobGroupsButton: React.FC<{ jrJobId: string }> = ({ jrJobId }) => {
                                                 key={name}
                                                 size="sm"
                                                 variant={on ? 'solid' : 'outline'}
-                                                colorPalette="purple"
+                                                colorPalette={groupColorPalette(name)}
                                                 onClick={() => toggle(name)}
                                             >
                                                 {name}

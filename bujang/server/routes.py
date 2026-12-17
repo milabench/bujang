@@ -104,6 +104,11 @@ ROUTES: list[Route] = [
     ),
     Route("GET", "/collections/{organizer}/{value}/overview/layout", "collection_overview_layout"),
     Route("POST", "/overview/layouts", "overview_layouts_save", body=True),
+    # Custom dashboards (glob patterns and/or manual run lists compared via /collections/dashboards/<id>/*)
+    Route("GET", "/dashboards", "dashboards_list"),
+    Route("GET", "/dashboards/{dashboard_id}", "dashboard_get"),
+    Route("POST", "/dashboards", "dashboard_save", body=True),
+    Route("DELETE", "/dashboards/{dashboard_id}", "dashboard_delete"),
     # Templates and profiles
     Route("GET", "/templates", "templates_list"),
     Route("GET", "/templates/{template_name:path}", "template_content"),

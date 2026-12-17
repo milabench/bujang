@@ -172,38 +172,36 @@ const xFields = (spec: unknown, out = new Set<string>()): Set<string> => {
     return out;
 };
 
-/** The rows without the first `skip` x values of each event of each file. An x the spec computes: their `start`, else their `time` */
+/** Keep only rows whose x-axis value is >= `skip` (e.g. skip=200 skips until step 200).
+ *  For Unix-timestamp x fields (> 1e9), skips `skip` seconds from the earliest value. */
 export const skipFirst = <T extends Record<string, unknown>, >(rows: T[], spec: unknown, skip: number): T[] => {
     if (!(skip > 0)) return rows;
     const fields = [...xFields(spec), 'start', 'time'];
-    const groups = new Map<string, T[]>();
-    rows.forEach((r) => {
-        const key = `${r._file ?? ''}|${r.type ?? ''}`;
-        const group = groups.get(key);
-        if (group) group.push(r); else groups.set(key, [r]);
+    const field = fields.find((f) => rows.some((r) => typeof r[f] === 'number'));
+    if (!field) return rows;
+    let minVal = Infinity;
+    for (const r of rows) {
+        const v = r[field];
+        if (typeof v === 'number' && v < minVal) minVal = v;
+    }
+    const cutoff = minVal > 1e9 && minVal < 1e11 ? minVal + skip : skip;
+    return rows.filter((r) => {
+        const v = r[field];
+        return typeof v !== 'number' || v >= cutoff;
     });
-    const dropped = new Set<T>();
-    groups.forEach((group) => {
-        const field = fields.find((f) => group.some((r) => typeof r[f] === 'number'));
-        if (!field) return;
-        const values = [...new Set(group.map((r) => r[field]).filter((v): v is number => typeof v === 'number'))].sort((a, b) => a - b);
-        const last = values[Math.min(skip, values.length) - 1];
-        group.forEach((r) => { if (typeof r[field] === 'number' && (r[field] as number) <= last) dropped.add(r); });
-    });
-    return rows.filter((r) => !dropped.has(r));
 };
 
-/** The number of first x values a chart leaves out */
+/** Minimum x-axis value to show (rows with x < skip are hidden) */
 export const SkipInput: React.FC<{ value: number; onChange: (skip: number) => void; onDone?: () => void }> = ({ value, onChange, onDone }) => (
-    <HStack gap={1} as="label" title="Leave out the first x values (of each event of each file)">
+    <HStack gap={1} as="label" title="Skip rows with x < value (e.g. 200 starts at step 200)">
         <Text fontSize="xs" color="var(--color-text-muted)">skip</Text>
         <Input
             size="2xs"
-            w="56px"
+            w="72px"
             type="number"
             min={0}
             step={1}
-            aria-label="First x values left out"
+            aria-label="Skip until x value"
             value={value || ''}
             placeholder="0"
             onChange={(e) => onChange(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
@@ -254,9 +252,11 @@ export const VegaChart: React.FC<{
                     datasets: { ...((spec.datasets as object) || {}), rows },
                     background: 'transparent',
                 };
+                const dark = colorMode === 'dark' || isDarkPage();
                 const result = await embed(ref.current, full as never, {
                     actions: { export: true, source: false, compiled: false, editor: false },
-                    theme: colorMode === 'dark' || isDarkPage() ? 'dark' : undefined,
+                    theme: dark ? 'dark' : undefined,
+                    ...(dark ? { config: { text: { fill: '#e2e8f0' } } } : {}),
                     // canvas: the CSS reset of the page (font: inherit) would restyle the SVG texts Vega measured
                     renderer: 'canvas',
                     ...(inputs ? { bind: inputs } : {}),

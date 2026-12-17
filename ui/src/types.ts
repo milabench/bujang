@@ -1136,6 +1136,11 @@ export type StatName = 'total' | 'busy' | 'count' | 'mean' | 'std' | 'min' | 'me
 export type OverviewBlock =
     | { kind: 'artifacts'; title?: string; files?: string }
     | { kind: 'files'; title?: string }
+    | { kind: 'section'; title?: string; subtitle?: string; collapsed?: boolean }
+    | { kind: 'health'; title?: string }
+    | { kind: 'preview-row'; title?: string; step?: number | 'latest'; scale?: number; views?: string[]; glob?: string; folder?: string }
+    | { kind: 'preview'; title?: string; view?: string; viewIndex?: number; step?: number | 'latest'; scale?: number; glob?: string; folder?: string }
+    | { kind: 'preview-compare'; title?: string; view?: string; stepA?: number | 'earliest'; stepB?: number | 'latest'; scale?: number; glob?: string; folder?: string }
     | { kind: 'stats'; title?: string; metrics?: StatsMetric[]; show?: StatName[] }
     /** a row per job: its arguments (`args`: their names; absent: the ones that differ), its state, the `metrics` */
     | { kind: 'compare'; title?: string; metrics?: CompareMetric[]; args?: string[] }
@@ -1178,7 +1183,28 @@ export interface OverviewLayout {
 }
 
 /** A collection of jobs with an Overview of its own (the jobs compared): its organizer */
-export type CollectionScope = 'experiments' | 'groups' | 'projects';
+export type CollectionScope = 'experiments' | 'groups' | 'projects' | 'dashboards';
+
+export interface DashboardMatchedJob {
+    jr_job_id: string;
+    slurm_id: string;
+    name: string;
+    label: string;
+    state: string;
+    created?: number | null;
+}
+
+export interface CustomDashboard {
+    id: string;
+    name: string;
+    description: string;
+    glob: string;
+    jobs: string[];
+    created?: number | null;
+    updated?: number | null;
+    matched_count: number;
+    matched_jobs: DashboardMatchedJob[];
+}
 
 export type OverviewScope = 'experiment' | 'script' | CollectionScope;
 

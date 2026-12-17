@@ -41,7 +41,7 @@ import { JobImportantStar } from './JobMarks';
 import { AgentBadge } from './AgentActivityView';
 import { COMPACT_ROWS, NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../constants';
 import type { AgentTag, PersitedJobInfo, SlurmJob } from '../types';
-import { statusPalette, statusRank } from '../jobStatus';
+import { groupColorPalette, statusPalette, statusRank, useGroupColors } from '../jobStatus';
 
 /** One row of the jobs table: a job in squeue, a job folder, or both (same jr job id) */
 export interface JobRow {
@@ -754,7 +754,9 @@ const JobRowView: React.FC<{
     onRelease: (jobId: string) => void;
     onRerun: (jrJobId: string) => void;
     onGroup: (group: string) => void;
-}> = ({ row, striped, logsPath, pipelinePath, onCancel, onRelease, onRerun, onGroup }) => (
+}> = ({ row, striped, logsPath, pipelinePath, onCancel, onRelease, onRerun, onGroup }) => {
+    const groupColors = useGroupColors();
+    return (
     <Table.Row _hover={{ bg: 'var(--color-bg-hover)' }} bg={striped ? 'var(--color-bg-stripe)' : 'transparent'}>
         <Table.Cell pl={{ base: 3, [SMALL_SCREEN]: 5 }} pr={{ base: 2, [SMALL_SCREEN]: 3 }}>
             <HStack gap={2}>
@@ -803,12 +805,16 @@ const JobRowView: React.FC<{
             )}
         </Table.Cell>
         <Table.Cell>
-            <HStack gap={2} flexWrap="wrap" maxW={CLIP.name}>
+            <HStack gap={2} flexWrap="nowrap" maxW={CLIP.name} minW={0}>
                 {/* the name opens the logs (away from cancel at the end of the row: no misclick) */}
-                <Link to={logsPath} title={`View Logs: ${row.name}`} style={{ minWidth: 0, maxWidth: '100%' }}>
+                <Link
+                    to={logsPath}
+                    title={`View Logs: ${row.name}`}
+                    style={{ minWidth: 0, flex: '0 1 auto', overflow: 'hidden' }}
+                >
                     <ClipText
                         text={row.name}
-                        maxW={CLIP.name}
+                        maxW="100%"
                         color="var(--color-text)"
                         _hover={{ textDecoration: 'underline', color: 'var(--color-link, var(--color-primary))' }}
                     />
@@ -818,8 +824,9 @@ const JobRowView: React.FC<{
                         key={g}
                         size="sm"
                         variant="subtle"
-                        colorPalette="purple"
+                        colorPalette={groupColorPalette(g, groupColors)}
                         cursor="pointer"
+                        flexShrink={0}
                         title={`Only the jobs of the group ${g}`}
                         onClick={() => onGroup(g)}
                         maxW={CLIP.badge}
@@ -881,7 +888,8 @@ const JobRowView: React.FC<{
             </HStack>
         </Table.Cell>
     </Table.Row>
-);
+    );
+};
 
 /** the runtime of a job; a running one ticks every 30 s */
 const RuntimeText: React.FC<{ row: JobRow }> = ({ row }) => {

@@ -4,6 +4,8 @@ import { LuBot, LuBrush, LuCalendarClock, LuCpu, LuList, LuRocket, LuSend, LuSet
 /** Names of the bujang views. */
 export type BujangView =
     | 'jobs'
+    | 'dashboards'
+    | 'dashboardDetails'
     | 'submitJob'
     | 'jobDetails'
     | 'jobLogs'
@@ -25,6 +27,8 @@ export type BujangView =
 /** URL builders the views use to link to each other. */
 export interface BujangPaths {
     jobs: () => string;
+    dashboards: () => string;
+    dashboardDetails: (id: string) => string;
     submitJob: () => string;
     jobDetails: (slurmJobId: string | number, jrJobId: string) => string;
     jobLogs: (slurmJobId: string | number, jrJobId: string) => string;
@@ -62,6 +66,8 @@ export interface BujangPaths {
 /** Default URL layout (react-router patterns), relative to the host's basePath. */
 export const defaultRoutePatterns: Record<BujangView, string> = {
     jobs: '/jobs',
+    dashboards: '/dashboards',
+    dashboardDetails: '/dashboards/:dashboardId',
     submitJob: '/jobs/submit',
     jobDetails: '/jobrunner/:slurmJobId/:jrJobId',
     jobLogs: '/joblogs/:slurmJobId/:jrJobId',
@@ -94,6 +100,8 @@ export function createBujangPaths(basePath: string = ''): BujangPaths {
     const seg = (v: string | number) => encodeURIComponent(String(v));
     return {
         jobs: () => `${b}/jobs`,
+        dashboards: () => `${b}/dashboards`,
+        dashboardDetails: (id) => `${b}/dashboards/${seg(id)}`,
         submitJob: () => `${b}/jobs/submit`,
         jobDetails: (slurmJobId, jrJobId) => `${b}/jobrunner/${seg(slurmJobId)}/${seg(jrJobId)}`,
         jobLogs: (slurmJobId, jrJobId) => `${b}/joblogs/${seg(slurmJobId)}/${seg(jrJobId)}`,

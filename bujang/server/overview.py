@@ -63,8 +63,8 @@ log = logging.getLogger("bujang")
 SCOPES = ("experiment", "script")
 # the Overview of a collection of jobs (an experiment, a group, a project: the jobs compared), saved by
 # its organizer and value; a project's in its repository (<project folder>/layouts/overview.yaml)
-COLLECTIONS = ("experiments", "groups", "projects")
-BLOCK_KINDS = ("logs", "chart", "artifacts", "files", "stats", "compare")
+COLLECTIONS = ("experiments", "groups", "projects", "dashboards")
+BLOCK_KINDS = ("logs", "chart", "artifacts", "files", "stats", "compare", "preview-row", "preview", "preview-compare", "section", "health")
 PANEL_KINDS = (*BLOCK_KINDS, "columns")
 # kinds the plugins add (`Plugin.overview_blocks()`): their fields besides kind and title, None for any
 _PLUGIN_KINDS: dict[str, frozenset | None] = {}
@@ -93,6 +93,11 @@ _FIELDS = {
     "logs": _COMMON | {"levels", "files"},
     "artifacts": _COMMON | {"files"},
     "files": _COMMON,
+    "preview-row": _COMMON | {"step", "scale", "views", "glob", "folder"},
+    "preview": _COMMON | {"view", "step", "viewIndex", "scale", "glob", "folder"},
+    "preview-compare": _COMMON | {"view", "stepA", "stepB", "scale", "glob", "folder"},
+    "section": _COMMON | {"subtitle", "collapsed"},
+    "health": _COMMON,
     "stats": _COMMON | {"metrics", "show"},
     # a row per job (`_job`, else per file): its arguments (`args`: their names, all when absent), its status
     # and a statistic of the number fields in `metrics`: [{"event", "field", "stat"?, "title"?, "scale"?, "rules"?}]
@@ -116,8 +121,8 @@ _FIELDS = {
         "zero",
     },
 }
-_STRINGS = {"title", "event", "files", "mark", "x", "y", "aggregate", "color", "column", "row"}
-_BOOLS = {"log_x", "log_y", "zero"}
+_STRINGS = {"title", "event", "files", "mark", "x", "y", "aggregate", "color", "column", "row", "glob", "view", "folder", "subtitle"}
+_BOOLS = {"log_x", "log_y", "zero", "collapsed"}
 _JOB_SUFFIX = re.compile(r"_[0-9a-f]{8}$")
 
 
@@ -475,7 +480,15 @@ def _named(panels: list) -> dict[str, dict]:
     return found
 
 
-def _expand(panels: list, job: _JobData, named: dict) -> list[dict]:
+def _expand(
+    panels: list,
+    job: _JobData,
+    named: dict,
+    *,
+    data: dict | None = None,
+    job_info: JobInfo | None = None,
+    preview_fallback=None,
+) -> list[dict]:
     """The panels of a layout file for a job: those without data left out, the specs filled"""
     out = []
     for panel in panels:
@@ -496,12 +509,36 @@ def _expand(panels: list, job: _JobData, named: dict) -> list[dict]:
         if not job.has(needs):
             continue
         panel = {k: v for k, v in panel.items() if k not in ("id", "needs")}
-        if panel.get("kind") == "events":
+        kind = panel.get("kind")
+        if kind == "events":
             out.append(panel)
-        elif panel.get("kind") == "columns":
+        elif kind == "auto-previews":
+            found = build_preview_panels(job_info) if job_info is not None else []
+            if not found and preview_fallback is not None and job_info is not None:
+                found = preview_fallback(job_info) or []
+            out.extend(found)
+        elif kind == "auto-loss-breakdown":
+            if data is not None:
+                out.extend(build_loss_breakdown_panels(data))
+        elif kind == "auto-lr-loss":
+            if data is not None:
+                lr_p = build_lr_loss_panel(data)
+                if lr_p is not None:
+                    out.append(lr_p)
+        elif kind == "health" and panel.get("only_with_metrics"):
+            evs = _collect_event_fields(data or {})
+            if evs.get("train") or evs.get("val") or evs.get("timing"):
+                out.append({k: v for k, v in panel.items() if k != "only_with_metrics"})
+        elif kind == "columns":
             if not isinstance(panel.get("columns"), list) or not all(isinstance(c, list) for c in panel["columns"]):
                 raise ValueError("layout: columns must be a list of lists of panels")
-            columns = [(column, _expand(column, job, named)) for column in panel["columns"]]
+            columns = [
+                (
+                    column,
+                    _expand(column, job, named, data=data, job_info=job_info, preview_fallback=preview_fallback),
+                )
+                for column in panel["columns"]
+            ]
             kept = [i for i, (column, expanded) in enumerate(columns) if expanded or not column]
             left = [columns[i][1] for i in kept]
             if len(left) == 1 and len(left) < len(columns):
@@ -524,6 +561,23 @@ def _expand(panels: list, job: _JobData, named: dict) -> list[dict]:
     return out
 
 
+def _prune_empty_sections(panels: list[dict]) -> list[dict]:
+    """Drop any `section` header that has no non-section panels following it before the next section or end."""
+    out: list[dict] = []
+    for i, panel in enumerate(panels):
+        if panel.get("kind") == "section":
+            has_content = False
+            for nxt in panels[i + 1 :]:
+                if nxt.get("kind") == "section":
+                    break
+                has_content = True
+                break
+            if not has_content:
+                continue
+        out.append(panel)
+    return out
+
+
 def _events(panels: list[dict], job: _JobData) -> list[dict]:
     """`panels` with the `events` one replaced by a chart per plotted event the others do not draw, for a
     job with neither loss nor throughput"""
@@ -539,22 +593,24 @@ def _events(panels: list[dict], job: _JobData) -> list[dict]:
     return out
 
 
-def _layout(content: dict, data: dict) -> dict:
+def _layout(content: dict, data: dict, job_info: JobInfo | None = None, preview_fallback=None) -> dict:
     """The layout the content of a layout file gives a job (ValueError when it is not valid)"""
     job = _JobData(data)
     named = _named(_read_file(DEFAULT_FILE)["panels"])
-    return validate({"panels": _events(_expand(content["panels"], job, named), job)})
+    expanded = _expand(content["panels"], job, named, data=data, job_info=job_info, preview_fallback=preview_fallback)
+    panels = _prune_empty_sections(_events(expanded, job))
+    return validate({"panels": panels})
 
 
-def layout_file(path: str, data: dict) -> dict:
+def layout_file(path: str, data: dict, job: JobInfo | None = None, preview_fallback=None) -> dict:
     """The layout a layout file (``layouts/*.yaml``, `use:` of the built-in panels included) gives a job
     whatever its ``jobs`` patterns: for a plugin's `overview_layout` (ValueError when it is not valid)"""
-    return _layout(_read_file(path), data)
+    return _layout(_read_file(path), data, job_info=job, preview_fallback=preview_fallback)
 
 
-def default_layout(data: dict) -> dict:
+def default_layout(data: dict, job: JobInfo | None = None) -> dict:
     """The built-in layout (DEFAULT_FILE) for the data files of a job (`data`: GET /jobs/<id>/data)"""
-    return _layout(_read_file(DEFAULT_FILE), data)
+    return _layout(_read_file(DEFAULT_FILE), data, job_info=job)
 
 
 def default_blocks(data: dict) -> list[dict]:
@@ -594,6 +650,380 @@ def job_keys(job: JobInfo) -> dict:
     return {"experiment": job.meta("experiment.txt") or None, "script": script_key(job)}
 
 
+_AGGREGATE_LOSS_NAMES = frozenset({"loss", "loss_smooth", "loss_median", "loss_std", "loss_total", "loss_raw"})
+
+
+def _collect_event_fields(data: dict) -> dict[str, set[str]]:
+    events: dict[str, set[str]] = {}
+    for f in (data or {}).get("files") or []:
+        for e in f.get("events") or []:
+            if not isinstance(e, dict):
+                continue
+            ev_name = e.get("event")
+            if ev_name is None:
+                continue
+            fields = e.get("fields") or []
+            events.setdefault(ev_name, set()).update(
+                x["name"] for x in fields if isinstance(x, dict) and "name" in x
+            )
+    return events
+
+
+def _loss_color_scale(comp_names: list[str]) -> dict:
+    if comp_names:
+        return {"domain": comp_names, "scheme": "tableau20"}
+    return {"scheme": "tableau20"}
+
+
+def build_loss_breakdown_panels(data: dict) -> list[dict]:
+    """Generic Final Loss Breakdown (pie) + Loss Components Evolution (stacked) panels when `loss_*` fields exist."""
+    events = _collect_event_fields(data)
+    train_fields = events.get("train", set())
+    val_fields = events.get("val", set())
+    comp_fields = sorted(
+        f for f in (train_fields | val_fields) if f.startswith("loss_") and f not in _AGGREGATE_LOSS_NAMES
+    )
+    train_comp_fields = sorted(
+        f for f in train_fields if f.startswith("loss_") and f not in _AGGREGATE_LOSS_NAMES
+    )
+    comp_names = [f[5:] for f in comp_fields]
+
+    has_breakdown_ev = "loss_breakdown" in events and {"component", "value"} <= events["loss_breakdown"]
+    pie_panel: dict | None = None
+    if has_breakdown_ev:
+        pie_panel = {
+            "kind": "chart",
+            "title": "Final Loss Breakdown (pie)",
+            "event": "loss_breakdown",
+            "spec": {
+                "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+                "data": {"name": "rows"},
+                "params": [
+                    {
+                        "name": "phase",
+                        "value": "train",
+                        "bind": {"input": "select", "name": "phase ", "options": {"field": "phase"}},
+                    }
+                ],
+                "transform": [
+                    {"filter": "datum.phase === phase && datum.abs_value > 0"},
+                    {"calculate": "datum.pct >= 6 ? format(datum.pct, '.0f') + '%' : ''", "as": "pct_label"},
+                ],
+                "layer": [
+                    {
+                        "mark": {
+                            "type": "arc",
+                            "innerRadius": 48,
+                            "outerRadius": 108,
+                            "padAngle": 0.02,
+                            "cornerRadius": 3,
+                            "tooltip": True,
+                        },
+                        "encoding": {
+                            "theta": {"field": "abs_value", "type": "quantitative", "stack": True},
+                            "order": {"field": "abs_value", "type": "quantitative", "sort": "descending"},
+                            "color": {
+                                "field": "component",
+                                "type": "nominal",
+                                "title": "component",
+                                "scale": _loss_color_scale(comp_names),
+                                "legend": {"orient": "bottom", "columns": 2, "labelLimit": 170},
+                            },
+                            "tooltip": [
+                                {"field": "head", "title": "head"},
+                                {"field": "component", "title": "component"},
+                                {"field": "value", "title": "value", "format": ".4f"},
+                                {"field": "pct", "title": "% share (|v|)", "format": ".1f"},
+                                {"field": "phase", "title": "phase"},
+                                {"field": "step", "title": "step"},
+                            ],
+                        },
+                    },
+                    {
+                        "mark": {"type": "text", "radius": 80, "fontSize": 11, "fontWeight": "bold", "color": "#ffffff"},
+                        "encoding": {
+                            "theta": {"field": "abs_value", "type": "quantitative", "stack": True},
+                            "order": {"field": "abs_value", "type": "quantitative", "sort": "descending"},
+                            "text": {"field": "pct_label"},
+                        },
+                    },
+                ],
+                "width": "container",
+                "height": 260,
+                "autosize": {"type": "fit-x", "contains": "padding"},
+            },
+        }
+    elif train_comp_fields and "step" in train_fields:
+        # Pure-Vega fallback for any JSONL/SQLite job that logs `loss_*` columns on `train` without `loss_breakdown`
+        pie_panel = {
+            "kind": "chart",
+            "title": "Final Loss Breakdown (pie)",
+            "event": "train",
+            "spec": {
+                "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+                "data": {"name": "rows"},
+                "transform": [
+                    {"filter": "datum.type === 'train' && isValid(datum.step)"},
+                    {"joinaggregate": [{"op": "max", "field": "step", "as": "_max_step"}]},
+                    {"filter": "datum.step === datum._max_step"},
+                    {"fold": train_comp_fields, "as": ["raw_component", "value"]},
+                    {"filter": "isValid(datum.value)"},
+                    {"calculate": "replace(datum.raw_component, /^loss_/, '')", "as": "component"},
+                    {"calculate": "abs(datum.value)", "as": "abs_value"},
+                    {"filter": "datum.abs_value > 0"},
+                    {"joinaggregate": [{"op": "sum", "field": "abs_value", "as": "_tot"}]},
+                    {"calculate": "datum._tot > 0 ? 100 * datum.abs_value / datum._tot : 0", "as": "pct"},
+                    {"calculate": "datum.pct >= 6 ? format(datum.pct, '.0f') + '%' : ''", "as": "pct_label"},
+                ],
+                "layer": [
+                    {
+                        "mark": {
+                            "type": "arc",
+                            "innerRadius": 48,
+                            "outerRadius": 108,
+                            "padAngle": 0.02,
+                            "cornerRadius": 3,
+                            "tooltip": True,
+                        },
+                        "encoding": {
+                            "theta": {"field": "abs_value", "type": "quantitative", "stack": True},
+                            "order": {"field": "abs_value", "type": "quantitative", "sort": "descending"},
+                            "color": {
+                                "field": "component",
+                                "type": "nominal",
+                                "title": "component",
+                                "scale": _loss_color_scale(comp_names),
+                                "legend": {"orient": "bottom", "columns": 2, "labelLimit": 170},
+                            },
+                            "tooltip": [
+                                {"field": "component", "title": "component"},
+                                {"field": "value", "title": "value", "format": ".4f"},
+                                {"field": "pct", "title": "% share (|v|)", "format": ".1f"},
+                                {"field": "step", "title": "step"},
+                            ],
+                        },
+                    },
+                    {
+                        "mark": {"type": "text", "radius": 80, "fontSize": 11, "fontWeight": "bold", "color": "#ffffff"},
+                        "encoding": {
+                            "theta": {"field": "abs_value", "type": "quantitative", "stack": True},
+                            "order": {"field": "abs_value", "type": "quantitative", "sort": "descending"},
+                            "text": {"field": "pct_label"},
+                        },
+                    },
+                ],
+                "width": "container",
+                "height": 260,
+                "autosize": {"type": "fit-x", "contains": "padding"},
+            },
+        }
+
+    evol_panel: dict | None = None
+    if train_comp_fields and "step" in train_fields:
+        evol_panel = {
+            "kind": "chart",
+            "title": "Loss Components Evolution (last N steps)",
+            "event": "train",
+            "spec": {
+                "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+                "data": {"name": "rows"},
+                "params": [
+                    {
+                        "name": "last_n",
+                        "value": 2000,
+                        "bind": {
+                            "input": "select",
+                            "name": "last steps ",
+                            "options": [500, 1000, 2000, 5000, 10000, 0],
+                            "labels": ["500", "1,000", "2,000", "5,000", "10,000", "All"],
+                        },
+                    },
+                    {
+                        "name": "mode",
+                        "value": "rel_latest",
+                        "bind": {
+                            "input": "select",
+                            "name": "scale ",
+                            "options": ["rel_latest", "pct", "raw"],
+                            "labels": ["Relative to latest (×)", "100% share", "Raw value"],
+                        },
+                    },
+                    {
+                        "name": "smooth",
+                        "value": 10,
+                        "bind": {
+                            "input": "select",
+                            "name": "smooth ",
+                            "options": [0, 10, 25],
+                            "labels": ["Off", "10 pts", "25 pts"],
+                        },
+                    },
+                ],
+                "transform": [
+                    {"filter": "datum.type === 'train' && isValid(datum.step)"},
+                    {"joinaggregate": [{"op": "max", "field": "step", "as": "max_step"}]},
+                    {"filter": "last_n === 0 || datum.step >= datum.max_step - last_n"},
+                    {"fold": train_comp_fields, "as": ["raw_component", "raw_loss"]},
+                    {"filter": "isValid(datum.raw_loss)"},
+                    {
+                        "window": [{"op": "mean", "field": "raw_loss", "as": "s10"}],
+                        "frame": [-9, 0],
+                        "groupby": ["raw_component"],
+                        "sort": [{"field": "step", "order": "ascending"}],
+                    },
+                    {
+                        "window": [{"op": "mean", "field": "raw_loss", "as": "s25"}],
+                        "frame": [-24, 0],
+                        "groupby": ["raw_component"],
+                        "sort": [{"field": "step", "order": "ascending"}],
+                    },
+                    {
+                        "calculate": "smooth === 25 ? datum.s25 : smooth === 10 ? datum.s10 : datum.raw_loss",
+                        "as": "loss_val",
+                    },
+                    {"calculate": "replace(datum.raw_component, /^loss_/, '')", "as": "component"},
+                    {"calculate": "abs(datum.loss_val)", "as": "abs_loss"},
+                    {"joinaggregate": [{"op": "sum", "field": "abs_loss", "as": "step_total_abs"}], "groupby": ["step"]},
+                    {
+                        "calculate": "datum.step_total_abs > 0 ? 100 * datum.abs_loss / datum.step_total_abs : 0",
+                        "as": "share_pct",
+                    },
+                    {"joinaggregate": [{"op": "argmax", "field": "step", "as": "latest_row"}], "groupby": ["component"]},
+                    {
+                        "calculate": "abs(datum.latest_row.loss_val) > 1e-9 ? datum.abs_loss / abs(datum.latest_row.loss_val) : 0",
+                        "as": "rel_latest",
+                    },
+                    {
+                        "calculate": (
+                            "mode === 'pct' ? datum.share_pct "
+                            ": mode === 'rel_latest' ? datum.rel_latest : datum.loss_val"
+                        ),
+                        "as": "plot_val",
+                    },
+                ],
+                "mark": {"type": "area", "opacity": 0.85, "tooltip": True},
+                "encoding": {
+                    "x": {"field": "step", "type": "quantitative", "title": "step", "scale": {"zero": False}},
+                    "y": {
+                        "field": "plot_val",
+                        "type": "quantitative",
+                        "title": "share (%) / × latest / loss",
+                        "stack": "zero",
+                    },
+                    "color": {
+                        "field": "component",
+                        "type": "nominal",
+                        "title": "component",
+                        "scale": _loss_color_scale(comp_names),
+                        "legend": {"orient": "bottom", "columns": 4, "labelLimit": 160},
+                    },
+                    "tooltip": [
+                        {"field": "step", "title": "step"},
+                        {"field": "component", "title": "component"},
+                        {"field": "rel_latest", "title": "× latest", "format": ".2f"},
+                        {"field": "share_pct", "title": "share (%)", "format": ".1f"},
+                        {"field": "loss_val", "title": "raw value", "format": ".4f"},
+                    ],
+                },
+                "width": "container",
+                "height": 260,
+                "autosize": {"type": "fit-x", "contains": "padding"},
+            },
+        }
+
+    if pie_panel and evol_panel:
+        return [{"kind": "columns", "widths": [1, 2], "columns": [[pie_panel], [evol_panel]]}]
+    return [p for p in (pie_panel, evol_panel) if p is not None]
+
+
+def build_preview_panels(job: JobInfo) -> list[dict]:
+    """Generic Preview Row panels when `output/previews` contains step/epoch preview images."""
+    folder = getattr(job, "path", None) or getattr(job, "folder", None)
+    if not folder:
+        return []
+    pdir = os.path.join(folder, "output", "previews")
+    if not os.path.isdir(pdir):
+        return []
+    has_any = False
+    has_worst = False
+    has_best = False
+    try:
+        for name in os.listdir(pdir):
+            lower = name.lower()
+            if lower.endswith((".png", ".jpg", ".jpeg", ".webp")):
+                has_any = True
+                if "_worst_" in lower:
+                    has_worst = True
+                elif "_best_" in lower:
+                    has_best = True
+    except OSError:
+        return []
+    if not has_any:
+        return []
+
+    main_preview: dict = {"kind": "preview-row", "title": "Previews", "step": "latest", "scale": 55}
+    if has_worst or has_best:
+        main_preview["glob"] = "!worst_*, !best_*"
+    panels: list[dict] = [main_preview]
+    if has_worst:
+        panels.append({"kind": "preview-row", "title": "Worst Examples", "step": "latest", "scale": 55, "glob": "worst_*"})
+    if has_best:
+        panels.append({"kind": "preview-row", "title": "Best Examples", "step": "latest", "scale": 55, "glob": "best_*"})
+    return panels
+
+
+def build_lr_loss_panel(data: dict) -> dict | None:
+    """Generic LR schedule (log right-axis) overlaid on train loss when `lr` and `loss` are logged."""
+    events = _collect_event_fields(data)
+    train_fields = events.get("train", set())
+    if not {"loss", "lr"} <= train_fields:
+        return None
+    x_field = "step" if "step" in train_fields else ("epoch" if "epoch" in train_fields else None)
+    if x_field is None:
+        return None
+    return {
+        "kind": "chart",
+        "title": "LR Schedule & Loss",
+        "event": "train",
+        "spec": {
+            "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+            "data": {"name": "rows"},
+            "layer": [
+                {
+                    "transform": [{"filter": "datum.type === 'train' && isValid(datum.loss)"}],
+                    "mark": {"type": "line", "opacity": 0.75, "tooltip": True},
+                    "encoding": {
+                        "x": {"field": x_field, "type": "quantitative", "title": x_field, "scale": {"zero": False}},
+                        "y": {"field": "loss", "type": "quantitative", "title": "train loss", "scale": {"zero": False}},
+                        "color": {"datum": "train loss"},
+                        "detail": {"field": "_file", "type": "nominal"},
+                    },
+                },
+                {
+                    "transform": [{"filter": "datum.type === 'train' && isValid(datum.lr) && datum.lr > 0"}],
+                    "mark": {"type": "line", "strokeDash": [4, 3], "strokeWidth": 1.8, "tooltip": True},
+                    "encoding": {
+                        "x": {"field": x_field, "type": "quantitative", "title": x_field, "scale": {"zero": False}},
+                        "y": {
+                            "field": "lr",
+                            "type": "quantitative",
+                            "title": "learning rate (log)",
+                            "scale": {"type": "log"},
+                            "axis": {"orient": "right", "grid": False, "format": ".1e"},
+                        },
+                        "color": {"datum": "lr"},
+                        "detail": {"field": "_file", "type": "nominal"},
+                    },
+                },
+            ],
+            "resolve": {"scale": {"y": "independent"}},
+            "width": "container",
+            "height": 240,
+            "autosize": {"type": "fit-x", "contains": "padding"},
+        },
+    }
+
+
 def resolve(job: JobInfo, data: dict, saved, plugins=(), setting=None, folders=()) -> dict:
     """{"layout", "source": {"kind", "name"}, "label", "keys", "layouts"} of a job. `label`: the name a layout
     file gives itself, or None. `layouts`: every layout the page can show, as {"layout", "source", "label"}:
@@ -619,7 +1049,7 @@ def resolve(job: JobInfo, data: dict, saved, plugins=(), setting=None, folders=(
         for path in _layout_files(folder):
             try:
                 content = _read_file(path)
-                found = entry(_layout(content, data), kind, name_of(path), content["name"])
+                found = entry(_layout(content, data, job_info=job), kind, name_of(path), content["name"])
             except (OSError, ValueError) as exc:
                 log.warning("bujang: %s: %s", path, exc)
                 continue
@@ -641,7 +1071,7 @@ def resolve(job: JobInfo, data: dict, saved, plugins=(), setting=None, folders=(
     if setting:
         add("setting", None, setting, "the overview_layout setting")
     built_in = _read_file(DEFAULT_FILE)
-    layouts.append(entry(_layout(built_in, data), "default", None, built_in["name"]))
+    layouts.append(entry(_layout(built_in, data, job_info=job), "default", None, built_in["name"]))
     return {**layouts[0], "keys": keys, "layouts": layouts + others}
 
 

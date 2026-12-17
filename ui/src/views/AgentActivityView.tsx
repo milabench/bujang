@@ -349,7 +349,21 @@ export const AgentActivityView: React.FC = () => {
 
             <HStack align="start" gap={6}>
                 <VStack w="340px" flexShrink={0} align="stretch" gap={2}>
-                    <Button size="sm" variant={session ? 'outline' : 'solid'} onClick={() => select('')}>
+                    <Button
+                        size="sm"
+                        variant={session ? 'outline' : 'solid'}
+                        {...(!session
+                            ? {
+                                  bg: 'var(--color-primary)',
+                                  color: 'var(--color-primary-text)',
+                                  _hover: { bg: 'var(--color-primary-hover)' },
+                              }
+                            : {
+                                  borderColor: 'var(--color-border)',
+                                  color: 'var(--color-text)',
+                              })}
+                        onClick={() => select('')}
+                    >
                         All sessions
                     </Button>
                     {loadingSessions && <Spinner />}

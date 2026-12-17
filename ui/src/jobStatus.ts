@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+
 /**
  * The color of a job state (Chakra color palette name), the same on every page: the badge of the jobs
  * list, the job page, the steps of a pipeline. Completed is green, every other kind of state has its own.
@@ -52,4 +54,96 @@ export const statusRank = (status?: string | null): number => {
     // sacct writes "CANCELLED by 1234"
     const state = SHORT[upper] ?? upper.split(/\s/)[0];
     return RANK[state] ?? UNKNOWN_RANK;
+};
+
+export const GROUP_PALETTES = [
+    'purple',
+    'teal',
+    'blue',
+    'green',
+    'orange',
+    'pink',
+    'cyan',
+    'yellow',
+    'red',
+    'gray',
+] as const;
+
+export const GROUP_SWATCH_HEX: Record<string, string> = {
+    purple: '#9f7aea',
+    teal: '#38b2ac',
+    blue: '#4299e1',
+    green: '#48bb78',
+    orange: '#ed8936',
+    pink: '#ed64a6',
+    cyan: '#0bc5ea',
+    yellow: '#ecc94b',
+    red: '#f56565',
+    gray: '#a0aec0',
+};
+
+const GROUP_COLORS_KEY = 'bujang-group-colors';
+const GROUP_COLORS_EVENT = 'bujang-group-colors-changed';
+let defaultGroupColors: Record<string, string> = {};
+
+/** Set host-provided default colors for known group names (user overrides in localStorage always win). */
+export const setDefaultGroupColors = (colors: Record<string, string>): void => {
+    defaultGroupColors = { ...defaultGroupColors, ...colors };
+};
+
+export const getGroupColors = (): Record<string, string> => {
+    try {
+        const raw = localStorage.getItem(GROUP_COLORS_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+};
+
+export const setGroupColor = (group: string, palette: string | null): void => {
+    const next = getGroupColors();
+    if (!palette) {
+        delete next[group];
+    } else {
+        next[group] = palette;
+    }
+    try {
+        localStorage.setItem(GROUP_COLORS_KEY, JSON.stringify(next));
+    } catch {
+        // ignore storage errors
+    }
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event(GROUP_COLORS_EVENT));
+    }
+};
+
+/** Re-render component whenever user tweaks group badge colors. */
+export const useGroupColors = (): Record<string, string> => {
+    const [colors, setColors] = useState<Record<string, string>>(getGroupColors);
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const onChange = () => setColors(getGroupColors());
+        window.addEventListener(GROUP_COLORS_EVENT, onChange);
+        window.addEventListener('storage', onChange);
+        return () => {
+            window.removeEventListener(GROUP_COLORS_EVENT, onChange);
+            window.removeEventListener('storage', onChange);
+        };
+    }, []);
+    return colors;
+};
+
+/** Chakra color palette for a group name: user override > host default > deterministic hash. */
+export const groupColorPalette = (group: string, overrides?: Record<string, string>): string => {
+    const map = overrides ?? getGroupColors();
+    if (map[group]) return map[group];
+    if (defaultGroupColors[group]) return defaultGroupColors[group];
+    let h = 2166136261;
+    for (let i = 0; i < group.length; i++) {
+        h ^= group.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return GROUP_PALETTES[(h >>> 0) % (GROUP_PALETTES.length - 1)];
 };

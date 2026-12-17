@@ -36,7 +36,10 @@ MAX_READS = 64
 
 
 def tails(processor: DataProcessor) -> bool:
-    """Whether the files of `processor` can be read by `JsonlTail`: JSON lines read by `JsonlProcessor.records`"""
+    """Whether the files of `processor` can be tailed incrementally by `LiveData`:
+    either the built-in `JsonlProcessor` or a custom `DataProcessor` defining `open_tail(path)`."""
+    if callable(getattr(processor, "open_tail", None)):
+        return True
     return (
         isinstance(processor, JsonlProcessor)
         and isinstance(processor, RecordProcessor)
@@ -51,12 +54,19 @@ class LiveFile:
         self.path = path
         self.processor = processor
         self.max_rows = max_rows
-        self.tail = JsonlTail(path)
+        open_tail = getattr(processor, "open_tail", None)
+        if callable(open_tail):
+            self.tail = open_tail(path)
+            self._custom_tail = True
+        else:
+            self.tail = JsonlTail(path)
+            self._custom_tail = False
         self.lock = threading.Lock()
         self._start()
 
     def _start(self) -> None:
         self.rows: deque = deque(maxlen=self.max_rows)
+        self.snapshots: dict[str, list[tuple[str, dict]]] = {}
         self.schema = SchemaBuilder(self.processor)
         # rows that are not in `rows` anymore (the oldest, over max_rows)
         self.dropped = 0
@@ -65,26 +75,44 @@ class LiveFile:
     def refresh(self) -> int:
         """Read what was added to the file; the number of rows added"""
         added = 0
+        snapshot_events: frozenset[str] = frozenset(getattr(self.tail, "snapshot_events", ()))
         for _ in range(MAX_READS):
             if not self.tail.changed():
                 break
             records = self.tail.read()
             if self.tail.restarted:
                 self._start()
+            pending_snapshots: dict[str, list[tuple[str, dict]]] = {}
             for record in records:
-                item = self.processor.unwrap(record)
+                item = record if self._custom_tail else self.processor.unwrap(record)
                 if item is None:
+                    continue
+                ev = item[0]
+                if ev in snapshot_events:
+                    pending_snapshots.setdefault(ev, []).append(item)
+                    self.schema.add(*item)
+                    added += 1
                     continue
                 if len(self.rows) == self.max_rows:
                     self.dropped += 1
                 self.rows.append(item)
                 self.schema.add(*item)
                 added += 1
+            if pending_snapshots:
+                self.snapshots.update(pending_snapshots)
             if not records and not self.tail.restarted:
                 break
         if added:
             self._json = None
         return added
+
+    def all_rows(self) -> list[tuple[str, dict]]:
+        if not self.snapshots:
+            return list(self.rows)
+        out = list(self.rows)
+        for items in self.snapshots.values():
+            out.extend(items)
+        return out
 
     def schema_json(self) -> dict:
         if self._json is None:
@@ -142,7 +170,7 @@ class LiveData:
         with live.lock:
             if complete and live.dropped:
                 return processor.read(path)
-            return iter(list(live.rows))
+            return iter(live.all_rows())
 
     def forget(self, path: str) -> None:
         with self.lock:

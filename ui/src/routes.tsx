@@ -3,6 +3,7 @@ import { Route } from 'react-router-dom';
 import { ORGANIZER_VIEWS, PROJECT_VIEWS, defaultRoutePatterns, normalizeBasePath } from './paths';
 import type { BujangView } from './paths';
 import { JobsView } from './views/JobsView';
+import { DashboardDetailsView, DashboardsView } from './views/DashboardsView';
 import { JobSubmitView } from './views/JobSubmitView';
 import { JobDetailsView } from './views/JobDetails';
 import { JobLogsView } from './views/JobLogs';
@@ -37,6 +38,8 @@ export interface BujangRouteObject {
 
 const elements: Record<BujangView, () => React.ReactElement> = {
     jobs: () => <JobsView />,
+    dashboards: () => <DashboardsView />,
+    dashboardDetails: () => <DashboardDetailsView />,
     submitJob: () => <JobSubmitView />,
     jobDetails: () => <JobDetailsView />,
     jobLogs: () => <JobLogsView />,

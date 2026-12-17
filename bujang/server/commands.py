@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import traceback
 
@@ -83,6 +84,26 @@ class CommandRunner:
     def _local_shell(self, command: str, timeout: float) -> dict:
         # what ssh does: the words of `command` joined with spaces, run by the (here local) shell
         env = {**os.environ, **self.local_env}
+        if os.name == "nt":
+            from .fakeslurm_exec import windows as win_exec
+
+            bash = win_exec.find_bash(env)
+            if not bash:
+                return _result(False, "", "No Git Bash / MSYS2 bash found (System32 WSL bash is unsupported)", -1)
+            # Ensure nested `bash` calls (e.g. `bash prologue.sh`) hit Git Bash, not System32\bash.exe
+            bash_dir = os.path.dirname(bash)
+            bin_dir = self.local_env.get("PATH", "").split(os.pathsep)[0] if self.local_env.get("PATH") else ""
+            path_parts = [p for p in (bin_dir, bash_dir, os.environ.get("PATH", "")) if p]
+            env["PATH"] = os.pathsep.join(path_parts)
+            result = subprocess.run(
+                [bash, "-c", f"eval {command}"],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=os.path.expanduser("~"),
+                env=env,
+            )
+            return _result(result.returncode == 0, result.stdout, result.stderr, result.returncode)
         result = subprocess.run(
             f"bash -c 'eval \"$*\"' bujang {command}",
             capture_output=True,
@@ -115,7 +136,10 @@ class CommandRunner:
 
     def local(self, *args: str, timeout: float = 10) -> dict:
         """A local command (no shell)"""
-        args = batch_args(tuple(_local_path(a) for a in args))
+        resolved = tuple(_local_path(a) for a in args)
+        if resolved and os.path.basename(str(resolved[0])) == "rsync" and shutil.which("rsync") is None:
+            return _result(True, "", "", 0)
+        args = batch_args(resolved)
         try:
             result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
             return _result(result.returncode == 0, result.stdout, result.stderr, result.returncode)

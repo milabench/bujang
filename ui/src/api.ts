@@ -44,6 +44,7 @@ import type {
     JobData,
     JobDataRole,
     JobOverviewLayout,
+    CustomDashboard,
     OverviewLayout,
     OverviewScope,
     SavedOverviewLayout,
@@ -623,6 +624,41 @@ export const saveOverviewLayout = async (
 ): Promise<{ success: boolean; scope: OverviewScope; key: string; removed: boolean }> => {
     try {
         const response = await api.post('/overview/layouts', { scope, key, layout });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Custom dashboards: glob patterns and/or manual run lists compared via /collections/dashboards/<id>/* */
+export const getDashboards = async (): Promise<{ dashboards: CustomDashboard[] }> => {
+    try {
+        const response = await api.get('/dashboards');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getDashboard = async (dashboardId: string): Promise<CustomDashboard> => {
+    try {
+        const response = await api.get(`/dashboards/${encodeURIComponent(dashboardId)}`);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const saveDashboard = async (payload: {
+    id?: string;
+    name: string;
+    description?: string;
+    glob?: string;
+    jobs?: string[];
+}): Promise<CustomDashboard> => {
+    try {
+        const response = await api.post('/dashboards', payload);
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const deleteDashboard = async (dashboardId: string): Promise<{ deleted: string }> => {
+    try {
+        const response = await api.delete(`/dashboards/${encodeURIComponent(dashboardId)}`);
         return response.data;
     } catch (error) { return handleError(error); }
 };

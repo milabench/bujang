@@ -9,10 +9,12 @@ import {
     HStack,
     Button,
     Group,
-    NativeSelect,
+    Popover,
+    Portal,
+    Checkbox,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
-import { LuPlus, LuRefreshCw, LuStar, LuTimer } from 'react-icons/lu';
+import { LuChevronDown, LuPlus, LuRefreshCw, LuStar, LuTimer } from 'react-icons/lu';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     getSlurmJobs,
@@ -78,39 +80,94 @@ const ago = (ts: number | null | undefined, now: number): string => {
 /** "clusters" -> "cluster": the label of an organizer's filter */
 const filterLabel = (name: string) => (name.length > 3 && name.endsWith('s') ? name.slice(0, -1) : name);
 
-/** One dropdown per organizer folder (clusters, experiments, ...) with its values; the choice is in the URL */
+/** "mila", "mila, lynx", "3 of 5": what a filter shows when closed */
+const summary = (ticked: string[]): string => {
+    if (ticked.length === 0) return 'all';
+    if (ticked.length <= 2) return ticked.join(', ');
+    return `${ticked.length} selected`;
+};
+
+/** One filter per organizer folder (clusters, experiments, ...): several of its values can be ticked
+ * (the jobs under any of them); the choice is in the URL */
 const OrganizerFilters: React.FC<{
     organizers: OrganizerGroups[];
-    selected: Record<string, string>;
-    onChange: (name: string, value: string) => void;
+    selected: Record<string, string[]>;
+    onChange: (name: string, values: string[]) => void;
     onClear: () => void;
 }> = ({ organizers, selected, onChange, onClear }) => {
-    const shown = organizers.filter((o) => o.groups.length > 0 || selected[o.name]);
+    const shown = organizers.filter((o) => o.groups.length > 0 || selected[o.name]?.length);
     if (shown.length === 0) return null;
     return (
         <HStack gap={3} flexWrap="wrap">
-            {shown.map((o) => (
-                <HStack key={o.name} gap={2}>
-                    <Text fontSize="sm" color="var(--color-text-muted)">{filterLabel(o.name)}:</Text>
-                    <NativeSelect.Root size="xs" w="auto" minW="120px">
-                        <NativeSelect.Field
-                            value={selected[o.name] ?? ''}
-                            onChange={(e) => onChange(o.name, e.target.value)}
-                            aria-label={`Filter by ${filterLabel(o.name)}`}
-                            borderColor={selected[o.name] ? 'var(--color-primary)' : undefined}
-                        >
-                            <option value="">all</option>
-                            {o.groups.map((g) => (
-                                <option key={g.value} value={g.value}>{g.value} ({g.jobs.length})</option>
-                            ))}
-                            {selected[o.name] && !o.groups.some((g) => g.value === selected[o.name]) && (
-                                <option value={selected[o.name]}>{selected[o.name]} (0)</option>
-                            )}
-                        </NativeSelect.Field>
-                        <NativeSelect.Indicator />
-                    </NativeSelect.Root>
-                </HStack>
-            ))}
+            {shown.map((o) => {
+                const ticked = selected[o.name] ?? [];
+                const label = filterLabel(o.name);
+                const counts = new Map(o.groups.map((g) => [g.value, g.jobs.length]));
+                // a ticked value that has no job (any more) stays visible, to untick it
+                const choices = [...o.groups.map((g) => g.value), ...ticked.filter((v) => !counts.has(v))];
+                const on = ticked.length > 0;
+                return (
+                    <HStack key={o.name} gap={2}>
+                        <Text fontSize="sm" color="var(--color-text-muted)">{label}:</Text>
+                        <Popover.Root positioning={{ placement: 'bottom-start' }} lazyMount>
+                            <Popover.Trigger asChild>
+                                <Button
+                                    size="xs"
+                                    variant="outline"
+                                    minW="120px"
+                                    justifyContent="space-between"
+                                    fontWeight="normal"
+                                    borderColor={on ? 'var(--color-primary)' : undefined}
+                                    color="var(--color-text)"
+                                    aria-label={`Filter by ${label}`}
+                                    title={on ? ticked.join('\n') : `Filter by ${label}`}
+                                >
+                                    <Text as="span" truncate maxW="220px">{summary(ticked)}</Text>
+                                    <LuChevronDown />
+                                </Button>
+                            </Popover.Trigger>
+                            <Portal>
+                                <Popover.Positioner>
+                                    <Popover.Content
+                                        w="auto"
+                                        minW="180px"
+                                        maxW="320px"
+                                        bg="var(--color-bg-card)"
+                                        borderWidth="1px"
+                                        borderColor="var(--color-border)"
+                                    >
+                                        <Popover.Body p={3}>
+                                            <VStack align="stretch" gap={1.5} maxH="300px" overflowY="auto">
+                                                {choices.map((v) => (
+                                                    <Checkbox.Root
+                                                        key={v}
+                                                        size="sm"
+                                                        checked={ticked.includes(v)}
+                                                        onCheckedChange={(e) =>
+                                                            onChange(o.name, e.checked ? [...ticked, v] : ticked.filter((t) => t !== v))
+                                                        }
+                                                    >
+                                                        <Checkbox.HiddenInput />
+                                                        <Checkbox.Control />
+                                                        <Checkbox.Label color="var(--color-text)" fontSize="sm">
+                                                            {v} <Text as="span" color="var(--color-text-muted)">({counts.get(v) ?? 0})</Text>
+                                                        </Checkbox.Label>
+                                                    </Checkbox.Root>
+                                                ))}
+                                            </VStack>
+                                            {on && (
+                                                <Button size="xs" variant="ghost" mt={2} color="var(--color-text-muted)" onClick={() => onChange(o.name, [])}>
+                                                    Clear
+                                                </Button>
+                                            )}
+                                        </Popover.Body>
+                                    </Popover.Content>
+                                </Popover.Positioner>
+                            </Portal>
+                        </Popover.Root>
+                    </HStack>
+                );
+            })}
             {Object.keys(selected).length > 0 && (
                 <Button size="xs" variant="ghost" onClick={onClear} color="var(--color-text-muted)">Clear filters</Button>
             )}
@@ -207,7 +264,8 @@ export const JobsView: React.FC<JobsViewProps> = ({ filters, title, pageTitle, h
         retry: false,
     });
 
-    // ?clusters=mila&experiments=lr-sweep: the jobs under every chosen value
+    // ?clusters=mila&clusters=lynx&experiments=lr-sweep: the jobs under any ticked value of each organizer,
+    // and under every organizer filtered
     const [params, setParams] = useSearchParams();
     // the fixed filters are not offered in the filter bar
     const shownOrganizers = React.useMemo(
@@ -216,26 +274,27 @@ export const JobsView: React.FC<JobsViewProps> = ({ filters, title, pageTitle, h
     );
     const organizerNames = React.useMemo(() => shownOrganizers.map((o) => o.name), [shownOrganizers]);
     const selected = React.useMemo(() => {
-        const out: Record<string, string> = {};
+        const out: Record<string, string[]> = {};
         for (const name of organizerNames) {
-            const value = params.get(name);
-            if (value) out[name] = value;
+            const values = params.getAll(name).filter(Boolean);
+            if (values.length > 0) out[name] = values;
         }
         return out;
     }, [params, organizerNames]);
     const allowed = React.useMemo(() => {
-        const sets = Object.entries({ ...selected, ...filters }).map(([name, value]) => {
-            const group = organizers.find((o) => o.name === name)?.groups.find((g) => g.value === value);
-            return new Set<string>(group?.jobs ?? []);
+        const fixed = Object.fromEntries(Object.entries(filters ?? {}).map(([name, value]) => [name, [value]]));
+        const sets = Object.entries({ ...selected, ...fixed }).map(([name, values]) => {
+            const groups = organizers.find((o) => o.name === name)?.groups ?? [];
+            return new Set<string>(groups.filter((g) => values.includes(g.value)).flatMap((g) => g.jobs));
         });
         if (sets.length === 0) return null;
         const [first, ...rest] = sets;
         return new Set<string>([...first].filter((id) => rest.every((set) => set.has(id))));
     }, [selected, filters, organizers]);
-    const setFilter = (name: string, value: string) => {
+    const setFilter = (name: string, value: string | string[]) => {
         const next = new URLSearchParams(params);
-        if (value) next.set(name, value);
-        else next.delete(name);
+        next.delete(name);
+        for (const v of Array.isArray(value) ? value : [value]) if (v) next.append(name, v);
         setParams(next, { replace: true });
     };
     const clearFilters = () => {

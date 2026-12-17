@@ -107,6 +107,8 @@ FAKE_SLURM_FILE = "fakeslurm.db"
 PIPELINE_RUNS = ".pipelines"
 # rsync_jobrunner_folder: not run, the cluster had a full rsync less than min_refresh_interval ago
 RSYNC_RECENT = 2
+# GET /jobs/persited (the Jobs page): the most recent jobs of each cluster
+PERSISTED_PER_CLUSTER = 100
 # the timers of the background sync fire every sync_interval: a full rsync that comes a little early
 # (the previous one started late) is not turned away
 _TIMER_SLACK = 2.0
@@ -2249,7 +2251,8 @@ class Bujang:
             return {"error": str(e)}, 500
 
     def persisted(self):
-        return self.persisted_limited(100)
+        # the most recent jobs of each cluster: a cluster submitting many jobs does not hide the others
+        return self.persisted_limited(per_cluster=PERSISTED_PER_CLUSTER)
 
     def status(self):
         # sinfo -h through bujang.remote (throttled, shared answer): this works even during maintenance
@@ -2260,16 +2263,16 @@ class Bujang:
         reason = result.skipped.get(name) or result.errors.get(name) or "no answer"
         return {"status": "offline", "reason": reason}
 
-    def persisted_limited(self, limit=None):
+    def persisted_limited(self, limit=None, per_cluster=None):
         """The jobs of the local cache, most recently modified first (from the index: no folder is
-        read, the background sync keeps it fresh)"""
+        read, the background sync keeps it fresh); `limit` in all, `per_cluster` of each cluster"""
         try:
             self.ensure_index()
             now = time.time()
             jobs = []
             runs_of = self._step_runs()
             pending: dict[str, list[str]] = {}
-            for row in self.state.jobs(kind="job", limit=limit):
+            for row in self.state.jobs(kind="job", limit=limit, per_cluster=per_cluster):
                 info = row["info"] or {}
                 acc = row["acc"] or {}
                 if row["slurm_id"] and not S.is_acc_terminal(acc):

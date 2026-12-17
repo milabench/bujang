@@ -458,14 +458,33 @@ class StateDB:
         rows = self._all(select(jobs_table).where(jobs_table.c.jr_job_id == jr_job_id))
         return self._job_row(rows[0]) if rows else None
 
-    def jobs(self, *, kind: str | None = "job", limit: int | None = None, ids: Iterable[str] | None = None) -> list:
-        """Most recently modified first"""
-        stmt = select(jobs_table)
+    def jobs(
+        self,
+        *,
+        kind: str | None = "job",
+        limit: int | None = None,
+        ids: Iterable[str] | None = None,
+        per_cluster: int | None = None,
+    ) -> list:
+        """Most recently modified first; `per_cluster`: at most that many of each cluster (the most recent
+        ones), so a cluster with many jobs does not push the others out of the list"""
+        j = jobs_table.c
+        where = []
         if kind is not None:
-            stmt = stmt.where(jobs_table.c.kind == kind)
+            where.append(j.kind == kind)
         if ids is not None:
-            stmt = stmt.where(jobs_table.c.jr_job_id.in_(list(ids)))
-        stmt = stmt.order_by(jobs_table.c.modified.desc())
+            where.append(j.jr_job_id.in_(list(ids)))
+        if per_cluster is not None:
+            rank = (
+                func.row_number()
+                .over(partition_by=func.coalesce(j.cluster, ""), order_by=j.modified.desc())
+                .label("_rank")
+            )
+            ranked = select(jobs_table, rank).where(*where).subquery()
+            stmt = select(*[ranked.c[c.name] for c in jobs_table.columns]).where(ranked.c._rank <= int(per_cluster))
+            stmt = stmt.order_by(ranked.c.modified.desc())
+        else:
+            stmt = select(jobs_table).where(*where).order_by(j.modified.desc())
         if limit is not None:
             stmt = stmt.limit(int(limit))
         return [self._job_row(r) for r in self._all(stmt)]

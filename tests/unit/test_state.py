@@ -49,8 +49,9 @@ def test_jobs_per_cluster_keeps_every_cluster(tmp_path):
     db = StateDB(str(tmp_path / "s.db"))
 
     # a busy cluster with many recent jobs, a quiet one with older jobs, one job without a cluster
-    def row(name, cluster, modified):
-        return {"jr_job_id": name, "folder": "/x", "kind": "job", "cluster": cluster, "modified": modified}
+    def row(name, cluster, modified, settled=True):
+        return {"jr_job_id": name, "folder": "/x", "kind": "job", "cluster": cluster, "modified": modified,
+                "settled": settled}
 
     rows = [row(f"busy{i}", "busy", 100 + i) for i in range(10)]
     rows += [row(f"quiet{i}", "quiet", i) for i in range(3)] + [row("none", None, 50)]
@@ -61,6 +62,11 @@ def test_jobs_per_cluster_keeps_every_cluster(tmp_path):
     listed = [r["jr_job_id"] for r in db.jobs(per_cluster=2)]
     assert listed == ["busy9", "busy8", "none", "quiet2", "quiet1"], "most recent first, at most 2 per cluster"
     assert db.jobs(per_cluster=2)[0]["cluster"] == "busy", "the rows keep their columns"
+
+    # a long queue: the jobs that are not over are listed past the limit
+    db.upsert_jobs([row("busy-queued", "busy", -1, settled=False)])
+    listed = [r["jr_job_id"] for r in db.jobs(per_cluster=2)]
+    assert listed == ["busy9", "busy8", "none", "quiet2", "quiet1", "busy-queued"]
 
 
 def test_lease(tmp_path):

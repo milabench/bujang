@@ -6,7 +6,8 @@
     bujang service update --no-restart
 
 The upgrade uses the tool that installed bujang (`uv tool upgrade bujang`, pip or `uv pip`), the same
-as the Update button of the UI. The units restarted are the bujang user units that are running
+as the Update button of the UI. A source checkout (editable install) is pulled and rebuilt instead,
+unless it has local changes: see `source_update`. The units restarted are the bujang user units that are running
 (`bujang`, `bujang-fakeslurm`, or the ones given with --unit), only when the version changed. Jobs
 keep running: the fake slurm unit uses KillMode=process. `bujang service auto-update` runs this
 command from a systemd timer (a launchd agent on macOS).
@@ -66,6 +67,10 @@ def run_update(check: bool = False, force: bool = False, restart: bool = True, u
 
     units = list(units) or [common.SERVE_UNIT, common.SLURM_UNIT]
     method = update.install_method()
+    if method["kind"] == "editable":
+        from .source_update import run_source_update
+
+        return run_source_update(check=check, force=force, restart=restart, units=units)
     previous = update.installed_version() or update.current_version()
     log(f"installed: {previous} ({method['kind']})")
 
@@ -123,7 +128,7 @@ def run_update(check: bool = False, force: bool = False, restart: bool = True, u
 
 
 class Update(Command):
-    """Upgrade bujang from PyPI and restart its running services"""
+    """Upgrade bujang (from PyPI, or git pull a source checkout) and restart its running services"""
 
     name: str = "update"
 

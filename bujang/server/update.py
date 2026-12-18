@@ -96,7 +96,7 @@ def install_method() -> dict:
     package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     in_site = any(part in ("site-packages", "dist-packages") for part in package_dir.split(os.sep))
     if direct.get("dir_info", {}).get("editable") or not in_site:
-        return {"kind": "editable", "command": None, "hint": "a source checkout: update it with git pull"}
+        return {"kind": "editable", "command": None, "hint": "a source checkout: bujang service update pulls it"}
 
     uv = shutil.which("uv")
     if os.path.exists(os.path.join(sys.prefix, "uv-receipt.toml")) and uv:

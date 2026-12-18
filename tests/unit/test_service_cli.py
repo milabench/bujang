@@ -113,11 +113,130 @@ def test_update_upgrades_and_restarts_active_units(fake_update):
     assert len(state["ran"]) == 1
 
 
-def test_update_source_checkout_is_left_alone(fake_update):
-    state, method = fake_update
-    method.update(kind="editable", command=None, hint="git pull")
-    assert main(["service", "update"]) == 2
-    assert state["ran"] == [] and state["restarted"] == []
+# ── a source checkout (editable install): git pull, rebuild, restart ──
+
+
+@pytest.fixture
+def checkout(home, monkeypatch):
+    """A clone of a bare origin, the editable bujang of this environment; the steps record what they do"""
+    import subprocess
+
+    from bujang.cli.service import source_update
+    from bujang.cli.service import update as cli_update
+    from bujang.server import update
+
+    tmp, _ = home
+    for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "t@t")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+
+    def git(cwd, *args):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+    origin, upstream, clone = tmp / "origin.git", tmp / "upstream", tmp / "clone"
+    git(tmp, "init", "--quiet", "--bare", "-b", "main", str(origin))
+    git(tmp, "clone", "--quiet", str(origin), str(upstream))
+    (upstream / "ui").mkdir()
+    (upstream / "ui" / "app.ts").write_text("1")
+    (upstream / "pyproject.toml").write_text("version = 1")
+    (upstream / "README.md").write_text("readme")
+    git(upstream, "add", ".")
+    git(upstream, "commit", "--quiet", "-m", "first")
+    git(upstream, "push", "--quiet", "origin", "HEAD:main")
+    git(tmp, "clone", "--quiet", str(origin), str(clone))
+    static = clone / "bujang" / "cli" / "serve" / "static"
+
+    state = {"built": 0, "reinstalled": 0, "restarted": [], "active": {"bujang"}}
+
+    def build_ui(root, changed):
+        state["built"] += 1
+        static.mkdir(parents=True, exist_ok=True)
+        (static / "index.html").write_text("ui")
+        return 0
+
+    def reinstall(root):
+        state["reinstalled"] += 1
+        return 0
+
+    def commit(path, text, message="change"):
+        (upstream / path).write_text(text)
+        git(upstream, "commit", "--quiet", "-am", message)
+        git(upstream, "push", "--quiet", "origin", "HEAD:main")
+
+    monkeypatch.setattr(update, "install_method", lambda: {"kind": "editable", "command": None, "hint": ""})
+    monkeypatch.setattr(source_update, "package_root", lambda: str(clone))
+    monkeypatch.setattr(source_update, "build_ui", build_ui)
+    monkeypatch.setattr(source_update, "reinstall", reinstall)
+    monkeypatch.setattr(cli_update, "unit_active", lambda name: name in state["active"])
+    monkeypatch.setattr(cli_update, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(service, "systemctl", lambda *args, check=True: state["restarted"].append(args) or 0)
+    return state, clone, commit, git
+
+
+def test_source_update_first_run_builds_installs_restarts(checkout):
+    state, clone, commit, git = checkout
+    assert main(["service", "update"]) == 0
+    assert (state["built"], state["reinstalled"]) == (1, 1)
+    assert state["restarted"] == [("restart", "bujang.service")]
+    # nothing new: nothing done
+    assert main(["service", "update"]) == 0
+    assert (state["built"], state["reinstalled"], len(state["restarted"])) == (1, 1, 1)
+
+
+def test_source_update_pulls_and_redoes_only_what_changed(checkout):
+    state, clone, commit, git = checkout
+    assert main(["service", "update"]) == 0
+
+    commit("README.md", "new readme")
+    assert main(["service", "update", "--check"]) == 0
+    assert (clone / "README.md").read_text() == "readme"
+
+    assert main(["service", "update"]) == 0
+    assert (clone / "README.md").read_text() == "new readme"
+    assert (state["built"], state["reinstalled"], len(state["restarted"])) == (1, 1, 2)
+
+    commit("ui/app.ts", "2")
+    assert main(["service", "update"]) == 0
+    assert (state["built"], state["reinstalled"], len(state["restarted"])) == (2, 1, 3)
+
+    commit("pyproject.toml", "version = 2")
+    assert main(["service", "update", "--no-restart"]) == 0
+    assert (state["built"], state["reinstalled"], len(state["restarted"])) == (2, 2, 3)
+
+
+def test_source_update_leaves_a_dirty_checkout_alone(checkout):
+    state, clone, commit, git = checkout
+    commit("README.md", "new readme")
+    (clone / "README.md").write_text("my edit")
+    (clone / "notes.txt").write_text("untracked files do not count")
+    assert main(["service", "update"]) == 0
+    assert (clone / "README.md").read_text() == "my edit"
+    assert (state["built"], state["reinstalled"], state["restarted"]) == (0, 0, [])
+
+    # untracked files only: updated
+    git(clone, "checkout", "README.md")
+    assert main(["service", "update"]) == 0
+    assert (clone / "README.md").read_text() == "new readme"
+
+
+def test_source_update_refuses_a_diverged_branch(checkout):
+    state, clone, commit, git = checkout
+    commit("README.md", "upstream")
+    (clone / "pyproject.toml").write_text("local")
+    git(clone, "commit", "--quiet", "-am", "local commit")
+    assert main(["service", "update"]) == 1
+    assert (clone / "README.md").read_text() == "readme"
+    assert state["restarted"] == []
+
+
+def test_source_update_build_failure_does_not_restart(checkout, monkeypatch):
+    from bujang.cli.service import source_update
+
+    state, clone, commit, git = checkout
+    monkeypatch.setattr(source_update, "build_ui", lambda root, changed: 1)
+    assert main(["service", "update"]) == 1
+    assert state["restarted"] == [] and state["reinstalled"] == 0
 
 
 # ── macOS: launchd agents ───────────────────────────────────────────────

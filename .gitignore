@@ -11,4 +11,5 @@ bujang/cli/serve/static/
 .vscode/
 site/
 docs/_build/
-docs/presentation/assets
+docs/presentation
+bujang/cli/*/data/*.pkl

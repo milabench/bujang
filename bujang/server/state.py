@@ -467,7 +467,8 @@ class StateDB:
         per_cluster: int | None = None,
     ) -> list:
         """Most recently modified first; `per_cluster`: at most that many of each cluster (the most recent
-        ones), so a cluster with many jobs does not push the others out of the list"""
+        ones), so a cluster with many jobs does not push the others out of the list, plus every job of it
+        that is not over (a long queue: its pending jobs keep their folder's label and groups)"""
         j = jobs_table.c
         where = []
         if kind is not None:
@@ -481,7 +482,9 @@ class StateDB:
                 .label("_rank")
             )
             ranked = select(jobs_table, rank).where(*where).subquery()
-            stmt = select(*[ranked.c[c.name] for c in jobs_table.columns]).where(ranked.c._rank <= int(per_cluster))
+            stmt = select(*[ranked.c[c.name] for c in jobs_table.columns]).where(
+                or_(ranked.c._rank <= int(per_cluster), ranked.c.settled == 0)
+            )
             stmt = stmt.order_by(ranked.c.modified.desc())
         else:
             stmt = select(jobs_table).where(*where).order_by(j.modified.desc())

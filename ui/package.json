@@ -75,6 +75,7 @@
     "directory": "ui"
   },
   "dependencies": {
+    "marked": "^14.0.0",
     "mermaid": "^11.17.2",
     "vega": "^5.33.1",
     "vega-embed": "^6.29.0",

@@ -58,6 +58,7 @@ from urllib.parse import quote
 
 from . import names
 from .config import DEFAULT_MCP_INSTRUCTIONS
+from .server.pipeline import set_arguments as set_script_arguments
 
 try:
     from mcp.server.mcpserver import Context, MCPServer  # mcp >= 2
@@ -671,7 +672,8 @@ def submit_job(
 
     The script is `script`, or the content of `template` (see list_templates). The resources are
     the sbatch arguments of `profile` (see list_profiles), plus `sbatch_args` (["--time=2:00:00"]),
-    which win over the profile's. `env` sets environment variables at the top of the script.
+    which win over the profile's. `env` sets the script's arguments: a name the script declares as
+    `export NAME=value` is set in place (its default replaced), anything else is exported at the top.
     `reason`: why this job, shown in the UI next to it.
     `experiment`: a name grouping related jobs and pipeline runs (the same for every job of one
     investigation); they are listed together in the local cache, experiments/<experiment>/.
@@ -711,13 +713,19 @@ def submit_job(
 
     if env:
         _check(names.check_env, env)
-        exports = "\n".join(f"export {k}={json.dumps(str(v))}" for k, v in env.items())
-        lines = script.split("\n")
-        # after the shebang and the #SBATCH lines
-        at = 0
-        while at < len(lines) and (lines[at].startswith("#!") or lines[at].startswith("#SBATCH")):
-            at += 1
-        script = "\n".join(lines[:at] + [exports] + lines[at:])
+        # A script's arguments ARE its `export NAME=value` lines, so a plain export above them is
+        # overwritten by the default and the override vanishes without a warning -- a job that runs
+        # happily and is not the one that was asked for. Set the arguments in place first; only what
+        # the script does not declare is exported at the top.
+        script, rest = set_script_arguments(script, env)
+        if rest:
+            exports = "\n".join(f"export {k}={json.dumps(str(v))}" for k, v in rest.items())
+            lines = script.split("\n")
+            # after the shebang and the #SBATCH lines
+            at = 0
+            while at < len(lines) and (lines[at].startswith("#!") or lines[at].startswith("#SBATCH")):
+                at += 1
+            script = "\n".join(lines[:at] + [exports] + lines[at:])
 
     _check(names.check_job_name, job_name, "`job_name`")
     _check(names.check_line, label, "`label`")
@@ -1245,6 +1253,7 @@ def get_collection_overview_layout(organizer: Literal["experiments", "groups", "
     found = _get(f"{base}/overview/layout", "get_collection_overview_layout")
     found.pop("layouts", None)
     found["data"] = _data_files(_get(f"{base}/data", "get_collection_overview_layout"))
+    found["notes"] = _get(f"{base}/notes", "get_collection_overview_layout").get("markdown")
     return found
 
 
@@ -1349,6 +1358,37 @@ def save_overview_layout(
     _require_write(reason)
     body = {"scope": scope, "key": key, "layout": layout}
     return _post("/overview/layouts", "save_overview_layout", reason, body)
+
+
+@tool
+def get_collection_notes(organizer: Literal["experiments", "groups", "projects", "dashboards"], value: str) -> dict:
+    """The Markdown note written for a collection, shown above its Overview panels.
+
+    `markdown` is null when nothing has been written yet. `path` is the file it is kept in: a
+    project's is in its own repository (<project folder>/notes.md), versioned with the code it
+    describes; every other scope's is in the local cache.
+    """
+    base = f"/collections/{quote(organizer)}/{quote(value, safe='')}"
+    return _get(f"{base}/notes", "get_collection_notes")
+
+
+@tool
+def save_collection_notes(
+    organizer: Literal["experiments", "groups", "projects", "dashboards"],
+    value: str,
+    markdown: str | None,
+    reason: str,
+) -> dict:
+    """Write the Markdown note of a collection; null or blank `markdown` removes it.
+
+    This is where the context the panels cannot show goes: what the investigation is for, which
+    arm is the control, what has already been ruled out, and what a reader should conclude. It
+    replaces the note in full, so send the whole text, not a fragment; read the current one with
+    get_collection_notes first when you mean to add to it. At most 256 KB.
+    """
+    _require_write(reason)
+    base = f"/collections/{quote(organizer)}/{quote(value, safe='')}"
+    return _post(f"{base}/notes", "save_collection_notes", reason, {"markdown": markdown})
 
 
 @tool

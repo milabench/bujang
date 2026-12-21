@@ -1141,6 +1141,8 @@ export type OverviewBlock =
     | { kind: 'preview-row'; title?: string; step?: number | 'latest'; scale?: number; views?: string[]; glob?: string; folder?: string }
     | { kind: 'preview'; title?: string; view?: string; viewIndex?: number; step?: number | 'latest'; scale?: number; glob?: string; folder?: string }
     | { kind: 'preview-compare'; title?: string; view?: string; stepA?: number | 'earliest'; stepB?: number | 'latest'; scale?: number; glob?: string; folder?: string }
+    /** a Markdown paragraph between the panels: what a reader needs in order to read the charts around it */
+    | { kind: 'text'; title?: string; text: string; collapsed?: boolean }
     | { kind: 'stats'; title?: string; metrics?: StatsMetric[]; show?: StatName[] }
     /** a row per job: its arguments (`args`: their names; absent: the ones that differ), its state, the `metrics` */
     | { kind: 'compare'; title?: string; metrics?: CompareMetric[]; args?: string[] }
@@ -1184,6 +1186,17 @@ export interface OverviewLayout {
 
 /** A collection of jobs with an Overview of its own (the jobs compared): its organizer */
 export type CollectionScope = 'experiments' | 'groups' | 'projects' | 'dashboards';
+
+/** The Markdown note of a collection (GET /collections/<organizer>/<value>/notes) */
+export interface CollectionNotes {
+    organizer: CollectionScope;
+    value: string;
+    /** null when nothing has been written for this collection yet */
+    markdown: string | null;
+    /** the file it is kept in, null when there is no note */
+    path: string | null;
+    updated: number | null;
+}
 
 export interface DashboardMatchedJob {
     jr_job_id: string;

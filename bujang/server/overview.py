@@ -76,8 +76,15 @@ BLOCK_KINDS = (
     "preview-compare",
     "section",
     "health",
+    "text",
 )
 PANEL_KINDS = (*BLOCK_KINDS, "columns")
+# A collection (an experiment, a group, a project, a dashboard) serves only `data`, `data/rows`,
+# `overview/layout` and `notes`: there is no collection-level artifact, file, log or health
+# endpoint. These kinds are fine on a single job's page and answer 404 on a collection's, which
+# looks to the reader like a broken panel rather than an unsupported one, so they are refused at
+# save time instead.
+JOB_ONLY_KINDS = ("logs", "artifacts", "files", "preview", "preview-row", "preview-compare", "health")
 # kinds the plugins add (`Plugin.overview_blocks()`): their fields besides kind and title, None for any
 _PLUGIN_KINDS: dict[str, frozenset | None] = {}
 MAX_PANELS = 50
@@ -93,6 +100,9 @@ COMPARE_COLORS = ("good", "bad", "warn", "info")
 MAX_RULES = 10
 # rows of a stats panel
 MAX_METRICS = 50
+# the Markdown of one `text` panel. A layout is a page, not a document: a block longer than this
+# belongs in the collection's note (bujang.server.notes), which has its own 256 KB.
+MAX_TEXT = 8 * 1024
 MAX_BYTES = 256 * 1024
 # charts of the built-in layout of a job without loss nor throughput
 DEFAULT_CHARTS = 8
@@ -109,6 +119,9 @@ _FIELDS = {
     "preview": _COMMON | {"view", "step", "viewIndex", "scale", "glob", "folder"},
     "preview-compare": _COMMON | {"view", "stepA", "stepB", "scale", "glob", "folder"},
     "section": _COMMON | {"subtitle", "collapsed"},
+    # a Markdown paragraph between the panels: what a reader needs in order to read the charts around
+    # it -- what the run was for, which arm is the control, what the numbers mean. See MAX_TEXT.
+    "text": _COMMON | {"text", "collapsed"},
     "health": _COMMON,
     "stats": _COMMON | {"metrics", "show"},
     # a row per job (`_job`, else per file): its arguments (`args`: their names, all when absent), its status
@@ -167,8 +180,12 @@ def block_kinds() -> tuple[str, ...]:
     return (*BLOCK_KINDS, *_PLUGIN_KINDS)
 
 
-def validate(layout) -> dict:
-    """The layout checked (ValueError when it is not one); JSON text is parsed"""
+def validate(layout, collection: bool = False) -> dict:
+    """The layout checked (ValueError when it is not one); JSON text is parsed
+
+    `collection`: the layout is a collection's (an experiment, a group, a project, a dashboard),
+    which serves fewer endpoints than a job -- see JOB_ONLY_KINDS.
+    """
     if isinstance(layout, str):
         try:
             layout = json.loads(layout)
@@ -178,7 +195,10 @@ def validate(layout) -> dict:
         raise ValueError('layout: expected {"panels": [...]}')
     if set(layout) - {"panels"}:
         raise ValueError(f"layout: unknown keys {sorted(set(layout) - {'panels'})}")
-    if _validate_panels(layout["panels"], "layout: panel", (*block_kinds(), "columns")) > MAX_PANELS:
+    kinds = (*block_kinds(), "columns")
+    if collection:
+        kinds = tuple(k for k in kinds if k not in JOB_ONLY_KINDS)
+    if _validate_panels(layout["panels"], "layout: panel", kinds) > MAX_PANELS:
         raise ValueError(f"layout: at most {MAX_PANELS} panels")
     if len(json.dumps(layout)) > MAX_BYTES:
         raise ValueError(f"layout: at most {MAX_BYTES // 1024} KiB")
@@ -238,6 +258,12 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
             raise ValueError(f"{where}: skip must be a number of x values, 0 or more")
         if "spec" in panel and not isinstance(panel["spec"], dict):
             raise ValueError(f"{where}: spec must be a Vega-Lite object")
+        if panel["kind"] == "text":
+            text = panel.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f"{where}: text must be the Markdown to show")
+            if len(text) > MAX_TEXT:
+                raise ValueError(f"{where}: text must be at most {MAX_TEXT // 1024} KiB of Markdown")
         if "levels" in panel and not (
             isinstance(panel["levels"], list) and all(isinstance(v, str) for v in panel["levels"])
         ):
@@ -294,7 +320,9 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
             if "widths" in panel and not _valid_widths(panel["widths"], len(columns)):
                 raise ValueError(f"{where}: widths must be a positive number (at most 100) per column")
             for c, column in enumerate(columns):
-                count += _validate_panels(column, f"{where}: column {c}: panel", block_kinds())
+                # the columns of a collection's layout are as restricted as its top level
+                count += _validate_panels(
+                    column, f"{where}: column {c}: panel", tuple(k for k in kinds if k != "columns"))
     return count
 
 

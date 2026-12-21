@@ -6,6 +6,7 @@ import { collectionId } from '../api';
 import type { CollectionScope } from '../types';
 import { usePageTitle } from '../hooks/usePageTitle';
 import { JobDataOverview } from './JobDataOverview';
+import { CollectionNotes } from './CollectionNotes';
 
 export type CollectionTab = 'jobs' | 'overview';
 
@@ -61,6 +62,7 @@ export const CollectionOverview: React.FC<{
                     <Heading size="xl" fontWeight="bold" color="var(--color-text)">{title}</Heading>
                 </HStack>
                 {header}
+                <CollectionNotes key={`note/${organizer}/${value}`} organizer={organizer} value={value} />
                 <JobDataOverview key={`${organizer}/${value}`} jrJobId={collectionId(organizer, value)} />
             </VStack>
         </Box>

@@ -271,3 +271,42 @@ def test_instrumentation_guide():
     assert "TimedIterator" in text and "setup_events" in text and "name: bujang-instrument" not in text
     assert "instrumentation_guide" in {fn.__name__ for fn in mcp_server._TOOLS}
     assert "instrumentation_guide" in mcp_server.default_instructions()
+
+
+def test_env_sets_a_script_argument_rather_than_shadowing_it(monkeypatch):
+    """`env` must win over a script's own `export NAME=default`, not sit above it.
+
+    A script's arguments ARE its `export NAME=value` lines. Injecting the override above them
+    let the default overwrite it, so the job ran with the template's settings and nothing said
+    so -- a run that looks fine and is not the experiment that was asked for.
+    """
+    from bujang import mcp_server
+
+    sent = {}
+    monkeypatch.setattr(
+        mcp_server,
+        "_post",
+        lambda path, tool, reason, body=None, **kw: sent.update(body or {})
+        or {"jr_job_id": "j", "job_id": "1"},
+    )
+    script = (
+        "#!/bin/bash\n"
+        "#SBATCH --ntasks=1\n"
+        "\n"
+        'export TOY="rot2d"\n'
+        'export STEPS="3000"\n'
+        "\n"
+        '"$PY" -m "$TOY" --steps "$STEPS"\n'
+    )
+    mcp_server.submit_job(
+        cluster="alpha",
+        reason="a test of the argument override",
+        script=script,
+        sbatch_args=["-c1"],
+        env={"TOY": "rot2d_codec", "EXTRA": "1"},
+    )
+    out = sent["script"]
+    assert "export TOY=rot2d_codec" in out, "the declared argument is set in place"
+    assert 'export TOY="rot2d"' not in out, "the default is gone, not shadowed"
+    assert out.index("export EXTRA=") < out.index("export TOY="), "what the script does not declare goes on top"
+    assert 'export STEPS="3000"' in out, "arguments that were not overridden keep their default"

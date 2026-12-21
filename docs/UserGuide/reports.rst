@@ -233,6 +233,54 @@ validation loss, the mean throughput) and the loss and throughput charts colored
 for the experiment or the group (``POST /api/slurm/overview/layouts {"scope": "experiments", "key": "<name>", "layout": ...}``, in ``state.db``), and for a project in its repository: ``<project folder>/layouts/overview.yaml``,
 versioned with its code. The MCP tools ``get_collection_overview_layout`` and ``save_overview_layout`` do the same.
 
+Text between the panels
+-----------------------
+
+A ``text`` panel is a Markdown block in the layout itself, between the charts:
+
+.. code-block:: yaml
+
+   - kind: text
+     title: 1. Is the label observable at all?
+     text: |
+       The net can only observe `theta + eta`, so no architecture beats a mean error of `S/2`.
+
+       **What we wanted to see:** the points lying *on* the dashed line, not under it.
+   - {kind: chart, event: result, x: bayes_floor, y: mean}
+
+It renders without a card or a kind badge, so a run of them reads as prose rather than as a column
+of boxes, and it fetches nothing. Use it to say what a chart is for and what the reader should look
+for; that turns an Overview into a report someone can follow months later. At most 8 KiB each --
+anything longer belongs in the collection's note below. Raw HTML is escaped, as it is in a note.
+
+A ``text`` panel works in a column too, as a caption beside its chart. ``section`` remains the plain
+header with an optional one-line ``subtitle``; ``text`` is for the paragraphs.
+
+The note of a collection
+------------------------
+
+The panels say what the numbers are. They cannot say what the investigation was for, which arm is the
+control, what has already been ruled out, or what a reader should conclude -- and that is what goes
+missing between the day the jobs run and the day someone comes back to them.
+
+So each collection has one **Markdown note**, shown above its panels, folded away when it is long. A
+person writes it in the UI (*Add a note*, then *Edit*); an agent writes it with the MCP tools
+``get_collection_notes`` and ``save_collection_notes``. Saving a blank note removes it.
+
+It is a file, not a row in ``state.db``, so it survives an index rebuild and can be read, grepped and
+diffed outside bujang:
+
+- a project's is ``<project folder>/notes.md``, in its own repository, versioned with the code it
+  describes -- the rule its Overview layout already follows;
+- every other scope's is ``notes/<scope>/<key>.md`` in the local cache, next to ``dashboards.json``.
+  A key that is already a legal file name keeps it (experiment ``lr-sweep`` is
+  ``notes/experiments/lr-sweep.md``); anything else is slugged and tagged with a short hash of the
+  exact key, so two keys that slug the same keep separate files.
+
+``GET`` and ``POST /api/slurm/collections/<organizer>/<value>/notes`` (``{"markdown": ...}``) read and
+write it; at most 256 KB. Raw HTML in a note is **not** rendered -- it is escaped before the Markdown
+is parsed, since a note written by one person (or one agent) is shown to everyone who opens the page.
+
 Layout files
 ------------
 

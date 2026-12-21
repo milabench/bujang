@@ -9,6 +9,7 @@ import { Link } from 'react-router-dom';
 import { useBujangPaths } from '../context';
 import { NO_JOB_ID } from '../constants';
 import { MonacoEditor } from '../components/MonacoEditor';
+import { Markdown } from '../components/Markdown';
 import { formatSize } from './JobArtifacts';
 import { BUILTIN_BLOCK_KINDS, ExtensionBoundary, useBujangExtensions } from '../extensions';
 import type { BujangBlockDefinition, ExtensionBlock } from '../extensions';
@@ -1314,6 +1315,7 @@ const AddButtons: React.FC<{ files: JobData['files']; blocks: OverviewBlock[]; o
             </Button>
         ))}
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'section', title: 'New Section' })}><LuPlus /> Section</Button>
+        <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'text', text: 'What this shows, and what to look for.' })}><LuPlus /> Text</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'health', title: 'Run Health' })}><LuPlus /> Health</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'preview-row', title: 'Previews', step: 'latest', scale: 55 })}><LuPlus /> Preview Row</Button>
         <Button size="2xs" variant="outline" onClick={() => onAdd({ kind: 'preview', title: 'Preview', step: 'latest', scale: 65 })}><LuPlus /> Preview</Button>
@@ -1418,6 +1420,25 @@ export const LayoutPanels: React.FC<{
                             </HStack>
                         )}
                     </HStack>
+                </Box>
+            );
+        }
+        if (panel.kind === 'text') {
+            // Prose, not a chart: no frame, no `text` badge, nothing to fetch. A report reads as a
+            // report only if its paragraphs do not each sit in their own card.
+            return (
+                <Box key={id} py={1}>
+                    {panel.title && (
+                        <Text fontSize="sm" fontWeight="bold" mb={1} color="var(--color-text)">{panel.title}</Text>
+                    )}
+                    <Markdown>{panel.text || ''}</Markdown>
+                    {actions.editing && (
+                        <HStack gap={0} mt={1}>
+                            <Button size="2xs" variant="ghost" onClick={() => actions.onMove(-1)} title="Move up"><LuArrowUp /></Button>
+                            <Button size="2xs" variant="ghost" onClick={() => actions.onMove(1)} title="Move down"><LuArrowDown /></Button>
+                            <Button size="2xs" variant="ghost" onClick={actions.onRemove} title="Remove"><LuX /></Button>
+                        </HStack>
+                    )}
                 </Box>
             );
         }

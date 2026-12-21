@@ -7,6 +7,8 @@ import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig } from 'axios';
 import type {
     ApiError,
+    CollectionNotes,
+    CollectionScope,
     SlurmJob,
     SlurmJobSubmitResponse,
     SlurmJobLogResponse,
@@ -624,6 +626,35 @@ export const saveOverviewLayout = async (
 ): Promise<{ success: boolean; scope: OverviewScope; key: string; removed: boolean }> => {
     try {
         const response = await api.post('/overview/layouts', { scope, key, layout });
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/**
+ * The Markdown note of a collection: what its investigation is for, shown above its Overview
+ * panels. `markdown` is null when none has been written. A project's note lives in the project's
+ * own repository, versioned with the code it describes; every other scope's is in the local cache.
+ */
+export const getCollectionNotes = async (
+    organizer: CollectionScope, value: string,
+): Promise<CollectionNotes> => {
+    try {
+        const response = await api.get(
+            `/collections/${encodeURIComponent(organizer)}/${encodeURIComponent(value)}/notes`,
+        );
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+/** Save a collection's Markdown note in full; null or blank removes it. */
+export const saveCollectionNotes = async (
+    organizer: CollectionScope, value: string, markdown: string | null,
+): Promise<{ success: boolean; path: string; removed: boolean }> => {
+    try {
+        const response = await api.post(
+            `/collections/${encodeURIComponent(organizer)}/${encodeURIComponent(value)}/notes`,
+            { markdown },
+        );
         return response.data;
     } catch (error) { return handleError(error); }
 };

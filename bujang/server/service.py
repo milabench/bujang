@@ -57,7 +57,7 @@ from ..remote.commands import (
 )
 from ..sshlogin import LoginManager
 from . import janitor as J
-from . import migration, overview
+from . import migration, notes as notes_md, overview
 from . import periodic as P
 from . import slurm as S
 from .agent import AGENT_FORBIDDEN_PREFIXES, AgentLog, read_tag, write_json
@@ -1690,6 +1690,13 @@ class Bujang:
 
         result = fetch()
 
+        # A fetch that came back with nothing must not replace what is already cached. While a job
+        # runs, check_validation above deliberately rejects the cache file so it gets refreshed --
+        # so an empty fetch reached the write below and overwrote a good meta/info.json with {} on
+        # every page load, which is both a loss of data and a worse answer than the stale copy.
+        if result == {} and os.path.exists(cache_file):
+            return JSONFile(cache_file)
+
         if type(result) is tuple:
             # request failed, send old data
             if os.path.exists(cache_file):
@@ -2937,7 +2944,17 @@ class Bujang:
 
     def job_info_cached(self, jr_job_id):
         def fetch():
-            result = self.job_info(jr_job_id=jr_job_id, job_id=None)
+            # GET /jobs/<jr>/info carries no Slurm id, and job_info() answers {} without asking
+            # scontrol anything when job_id is None. The id is on disk either way (meta/job_id.txt,
+            # written at submit), so resolve it here and take the same refresh path as
+            # /jobs/<jr>/info/<id>.
+            #
+            # This matters for LOCAL (fakeslurm) jobs in particular: the page reaches a cluster job
+            # with its id in the URL and so calls the /info/<id> route, while a local job is reached
+            # without one. Its reply then had no start_time, and the page read a RUNNING job as
+            # "Job Duration: Not started".
+            job_id = S.meta_slurm_id(self.safe_job_path(jr_job_id, "meta"), jr_job_id)
+            result = self.job_info(jr_job_id=jr_job_id, job_id=job_id)
             if isinstance(result, JSONFile):
                 with open(result.path) as fp:
                     return json.load(fp)
@@ -3773,7 +3790,8 @@ class Bujang:
             return {"error": 'expected {"scope", "key", "layout"}'}, 400
         try:
             scope, key = overview.validate_key(body.get("scope"), body.get("key"))
-            layout = None if body.get("layout") is None else overview.validate(body["layout"])
+            layout = (None if body.get("layout") is None else
+                      overview.validate(body["layout"], collection=scope in overview.COLLECTIONS))
         except ValueError as exc:
             return {"error": str(exc)}, 400
         if scope == "projects":
@@ -4064,6 +4082,59 @@ class Bujang:
         else:
             saved = self.state.overview_layout(organizer, value)
         return overview.resolve_collection(organizer, value, data, saved)
+
+    def _collection_note_file(self, organizer, value) -> str | None:
+        """Where the Markdown note of (organizer, value) lives, None for an unknown project.
+
+        A project's goes in its own repository, versioned with the code it describes, which is
+        the rule its Overview layout already follows. Every other scope's goes in the local
+        cache next to dashboards.json.
+        """
+        if organizer == "projects":
+            folder = self.projects.folder_of(value)
+            return os.path.join(folder, notes_md.PROJECT_NOTE) if folder else None
+        return notes_md.path_for(self.local_folder(), organizer, value)
+
+    def collection_notes(self, organizer, value):
+        """GET /collections/<organizer>/<value>/notes: the Markdown note written for it, if any"""
+        try:
+            organizer, value = overview.validate_key(organizer, value)
+        except ValueError as exc:
+            return {"error": str(exc)}, 400
+        if organizer not in overview.COLLECTIONS:
+            return {"error": f"scope: one of {', '.join(overview.COLLECTIONS)}"}, 400
+        path = self._collection_note_file(organizer, value)
+        if path is None:
+            return {"error": f"Unknown project {value!r}"}, 404
+        text = notes_md.read(path)
+        return {
+            "organizer": organizer,
+            "value": value,
+            "markdown": text,
+            "path": path if text is not None else None,
+            "updated": os.path.getmtime(path) if text is not None else None,
+        }
+
+    def collection_notes_save(self, organizer, value, body):
+        """POST /collections/<organizer>/<value>/notes: {"markdown"}; blank or null removes it"""
+        if not isinstance(body, dict):
+            return {"error": 'expected {"markdown"}'}, 400
+        try:
+            organizer, value = overview.validate_key(organizer, value)
+            if organizer not in overview.COLLECTIONS:
+                raise ValueError(f"scope: one of {', '.join(overview.COLLECTIONS)}")
+            text = notes_md.validate(body.get("markdown"))
+        except ValueError as exc:
+            return {"error": str(exc)}, 400
+        path = self._collection_note_file(organizer, value)
+        if path is None:
+            return {"error": f"Unknown project {value!r}"}, 404
+        try:
+            kept = notes_md.write(path, text)
+        except OSError as exc:
+            return {"error": f"cannot write {path}: {exc}"}, 500
+        return {"success": True, "organizer": organizer, "value": value,
+                "path": path, "removed": not kept}
 
     #
     # Routes: organizers

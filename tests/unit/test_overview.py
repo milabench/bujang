@@ -95,7 +95,7 @@ def test_validate():
         (
             {"panels": [{"kind": "table"}]},
             "kind logs or chart or artifacts or files or stats or compare or preview-row or preview"
-            " or preview-compare or section or health or columns",
+            " or preview-compare or section or health or text or columns",
         ),
         ({"panels": [{"kind": "stats", "metrics": "rate"}]}, "metrics must be"),
         ({"panels": [{"kind": "stats", "metrics": [{"event": "rate"}]}]}, "metrics must be"),
@@ -608,3 +608,121 @@ def test_a_project_overview_layout_is_saved_in_its_repository(tmp_path):
         ).status_code
         == 404
     )
+
+
+#
+# The Markdown note of a collection: what the investigation is for, kept as a file
+#
+def test_collection_notes_are_markdown_files(tmp_path):
+    bujang = make_bujang(tmp_path)
+    _collection_job(bujang, "train_aaaaaaaa", "sweep", "0.1", [3.0, 2.0])
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    client = _client(bujang)
+
+    base = "/api/slurm/collections/experiments/sweep/notes"
+    empty = client.get(base).json()
+    assert empty["markdown"] is None and empty["path"] is None, "no note yet"
+
+    text = "# Why\n\nArm `b` is the control.\n"
+    reply = client.post(base, json={"markdown": text})
+    assert reply.status_code == 200, reply.text
+    path = Path(reply.json()["path"])
+    assert path.read_text(encoding="utf-8") == text, "a file on disk, not a row"
+    assert path.name == "sweep.md" and path.parent.name == "experiments", "findable by its key"
+
+    found = client.get(base).json()
+    assert found["markdown"] == text and found["updated"] is not None
+
+    # blank removes it, and an unrelated collection keeps its own
+    assert client.post("/api/slurm/collections/groups/g/notes", json={"markdown": "other"}).status_code == 200
+    assert client.post(base, json={"markdown": "   "}).json()["removed"]
+    assert not path.exists()
+    assert client.get("/api/slurm/collections/groups/g/notes").json()["markdown"] == "other"
+
+    assert client.post(base, json={"markdown": 42}).status_code == 400
+    assert client.post(base, json={"markdown": "x" * (300 * 1024)}).status_code == 400
+    assert client.get("/api/slurm/collections/clusters/alpha/notes").status_code == 400
+
+
+def test_a_project_note_is_saved_in_its_repository(tmp_path):
+    bujang = make_bujang(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    bujang.projects.register("myrepo", str(repo))
+    job = _collection_job(bujang, "train_aaaaaaaa", None, "0.1", [1.0])
+    (job / "meta" / "project.txt").write_text("myrepo")
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    client = _client(bujang)
+
+    base = "/api/slurm/collections/projects/myrepo/notes"
+    assert client.post(base, json={"markdown": "# myrepo\n"}).json()["success"]
+    path = repo / "bujang" / "notes.md"
+    assert path.read_text(encoding="utf-8") == "# myrepo\n", "versioned with the code it describes"
+    assert client.get(base).json()["markdown"] == "# myrepo\n"
+
+    client.post(base, json={"markdown": None})
+    assert not path.exists()
+    assert client.get("/api/slurm/collections/projects/nope/notes").status_code == 404
+
+
+def test_a_note_key_that_is_not_a_file_name(tmp_path):
+    from bujang.server import notes
+
+    assert notes.file_name("rot2d_toys") == "rot2d_toys.md"
+    assert notes.file_name("lr 1e-4/warmup") == "lr-1e-4-warmup-" + __import__("hashlib").sha1(
+        b"lr 1e-4/warmup"
+    ).hexdigest()[:8] + ".md"
+    # two keys that slug the same keep separate files
+    assert notes.file_name("a/b") != notes.file_name("a b")
+
+
+def test_a_text_panel_carries_markdown():
+    """`text` panels are how a layout explains itself: prose between the charts."""
+    md = "## What this shows\n\nArm `b` is the control. Chance is 90 deg.\n"
+    layout = {"panels": [{"kind": "text", "title": "Read me first", "text": md}, CHART]}
+    assert overview.validate(layout) == layout
+
+    for bad in ({}, {"text": ""}, {"text": "   "}, {"text": 42}):
+        with pytest.raises(ValueError, match="text must be"):
+            overview.validate({"panels": [{"kind": "text", **bad}]})
+    with pytest.raises(ValueError, match="at most"):
+        overview.validate({"panels": [{"kind": "text", "text": "x" * (overview.MAX_TEXT + 1)}]})
+    with pytest.raises(ValueError, match="unknown keys"):
+        overview.validate({"panels": [{"kind": "text", "text": "hi", "event": "train"}]})
+    # inside a column too, where a report puts a caption next to its chart
+    assert overview.validate(
+        {"panels": [{"kind": "columns", "columns": [[{"kind": "text", "text": "hi"}], [CHART]]}]}
+    )
+
+
+def test_a_collection_layout_refuses_job_only_panels():
+    """A collection serves no artifact, file, log or health endpoint: those panels would 404."""
+    for kind in overview.JOB_ONLY_KINDS:
+        layout = {"panels": [{"kind": kind, "title": "nope"}]}
+        # fine on a job's page
+        overview.validate(layout)
+        # refused for an experiment / group / project / dashboard
+        with pytest.raises(ValueError, match="expected an object with kind"):
+            overview.validate(layout, collection=True)
+
+
+def test_a_collection_layout_refuses_job_only_panels_inside_a_column():
+    """The restriction has to reach into `columns`, or it is trivially sidestepped."""
+    layout = {"panels": [{"kind": "columns", "columns": [[{"kind": "artifacts", "title": "nope"}]]}]}
+    overview.validate(layout)
+    with pytest.raises(ValueError, match="column 0"):
+        overview.validate(layout, collection=True)
+
+
+def test_a_collection_layout_keeps_the_kinds_it_can_serve():
+    """chart, compare, stats, section and text all read /data/rows or nothing at all."""
+    layout = {"panels": [
+        {"kind": "text", "text": "prose"},
+        {"kind": "section", "title": "a section"},
+        {"kind": "chart", "event": "result", "x": "step", "y": "loss"},
+        {"kind": "compare", "metrics": [{"event": "result", "field": "mean", "stat": "min"}]},
+        {"kind": "columns", "columns": [[{"kind": "text", "text": "in a column"}]]},
+    ]}
+    assert overview.validate(layout, collection=True) == layout

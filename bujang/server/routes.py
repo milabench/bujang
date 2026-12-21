@@ -104,6 +104,9 @@ ROUTES: list[Route] = [
     ),
     Route("GET", "/collections/{organizer}/{value}/overview/layout", "collection_overview_layout"),
     Route("POST", "/overview/layouts", "overview_layouts_save", body=True),
+    # The Markdown note of a collection: what the investigation is for, shown above its panels
+    Route("GET", "/collections/{organizer}/{value}/notes", "collection_notes"),
+    Route("POST", "/collections/{organizer}/{value}/notes", "collection_notes_save", body=True),
     # Custom dashboards (glob patterns and/or manual run lists compared via /collections/dashboards/<id>/*)
     Route("GET", "/dashboards", "dashboards_list"),
     Route("GET", "/dashboards/{dashboard_id}", "dashboard_get"),

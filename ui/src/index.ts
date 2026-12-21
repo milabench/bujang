@@ -17,6 +17,8 @@ export { BujangOrganizerNav } from './components/OrganizerNav';
 export type { BujangOrganizerNavProps } from './components/OrganizerNav';
 export { OrganizerValuesView, OrganizerValueView } from './views/OrganizerValuesView';
 export { CollectionOverview, CollectionTabs } from './views/CollectionView';
+export { CollectionNotes } from './views/CollectionNotes';
+export { Markdown } from './components/Markdown';
 export { ComparePanel, CollectionJobs } from './views/OverviewPanels';
 export type { BujangProjectsNavProps } from './components/ProjectsNav';
 export { AgentActivityView, AgentBadge, McpHelp } from './views/AgentActivityView';

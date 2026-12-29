@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import time
+import types
 from pathlib import Path
 
 import pytest
@@ -726,3 +729,53 @@ def test_a_collection_layout_keeps_the_kinds_it_can_serve():
         {"kind": "columns", "columns": [[{"kind": "text", "text": "in a column"}]]},
     ]}
     assert overview.validate(layout, collection=True) == layout
+
+
+def test_collection_rows_are_cached(tmp_path):
+    bujang = make_bujang(tmp_path)
+    job = _collection_job(bujang, "train_aaaaaaaa", "sweep", "0.1", [3.0, 2.0])
+    _collection_job(bujang, "train_bbbbbbbb", "sweep", "0.01", [3.0, 1.0, 0.5])
+    bujang.index_jobs(deep=True)
+    bujang.organize_jobs()
+    client = _client(bujang)
+    url, params = "/api/slurm/collections/experiments/sweep/data/rows", {"event": "train", "fields": "step,loss"}
+
+    first = client.get(url, params=params)
+    assert first.headers["x-bujang-cache"] == "miss" and len(first.json()) == 5
+    entries = bujang.plot_cache.entries()
+    assert len(entries) == 1 and entries[0][1]["value"] == "sweep"
+    assert os.path.dirname(bujang.plot_cache.rows_path(entries[0][0])).endswith(os.path.join(".cache", "dashboard"))
+    again = client.get(url, params=params)
+    assert again.headers["x-bujang-cache"] == "hit" and again.json() == first.json()
+
+    # a sync changed a file: the old rows at once, the new ones built in the background
+    data = job / "output" / "data.jsonl"
+    data.write_text(data.read_text() + _lines({"time": 9, "type": "train", "data": {"step": 2, "loss": 1.5}}))
+    os.utime(data, ns=(time.time_ns() + 10**9,) * 2)
+    bujang._collection_inputs_memo.clear()
+    stale = client.get(url, params=params)
+    assert stale.headers["x-bujang-cache"] == "stale" and len(stale.json()) == 5
+    for _ in range(100):
+        if not bujang.plot_cache.busy(entries[0][0]):
+            break
+        time.sleep(0.05)
+    bujang._collection_inputs_memo.clear()
+    fresh = client.get(url, params=params)
+    assert fresh.headers["x-bujang-cache"] == "hit" and len(fresh.json()) == 6
+
+    # the periodic task rebuilds a stale entry before a page asks for it
+    data.write_text(data.read_text() + _lines({"time": 10, "type": "train", "data": {"step": 3, "loss": 1.0}}))
+    os.utime(data, ns=(time.time_ns() + 2 * 10**9,) * 2)
+    task = types.SimpleNamespace(discard=False)
+    assert bujang._periodic_plot_cache(task, False) == {"rebuilt": 1, "removed": 0}
+    bujang._collection_inputs_memo.clear()
+    warm = client.get(url, params=params)
+    assert warm.headers["x-bujang-cache"] == "hit" and len(warm.json()) == 7
+    assert bujang._periodic_plot_cache(task, False) == {"rebuilt": 0, "removed": 0} and task.discard
+
+    # not used for dashboard_cache_days: removed
+    assert bujang.plot_cache.prune(0, now=time.time() + 1) == 1 and not bujang.plot_cache.entries()
+
+    bujang.config.dashboard_cache = False
+    off = client.get(url, params=params)
+    assert "x-bujang-cache" not in off.headers and len(off.json()) == 7

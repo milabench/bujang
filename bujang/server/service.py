@@ -59,6 +59,7 @@ from ..sshlogin import LoginManager
 from . import janitor as J
 from . import migration, notes as notes_md, overview
 from . import periodic as P
+from . import plotcache as PC
 from . import slurm as S
 from .agent import AGENT_FORBIDDEN_PREFIXES, AgentLog, read_tag, write_json
 from .cache import SimpleCache
@@ -212,6 +213,11 @@ class Bujang:
         os.makedirs(self.local_cache, exist_ok=True)
         # state.db: the job index, small state, agent activity (bujang.server.state)
         self.state = StateDB(os.path.join(self.local_cache, STATE_FILE))
+        # the rows of the charts of the collections (<local_cache>/.cache/dashboard/, bujang.server.plotcache)
+        self.plot_cache = PC.PlotCache(self.local_cache)
+        # the jobs and data files of a collection with their fingerprint, for a few seconds: the panels of a
+        # page ask together, one walk of the job folders answers them all
+        self._collection_inputs_memo = SimpleCache(default_timeout=COLLECTION_INPUTS_TTL, max_entries=256)
 
         self.config_sources = MergedConfig.merge(sources + self._explicit_sources(), plugins)
         self.clusters: dict[str, ClusterContext] = S.clusters_from_dict(
@@ -393,6 +399,11 @@ class Bujang:
             self.scheduled.reschedule_checker()
             # jobs due while the server was down
             self.periodic.request([CHECKER_JOB_ID])
+        if self.config.dashboard_cache:
+            self.periodic.register(
+                PeriodicTask(PLOT_CACHE_JOB_ID, "dashboard cache", self._periodic_plot_cache,
+                             float(self.config.dashboard_cache_interval or 3600), ttl=1800)
+            )  # fmt: skip
         # rows of tasks this version no longer has (renamed, turned off)
         self.periodic.retain("", list(self.periodic.tasks))
         self.periodic.start()
@@ -481,6 +492,7 @@ class Bujang:
         self.fake_slurm.stop()
         # the runs going on finish in their thread, nothing new starts
         self.periodic.stop()
+        self.plot_cache.stop()
         # the ssh logins waiting for an MFA answer give up (the open connections stay)
         self.ssh_logins.shutdown()
         # closed connections: SQLite folds state.db-wal back into state.db and removes it
@@ -4033,7 +4045,10 @@ class Bujang:
         self, organizer, value, files=None, event=None, fields=None, limit=None, require=None, role=None, order=None
     ):
         """GET /collections/<organizer>/<value>/data/rows: the rows of the data files of its jobs (as GET
-        /jobs/<jr>/data/rows, `files` as "<job id>/<path>"), each with `_job`, `_label` and `args`"""
+        /jobs/<jr>/data/rows, `files` as "<job id>/<path>"), each with `_job`, `_label` and `args`.
+
+        Kept in <local_cache>/.cache/dashboard/ (bujang.server.plotcache, the dashboard_cache setting): a
+        stale answer comes at once, with the header X-Bujang-Cache: stale, while the new one is built."""
         try:
             limit = int(limit) if limit else None
         except ValueError:
@@ -4041,9 +4056,43 @@ class Bujang:
         options = self._rows_options(order, limit)
         if options is None:
             return {"error": "Invalid order (latest or first)"}, 400
-        rows = self._collection_jobs(organizer, value)
-        info = {r["jr_job_id"]: (r.get("label"), self._job_arguments(r["folder"])) for r in rows}
-        every = [(f"{jr}/{rel}", path) for jr in info for rel, path in self._data_files(jr)]
+        query = {"files": files, "event": event, "fields": fields, "limit": limit, "require": require,
+                 "role": role, "latest": options["latest"]}  # fmt: skip
+        if not self.config.dashboard_cache:
+            info, every, _ = self._collection_inputs(organizer, value)
+            return self._collection_rows_of(info, every, query)
+        key = PC.make_key(organizer, value, query)
+        _, _, current = self._collection_inputs(organizer, value)
+        path, fresh = self.plot_cache.lookup(key, current)
+
+        def build():
+            return self._plot_cache_build(key, organizer, value, query)
+
+        if path is not None and fresh:
+            state = "hit"
+        elif path is not None:
+            self.plot_cache.refresh_later(key, build)
+            state = "stale"
+        else:
+            path, state = self.plot_cache.build(key, build), "miss"
+        return StaticFile(path, "application/json", {PC.HEADER: state})
+
+    def _collection_inputs(self, organizer, value, fresh: bool = False):
+        """({job id: (label, arguments)}, [(<job id>/<path>, path)] of its data files, their fingerprint) of a
+        collection; kept COLLECTION_INPUTS_TTL seconds unless `fresh`"""
+        memo = (organizer, value)
+        found = None if fresh else self._collection_inputs_memo.get(memo)
+        if found is None:
+            rows = self._collection_jobs(organizer, value)
+            info = {r["jr_job_id"]: (r.get("label"), self._job_arguments(r["folder"])) for r in rows}
+            every = [(f"{jr}/{rel}", path) for jr in info for rel, path in self._data_files(jr)]
+            found = (info, every, PC.fingerprint(info, every))
+            self._collection_inputs_memo.set(memo, found)
+        return found
+
+    def _collection_rows_of(self, info, every, query) -> list[dict]:
+        """The rows of a collection's data files `every` for `query` (collection_rows' arguments)"""
+        options = self._rows_options("latest" if query["latest"] else "first", query["limit"])
 
         # the fields added here are not in the files
         def of_files(names):
@@ -4051,12 +4100,12 @@ class Bujang:
             return ",".join(kept) or None
 
         out = D.rows(
-            D.select(every, files),
-            events=event,
-            fields=of_files(fields) if fields else None,
-            limit=limit,
-            require=of_files(require),
-            roles=role,
+            D.select(every, query["files"]),
+            events=query["event"],
+            fields=of_files(query["fields"]) if query["fields"] else None,
+            limit=query["limit"],
+            require=of_files(query["require"]),
+            roles=query["role"],
             processors=self.data_processors,
             **options,
         )
@@ -4065,6 +4114,40 @@ class Bujang:
             label, args = info.get(jr, (None, {}))
             row["_job"], row["_label"], row["args"] = jr, label or jr, args
         return out
+
+    def _plot_cache_build(self, key, organizer, value, query) -> str:
+        """Read the rows of `query` and keep them under `key`; their path. The fingerprint is taken before
+        the files are read: a file that changes meanwhile makes the entry stale, never wrongly fresh."""
+        info, every, current = self._collection_inputs(organizer, value, fresh=True)
+        rows = self._collection_rows_of(info, every, query)
+        meta = {"organizer": organizer, "value": value, "query": query, "fingerprint": current}
+        return self.plot_cache.store(key, meta, rows)
+
+    def _periodic_plot_cache(self, task, forced):
+        """The `dashboard cache` task: rebuild the stale entries used in the last day, remove those not used
+        for dashboard_cache_days"""
+        removed = self.plot_cache.prune(float(self.config.dashboard_cache_days or 7) * 86400)
+        rebuilt, now = 0, time.time()
+        # 0: the pages rebuild what they ask for, this task only removes
+        warm = self.plot_cache.entries() if self.config.dashboard_cache_interval else []
+        for key, meta, used in warm:
+            organizer, value, query = meta.get("organizer"), meta.get("value"), meta.get("query")
+            if now - used > PLOT_CACHE_WARM or not isinstance(query, dict) or self.plot_cache.busy(key):
+                continue
+            try:
+                _, _, current = self._collection_inputs(organizer, value, fresh=True)
+                if current == meta.get("fingerprint"):
+                    continue
+                self.plot_cache.build(key, functools.partial(self._plot_cache_build, key, organizer, value, query))
+                rebuilt += 1
+            except BujangError:
+                # the collection is gone (a dashboard deleted, an experiment emptied)
+                self.plot_cache.remove(key)
+                removed += 1
+            except Exception as exc:
+                log.warning("bujang: rebuilding the cached rows of %s/%s failed: %s", organizer, value, exc)
+        task.discard = not (rebuilt or removed)
+        return {"rebuilt": rebuilt, "removed": removed}
 
     def collection_overview_layout(self, organizer, value):
         """GET /collections/<organizer>/<value>/overview/layout: the layout saved for it (a project's: in its
@@ -4824,6 +4907,12 @@ def _to_number(value, kind, default=None):
 ARGUMENTS_FILE = "arguments.json"
 # the jobs a collection overview (experiment, group, project) reads, the most recent first
 MAX_COLLECTION_JOBS = 200
+# seconds the jobs and data files of a collection are kept in memory (the panels of a page ask together)
+COLLECTION_INPUTS_TTL = 5
+# the periodic task of the dashboard cache (bujang.server.plotcache)
+PLOT_CACHE_JOB_ID = "dashboard_cache"
+# the dashboard cache task rebuilds the stale entries used this recently (seconds)
+PLOT_CACHE_WARM = 86400
 
 
 def _arguments_json(script: str) -> str:

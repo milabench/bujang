@@ -22,6 +22,7 @@ import { LuPlus, LuRefreshCw } from 'react-icons/lu';
 import {
     getJobData,
     getJobDataRows,
+    rowsRefetchInterval,
     getJobOverviewLayout,
     saveOverviewLayout,
     updateSettings,
@@ -209,6 +210,7 @@ export const JobDataOverview: React.FC<{
         queryFn: () => getJobDataRows(jrJobId, rowsQuery),
         enabled: !!data && activeFiles.length > 0,
         staleTime: 30_000,
+        refetchInterval: rowsRefetchInterval,
         placeholderData: (previous) => previous,
     });
 

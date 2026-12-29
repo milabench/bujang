@@ -179,6 +179,15 @@ class BujangConfig:
     # GET .../data/rows gives at most `limit` rows (50000 by default): the latest ones (True: a running job's plots
     # follow it) or the first ones (False); a request chooses with ?order=latest or ?order=first
     data_rows_latest: bool = True
+    # The rows of the charts of a collection (an experiment, a group, a project, a dashboard) kept in
+    # <local_cache>/.cache/dashboard/ (bujang.server.plotcache): a request gets them at once, the stale ones while
+    # they are rebuilt in the background. False: each request reads the data files of every job again
+    dashboard_cache: bool = True
+    # Seconds between two runs of the `dashboard cache` task: it rebuilds the stale entries used in the last day
+    # (after a sync changed their files) before a page asks for them. 0: only when a page asks
+    dashboard_cache_interval: float = 120
+    # An entry not used for this many days is removed
+    dashboard_cache_days: float = 7
 
     # /job/save/<jr>/<message>: `git push <save_push>` after committing the job folder
     save_push: str = "origin main"

@@ -729,13 +729,29 @@ const rowsParams = (query: JobDataRowsQuery): URLSearchParams => {
     return params;
 };
 
+/** The answers of a collection's rows the server sent from its cache while it rebuilds them (header
+ *  X-Bujang-Cache: stale): their queries ask again after STALE_ROWS_RETRY (`rowsRefetchInterval`). */
+const staleRows = new WeakSet<object>();
+const STALE_ROWS_RETRY = 3000;
+
 /** The rows of the data files of a job (each with `_file` and `_name`), for plots. */
 export const getJobDataRows = async (jrJobId: string, query: JobDataRowsQuery): Promise<Record<string, unknown>[]> => {
     try {
         const response = await api.get(`${dataBase(jrJobId)}/data/rows?${rowsParams(query)}`, { timeout: 120000 });
+        // a host's client may not give the headers (BujangHttpClient): then no retry, the next sync refreshes
+        const headers = (response as { headers?: Record<string, unknown> }).headers;
+        if (headers?.['x-bujang-cache'] === 'stale' && response.data && typeof response.data === 'object') {
+            staleRows.add(response.data);
+        }
         return response.data;
     } catch (error) { return handleError(error); }
 };
+
+/** `refetchInterval` of a rows query: again soon while the server rebuilds the cached rows it sent. */
+export const rowsRefetchInterval = (query: { state: { data?: unknown } }): number | false =>
+    query.state.data && typeof query.state.data === 'object' && staleRows.has(query.state.data)
+        ? STALE_ROWS_RETRY
+        : false;
 
 /** URL of the rows of a job: a Vega-Lite / Altair data url (relative to the page when apiBase is). */
 export const jobDataRowsUrl = (jrJobId: string, query: JobDataRowsQuery): string =>

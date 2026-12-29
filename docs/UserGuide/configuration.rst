@@ -247,6 +247,15 @@ environment variable. The common ones:
    * - ``data_rows_latest``
      - ``true``
      - the plots get at most ``limit`` rows of the data files (50000 by default): the latest ones, so a running job's plots follow it; ``false``: the first ones. A request chooses with ``?order=latest`` or ``?order=first``
+   * - ``dashboard_cache``
+     - ``true``
+     - keep the rows of the charts of a collection (an experiment, a group, a project, a dashboard) in ``<local_cache>/.cache/dashboard/``: a page gets them at once; after a sync changed the data files it gets the previous rows while they are rebuilt in the background, then the new ones. ``false``: each request reads the data files of every job again
+   * - ``dashboard_cache_interval``
+     - ``120``
+     - seconds between two runs of the ``dashboard cache`` task, which rebuilds the stale entries used in the last day before a page asks for them; ``0``: only when a page asks
+   * - ``dashboard_cache_days``
+     - ``7``
+     - an entry of the dashboard cache not used for this many days is removed
    * - ``data_tail_reader``
      - ``false``
      - keep the JSON lines data files parsed in memory and read only what each sync added (the schema of a 60 MB file: 8 ms after a sync instead of 4 s); ``false``: each request reads the files again. Turned on and off without a restart

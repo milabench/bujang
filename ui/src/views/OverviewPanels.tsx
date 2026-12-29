@@ -3,7 +3,7 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import { Alert, Badge, Box, Button, Card, Code, Dialog, Flex, HStack, Input, NativeSelect, Spinner, Table, Text, VStack, Wrap } from '@chakra-ui/react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { LuArrowDown, LuArrowLeft, LuArrowRight, LuArrowUp, LuChevronDown, LuChevronRight, LuColumns2, LuDownload, LuExternalLink, LuFile, LuFilter, LuFilterX, LuFolder, LuPlus, LuSettings, LuX } from 'react-icons/lu';
-import { getJobArtifacts, getJobDataRows, jobArtifactUrl } from '../api';
+import { getJobArtifacts, getJobDataRows, jobArtifactUrl, rowsRefetchInterval } from '../api';
 import type { ApiError, CollectionJob, ColumnsPanel, CompareMetric, CompareRuleColor, CompareRuleOp, CompareScale, CompareStat, JobArtifacts, JobData, JobOverviewLayout, OverviewBlock, OverviewLayout, OverviewPanel, StatName, StatsMetric } from '../types';
 import { Link } from 'react-router-dom';
 import { useBujangPaths } from '../context';
@@ -636,6 +636,7 @@ export const StatsPanel: React.FC<PanelProps<'stats'>> = ({ jrJobId, files, pane
                 queryKey: ['bujang-job-data-rows', jrJobId, query],
                 queryFn: () => getJobDataRows(jrJobId, query),
                 staleTime: 30_000,
+                refetchInterval: rowsRefetchInterval,
             };
         }),
     });
@@ -888,6 +889,7 @@ const useChart = (jrJobId: string, files: JobData['files'], panel: ChartBlock) =
         queryFn: () => getJobDataRows(jrJobId, query),
         enabled: ready,
         staleTime: 30_000,
+        refetchInterval: rowsRefetchInterval,
         placeholderData: (previous) => previous,
     });
     return { event, spec, fields, ready, rows, isFetching, error };
@@ -1799,6 +1801,7 @@ export const ComparePanel: React.FC<PanelProps<'compare'>> = ({ jrJobId, files, 
                 queryKey: ['bujang-job-data-rows', jrJobId, query],
                 queryFn: () => getJobDataRows(jrJobId, query),
                 staleTime: 30_000,
+                refetchInterval: rowsRefetchInterval,
             };
         }),
     });

@@ -1,6 +1,17 @@
 Changelog
 =========
 
+2026-12-30 (0.1.37)
+-------------------
+
+* **0.1.37**: job priority: the fake slurm starts the pending jobs highest priority first (``priority - nice``,
+  1000 by default; reasons Resources then Priority), ``sbatch --priority / --nice``, ``scontrol update
+  JobId=.. Priority=.. Nice=..``, ``scontrol top``, squeue ``%Q`` / ``%y``; ``POST /priority/<slurm id>``,
+  a Priority button on the job page of a pending job and the ``set_job_priority`` MCP tool (any cluster:
+  ``scontrol update``); Markdown notes pages of collections (``get / save_collection_notes`` MCP tools);
+  the chart rows of dashboards cached on disk (``<local_cache>/.cache/dashboard/``);
+  ``bujang service update`` fast-forwards and rebuilds a source checkout
+
 2026-12-17 (0.1.36)
 -------------------
 

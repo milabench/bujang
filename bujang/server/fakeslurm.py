@@ -15,11 +15,13 @@ file; the pending ones are in the database.
 
 Supported: the options bujang and most scripts use (#SBATCH lines too), ``--dependency`` (afterok,
 afterany, afternotok, after; ``,`` = and), ``--hold`` / ``scontrol release``, ``--time`` (TIMEOUT),
+``--priority`` / ``--nice`` and ``scontrol update JobId=.. Priority=.. Nice=..`` / ``scontrol top``,
 ``--wrap``, ``--parsable``, ``--wait``, output patterns (%j %x %u %N %%), the ``--json`` output of
 squeue / sacct / scontrol and their ``-o`` / ``-P`` / ``-h`` forms. The job gets the environment and
 folder of the caller of sbatch (--export=ALL). Resources are recorded, not enforced: the machine
 runs `max_running` jobs at a time (1 by default, $BUJANG_FAKE_SLURM_MAX_RUNNING, 0: no limit), the
-others wait (reason Resources) in the order of their ids. Not supported: job arrays, srun / salloc.
+others wait (reason Resources, Priority behind it) by priority (`priority` - `nice`, highest first), then
+in the order of their ids. Not supported: job arrays, srun / salloc.
 
 The idle command ($BUJANG_FAKE_SLURM_IDLE_COMMAND, e.g. a vLLM server) runs while the machine has no
 job: started after `idle_delay` seconds without one, stopped (SIGTERM to its process group, SIGKILL
@@ -70,6 +72,8 @@ CLUSTER = "local"
 PENDING, RUNNING = "PENDING", "RUNNING"
 FINAL = {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY"}
 POLL = float(os.environ.get("BUJANG_FAKE_SLURM_POLL", "0.5"))
+# the priority of a job submitted without --priority (its nice is subtracted)
+DEFAULT_PRIORITY = 1000
 # a job RUNNING without a pid for longer (its server died while starting it) failed
 _START_GRACE = 30.0
 
@@ -124,6 +128,18 @@ def _active(job) -> bool:
 def _occupies(job) -> bool:
     """The job holds the machine: running, or its process not gone yet (cancelled, timed out)"""
     return job["state"] == RUNNING or (job["state"] != PENDING and _active(job))
+
+
+def _priority(job) -> int:
+    """The priority the scheduler orders the pending jobs by"""
+    return max(0, int(job["priority"]) - int(job["nice"]))
+
+
+def _int_option(name: str, value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise SlurmError(f"Invalid {name} value: {value}") from None
 
 
 class IdleTask:
@@ -298,6 +314,7 @@ _SBATCH_LONG_VALUES = {
     "comment",
     "wrap",
     "time-min",
+    "priority",
     "cpus-per-gpu",
     "licenses",
     "distribution",
@@ -481,6 +498,8 @@ def job_json(job) -> dict:
         "end_time": _number(job.get("end_time")),
         "time_limit": _number(_minutes(job.get("time_limit")), infinite=job.get("time_limit") is None),
         "hold": job["held"],
+        "priority": _number(_priority(job)),
+        "nice": int(job["nice"]),
         "exit_code": _exit(job),
         "tasks": _number(int(job["options"].get("ntasks", 1)) if str(job["options"].get("ntasks", 1)).isdigit() else 1),
         "cpus_per_task": _number(
@@ -568,6 +587,9 @@ def _squeue_field(job, code) -> str:
         "e": _iso(job.get("end_time")),
         "C": "1",
         "E": job.get("dependency_text") or "",
+        "Q": str(_priority(job)),
+        "p": f"{_priority(job) / 4294967295:.8f}",
+        "y": str(job["nice"]),
         "%": "%",
     }.get(code, "")
 
@@ -619,6 +641,7 @@ def _sacct_field(job, name) -> str:
         "comment": job["comment"],
         "workdir": job["cwd"],
         "timelimit": _limit(job),
+        "priority": str(_priority(job)),
         "cluster": CLUSTER,
     }.get(name.lower(), "")
 
@@ -632,6 +655,8 @@ def _scontrol_text(job) -> str:
             ("UserId", job["user"]),
             ("JobState", job["state"]),
             ("Reason", job["reason"]),
+            ("Priority", _priority(job)),
+            ("Nice", job["nice"]),
             ("Dependency", job.get("dependency_text") or "(null)"),
             ("Comment", job["comment"] or "(null)"),
             ("Partition", job["partition"]),
@@ -868,6 +893,9 @@ class FakeSlurm:
         opts = {**from_script, **opts}
         deps = parse_dependency(opts.get("dependency"))
         limit = parse_time(opts.get("time"))
+        priority = _int_option("priority", opts.get("priority", DEFAULT_PRIORITY))
+        # --nice alone: 100, as slurm
+        nice = 100 if opts.get("nice") is True else _int_option("nice", opts.get("nice", 0))
 
         def text_option(name, default=None):
             value = opts.get(name)
@@ -900,6 +928,8 @@ class FakeSlurm:
                 "dependency_text": text_option("dependency", ""),
                 "held": bool(opts.get("hold")),
                 "time_limit": limit,
+                "priority": priority,
+                "nice": nice,
                 "options": {k: v for k, v in opts.items() if k not in ("wrap",)},
                 "state": PENDING,
                 "reason": "JobHeldUser" if opts.get("hold") else ("Dependency" if deps else "None"),
@@ -969,6 +999,10 @@ class FakeSlurm:
                     job.update(held=held, reason=reason)
                     self.save(job)
             return ""
+        if command == "update":
+            return self._scontrol_update(args[1:])
+        if command == "top":
+            return self._scontrol_top(_ids(args[1:]))
         if command == "show" and len(args) >= 2 and args[1].lower() in ("node", "nodes") and as_json:
             busy = sum(1 for j in self.all_jobs() if j["state"] == RUNNING)
             return json.dumps(self._nodes_json(busy)) + "\n"
@@ -983,6 +1017,56 @@ class FakeSlurm:
         if command == "ping":
             return f"Slurmctld(primary) at {socket.gethostname()} is UP\n"
         raise SlurmError(f"scontrol: {command} is not supported by the fake slurm")
+
+    def _scontrol_update(self, args: list[str]) -> str:
+        """scontrol update JobId=<ids> [Priority=N] [Nice=N]: the pending jobs only"""
+        fields: dict[str, str] = {}
+        for arg in args:
+            key, eq, value = arg.partition("=")
+            if not eq:
+                raise SlurmError(f"scontrol update: invalid argument {arg}")
+            fields[key.lower()] = value
+        ids = _ids([fields.pop("jobid", None) or fields.pop("job", "")])
+        if not ids:
+            raise SlurmError("scontrol update: no JobId")
+        changes = {}
+        for key, value in fields.items():
+            if key not in ("priority", "nice"):
+                raise SlurmError(f"scontrol update: {key} is not supported by the fake slurm")
+            changes[key] = _int_option(key, value)
+        if changes.get("priority", 1) < 0:
+            raise SlurmError("Invalid priority value")
+        for job_id in ids:
+            with self._locked():
+                job = self.load(job_id) if job_id.isdigit() else None
+                if job is None:
+                    raise SlurmError(f"Invalid job id specified for job {job_id}")
+                if job["state"] != PENDING:
+                    raise SlurmError(f"Job {job_id} is not pending: {job['state']}")
+                job.update(changes)
+                self.save(job)
+        self._wake.set()
+        return ""
+
+    def _scontrol_top(self, ids: list[str]) -> str:
+        """scontrol top <ids>: the jobs go before every other pending job, in the order given"""
+        if not ids:
+            raise SlurmError("scontrol top: no job id")
+        with self._locked():
+            jobs = []
+            for job_id in ids:
+                job = self.load(job_id) if job_id.isdigit() else None
+                if job is None or job["state"] != PENDING:
+                    raise SlurmError(f"Job {job_id} is not pending")
+                jobs.append(job)
+            wanted = {j["job_id"] for j in jobs}
+            others = [_priority(j) for j in self._active_jobs() if j["state"] == PENDING and j["job_id"] not in wanted]
+            top = max(others, default=0) + len(jobs)
+            for k, job in enumerate(jobs):
+                job.update(priority=top - k + int(job["nice"]))
+                self.save(job)
+        self._wake.set()
+        return ""
 
     def squeue(self, argv: list[str]) -> str:
         ids = _ids(_option_values(argv, "j", "jobs"))
@@ -1011,6 +1095,9 @@ class FakeSlurm:
                 "R": "NODELIST(REASON)",
                 "r": "REASON",
                 "l": "TIME_LIMIT",
+                "Q": "PRIORITY",
+                "p": "PRIORITY",
+                "y": "NICE",
             }
             lines.append(_format({}, fmt, lambda _, c: header.get(c, c.upper())))
         lines.extend(_format(j, fmt, _squeue_field) for j in jobs)
@@ -1147,19 +1234,23 @@ class FakeSlurm:
             self.close()
 
     def tick(self):
-        """One round of the scheduler: the started jobs, then the pending ones in the order of their
-        ids while the machine has room (`max_running`), the idle command"""
+        """One round of the scheduler: the started jobs, then the pending ones by priority (then in
+        the order of their ids) while the machine has room (`max_running`), the idle command"""
         for job in self._active_jobs():
             if job["state"] != PENDING:
                 self._watch(job)
         jobs = self._active_jobs()
         ready = [job for job in jobs if job["state"] == PENDING and self._consider(job)]
+        ready.sort(key=lambda job: (-_priority(job), job["job_id"]))
         running = sum(1 for job in jobs if _occupies(job))
         idle_there = self.idle.update(busy=bool(running or ready)) if self.idle is not None else False
+        # the first job left waiting waits for Resources, the ones behind it for Priority (as slurm)
+        waiting = "Resources"
         for job in ready:
             if idle_there or not self._has_room(running) or not self._launch(job["job_id"]):
-                if job["reason"] != "Resources":
-                    self.update(job["job_id"], reason="Resources")
+                if job["reason"] != waiting:
+                    self.update(job["job_id"], reason=waiting)
+                waiting = "Priority"
                 continue
             running += 1
 

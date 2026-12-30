@@ -1,5 +1,6 @@
 """bujang.server.migration: files of an older format are brought to the current one when opened"""
 
+import json
 import pkgutil
 import sqlite3
 
@@ -89,6 +90,26 @@ def test_old_fakeslurm_file(tmp_path):
     try:
         fake.engine  # noqa: B018 (opens the file)
         assert "active" in _columns(path, "slurm_jobs")
+    finally:
+        fake.close()
+
+
+def test_fakeslurm_jobs_without_priority(tmp_path):
+    """Jobs stored before priority / nice get the defaults"""
+    path = str(tmp_path / "fakeslurm.db")
+    old = {"job_id": 1, "state": "PENDING", "reason": "None", "held": False, "dependency": []}
+    _sql(
+        path,
+        "CREATE TABLE slurm_jobs (job_id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL,"
+        " active INTEGER NOT NULL DEFAULT 1)",
+        f"INSERT INTO slurm_jobs (job_id, data) VALUES (1, '{json.dumps(old)}')",
+        "INSERT INTO slurm_jobs (job_id, data) VALUES (2, '{}')",
+    )
+    fake = F.FakeSlurm(path)
+    try:
+        job = fake.load(1)
+        assert job["priority"] == F.DEFAULT_PRIORITY and job["nice"] == 0
+        assert fake.load(2) is None
     finally:
         fake.close()
 

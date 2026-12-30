@@ -15,12 +15,19 @@ handy to try bujang, to run small jobs, and in tests.
      local-cpu: {cluster: here, args: ["--time=1:00:00"]}
 
 The fake Slurm (``bujang/server/fakeslurm.py``) has ``sbatch``, ``squeue``, ``sacct``,
-``scontrol`` (show job, hold, release), ``scancel`` and ``sinfo``, with the options bujang and most
+``scontrol`` (show job, hold, release, update, top), ``scancel`` and ``sinfo``, with the options bujang and most
 scripts use: ``#SBATCH`` lines, ``--dependency`` (afterok, afterany, afternotok, after), ``--hold``,
-``--time`` (TIMEOUT), ``--wrap``, ``--parsable``, ``--wait``, output patterns, and the ``--json``, ``-o`` and
-``-P`` outputs. Resources (GPUs, memory, ...) are recorded, not enforced: instead the machine runs one
-job at a time, and the others wait (reason ``Resources``) in the order of their ids, as soon as
-their dependencies allow. No job arrays, no srun / salloc. The job runs with the folder and
+``--time`` (TIMEOUT), ``--priority`` / ``--nice``, ``--wrap``, ``--parsable``, ``--wait``, output patterns, and
+the ``--json``, ``-o`` and ``-P`` outputs. Resources (GPUs, memory, ...) are recorded, not enforced: instead
+the machine runs one job at a time, and the others wait as soon as their dependencies allow, highest
+priority first (``priority - nice``; 1000 without ``--priority``), then in the order of their ids: the next
+one with reason ``Resources``, the ones behind it ``Priority``.
+
+The priority of a pending job can change: ``scontrol update JobId=<ids> Priority=<n> Nice=<n>`` (squeue
+shows it with ``%Q``, the nice with ``%y``), ``scontrol top <ids>`` puts jobs before every other pending
+one. The job page has a Priority button for a pending job, and agents the ``set_job_priority`` MCP tool
+(both run ``scontrol update``, ``POST /priority/<slurm id>``; on a real cluster raising a priority needs a
+Slurm operator). No job arrays, no srun / salloc. The job runs with the folder and
 environment of its ``sbatch``.
 
 The server does all the work: it keeps the jobs in a database of their own (``<job folder>/fakeslurm.db``

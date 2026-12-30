@@ -106,6 +106,45 @@ def test_hold_and_release(fs, slurm):
         fs.scontrol(["release", str(job_id)])
 
 
+def test_priority(slurm):
+    """The pending jobs start by priority (priority - nice), then in the order of their ids"""
+    fs = F.FakeSlurm(max_running=1)
+    blocker = _submit(fs, "--hold", "--wrap", "true")
+    low = _submit(fs, "--nice=50", "--wrap", "true")
+    mid = _submit(fs, "--wrap", "true")
+    high = _submit(fs, "--priority", "5000", "--wrap", "true")
+    last = _submit(fs, "--wrap", "true")
+    fmt = ["-h", "-o", "%i %Q %y"]
+    assert fs.squeue([*fmt, "-j", f"{low},{high}"]) == f"{low} 950 50\n{high} 5000 0\n"
+
+    fs.scontrol(["update", f"JobId={last}", "Priority=6000"])
+    fs.scontrol(["top", str(mid)])
+    assert fs.load(mid)["priority"] == 6001
+    fs.scontrol(["update", f"jobid={low}", "nice=-10"])
+    order = []
+    end = time.time() + 20
+    while len(order) < 4 and time.time() < end:
+        fs.tick()
+        started = [j["job_id"] for j in fs.all_jobs() if j["state"] == F.RUNNING and j["job_id"] not in order]
+        if started:
+            order.extend(started)
+            reasons = sorted(j["reason"] for j in fs.all_jobs() if j["state"] == F.PENDING and not j["held"])
+            assert reasons == ["Priority"] * (len(reasons) - 1) + ["Resources"] * bool(reasons)
+        time.sleep(0.05)
+    assert order == [mid, last, high, low]
+    assert '"priority": {"set": true, "infinite": false, "number": 1010}' in json.dumps(F.job_json(fs.load(low)))
+    assert "Priority=1010 Nice=-10" in fs.scontrol(["show", "job", str(low)])
+
+    with pytest.raises(F.SlurmError, match="not pending"):
+        fs.scontrol(["update", f"JobId={low}", "Priority=1"])
+    with pytest.raises(F.SlurmError, match="not supported"):
+        fs.scontrol(["update", f"JobId={blocker}", "TimeLimit=10"])
+    with pytest.raises(F.SlurmError, match="Invalid priority"):
+        fs.sbatch(["--priority=high", "--wrap", "true"])
+    fs.scancel([str(blocker)])
+    fs.close()
+
+
 def test_cancel_and_timeout(fs, slurm):
     running = _submit(fs, "--wrap", "sleep 30")
     _wait(fs, running, {"RUNNING"})

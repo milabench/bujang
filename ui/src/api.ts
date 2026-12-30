@@ -187,6 +187,19 @@ export const releaseSlurmJob = async (jobId: string): Promise<{ success: boolean
     }
 };
 
+/** scontrol update Priority= / Nice= of a pending job */
+export const setSlurmJobPriority = async (
+    jobId: string,
+    change: { priority?: number; nice?: number },
+): Promise<{ success: boolean; message?: string; error?: string }> => {
+    try {
+        const response = await api.post(`/priority/${jobId}`, change);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
 export const getSlurmJobInfo = async (jrJobId: string, jobId?: string): Promise<SlurmJobDetail> => {
     try {
         const url = jobId

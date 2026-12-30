@@ -476,5 +476,19 @@ def test_job_status_route(connected, runner):
 def test_job_status_route_pending_reason(connected, runner):
     make_job(connected, "wait_ffff6666", slurm_id=103)
     runner.rules.insert(0, (r"sacct --json -j 103", sacct(("wait_ffff6666", "103", "PENDING"))))
-    runner.rules.insert(0, (r"squeue -h -o %r", "JobHeldUser\n"))
-    assert connected.job_status("wait_ffff6666", 103) == {"status": "PENDING", "reason": "JobHeldUser", "held": True}
+    runner.rules.insert(0, (r"squeue -h -o %Q:%y:%r", "1000:0:JobHeldUser\n"))
+    assert connected.job_status("wait_ffff6666", 103) == {
+        "status": "PENDING",
+        "reason": "JobHeldUser",
+        "held": True,
+        "priority": 1000,
+        "nice": 0,
+    }
+
+
+def test_set_priority(connected, runner):
+    runner.rules.insert(0, (r"scontrol update JobId=103 Priority=5 Nice=-2", ""))
+    assert connected.set_priority("103", cluster="alpha", body={"priority": "5", "nice": -2})["success"]
+    assert calls(runner, "scontrol update JobId=103 Priority=5 Nice=-2")
+    assert connected.set_priority("103", cluster="alpha", body={})[1] == 400
+    assert connected.set_priority("103", cluster="alpha", body={"priority": "x"})[1] == 400

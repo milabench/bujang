@@ -116,6 +116,8 @@ Submitting and controlling jobs
      - ``scancel`` a job; only the jobs an agent submitted, unless ``BUJANG_MCP_CANCEL_ANY``
    * - ``release_job(job_id, reason, cluster)`` ✎
      - ``scontrol release`` a held job, e.g. a pipeline step submitted with ``--hold``
+   * - ``set_job_priority(job_id, reason, priority, nice, cluster)`` ✎
+     - ``scontrol update Priority= / Nice=`` of a pending job: pending jobs start highest priority first
 
 Following jobs
 ~~~~~~~~~~~~~~

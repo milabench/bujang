@@ -57,7 +57,8 @@ from ..remote.commands import (
 )
 from ..sshlogin import LoginManager
 from . import janitor as J
-from . import migration, notes as notes_md, overview
+from . import migration, overview
+from . import notes as notes_md
 from . import periodic as P
 from . import plotcache as PC
 from . import slurm as S
@@ -2924,6 +2925,42 @@ class Bujang:
         except Exception as e:
             return {"error": str(e)}, 500
 
+    def set_priority(self, job_id, cluster=None, body=None):
+        """Change the priority of a pending Slurm job: ``scontrol update JobId=.. Priority=.. Nice=..``.
+        `body`: {"priority": int, "nice": int}, either or both. On a real cluster, Priority (and a
+        negative Nice) needs a Slurm operator; the fake slurm of a local cluster takes both."""
+        try:
+            job_id = S.validate_slurm_job_id(job_id)
+            body = body or {}
+            fields = []
+            for key, name in (("priority", "Priority"), ("nice", "Nice")):
+                value = body.get(key)
+                if value is None or value == "":
+                    continue
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    return {"error": f"{key} must be an integer"}, 400
+                if key == "priority" and value < 0:
+                    return {"error": "priority must be >= 0"}, 400
+                fields.append(f"{name}={value}")
+            if not fields:
+                return {"error": "give priority and/or nice"}, 400
+
+            ctx = None
+            if cluster is None:
+                ctx = self.find_cluster_of_slurm_job(job_id)
+
+            with self.use_cluster(ctx):
+                result = self.remote_command(self.ssh_host(), f"scontrol update JobId={job_id} {' '.join(fields)}")
+
+            if result["success"]:
+                return {"success": True, "message": f"Job {job_id}: {' '.join(fields)}"}
+            return {"error": result["stderr"]}, 500
+
+        except Exception as e:
+            return {"error": str(e)}, 500
+
     def job_acc(self, jr_job_id, job_id=None):
         """sacct of a job, cached in meta/acc.json once terminal"""
 
@@ -2975,14 +3012,26 @@ class Bujang:
         return self._local_cache("info.json", jr_job_id, fetch, self.job_info_cache_status)
 
     def job_status(self, jr_job_id, job_id):
-        """State of the job; a pending job also has its squeue reason and whether it is held"""
+        """State of the job; a pending job also has its squeue reason, whether it is held, its priority
+        and nice"""
         state = self._live_job_state(jr_job_id)
         reply = {"status": state}
         if job_id and isinstance(state, str) and state.upper() == "PENDING":
             result = self.remote_command(
-                self.ssh_host(), f"'squeue -h -o %r -j {S.validate_slurm_job_id(job_id)}'", timeout=15
+                # no shell character in the format (the remote shell reads it); the reason last, it may hold ':'
+                self.ssh_host(),
+                f"'squeue -h -o %Q:%y:%r -j {S.validate_slurm_job_id(job_id)}'",
+                timeout=15,
             )
-            reason = result["stdout"].strip() if result["success"] else ""
+            line = result["stdout"].strip().splitlines()[0] if result["success"] and result["stdout"].strip() else ""
+            fields = line.split(":", 2)
+            if len(fields) == 3:
+                for key, value in zip(("priority", "nice"), fields[:2]):
+                    if value.strip().lstrip("-").isdigit():
+                        reply[key] = int(value)
+                reason = fields[2].strip()
+            else:
+                reason = line
             if reason:
                 reply["reason"] = reason
                 reply["held"] = reason in S.HELD_REASONS
@@ -3802,8 +3851,11 @@ class Bujang:
             return {"error": 'expected {"scope", "key", "layout"}'}, 400
         try:
             scope, key = overview.validate_key(body.get("scope"), body.get("key"))
-            layout = (None if body.get("layout") is None else
-                      overview.validate(body["layout"], collection=scope in overview.COLLECTIONS))
+            layout = (
+                None
+                if body.get("layout") is None
+                else overview.validate(body["layout"], collection=scope in overview.COLLECTIONS)
+            )
         except ValueError as exc:
             return {"error": str(exc)}, 400
         if scope == "projects":
@@ -4216,8 +4268,7 @@ class Bujang:
             kept = notes_md.write(path, text)
         except OSError as exc:
             return {"error": f"cannot write {path}: {exc}"}, 500
-        return {"success": True, "organizer": organizer, "value": value,
-                "path": path, "removed": not kept}
+        return {"success": True, "organizer": organizer, "value": value, "path": path, "removed": not kept}
 
     #
     # Routes: organizers

@@ -188,6 +188,9 @@ export interface SlurmJobStatusResponse {
     reason?: string;
     /** pending and held (--hold): waits for `scontrol release` */
     held?: boolean;
+    /** pending jobs: squeue %Q (pending jobs start highest first) and %y */
+    priority?: number;
+    nice?: number;
 }
 
 /** POST /jobs/<id>/refresh: the job folder rsynced from the login node and its state asked now */

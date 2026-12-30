@@ -777,9 +777,9 @@ def _read_paths(paths: list[str]) -> list[dict]:
             found.append((os.path.basename(path), path))
         elif os.path.isdir(path):
             base = os.path.basename(path)
-            for root, dirs, names in os.walk(path):
+            for root, dirs, files in os.walk(path):
                 dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
-                for name in sorted(names):
+                for name in sorted(files):
                     if name.startswith("."):
                         continue
                     full = os.path.join(root, name)
@@ -864,6 +864,23 @@ def release_job(job_id: str, reason: str, cluster: str | None = None) -> dict:
         path += f"?cluster={quote(cluster)}"
     _post(path, "release_job", reason)
     return {"released": str(job_id)}
+
+
+@tool
+def set_job_priority(
+    job_id: str, reason: str, priority: int | None = None, nice: int | None = None, cluster: str | None = None
+) -> dict:
+    """Change the priority of a pending slurm job (slurm job id): scontrol update Priority= / Nice=.
+    Pending jobs start highest priority first (priority - nice). On a real cluster only a slurm operator
+    may set Priority or a negative nice; local (fake slurm) clusters take both."""
+    _require_write(reason)
+    if priority is None and nice is None:
+        raise AgentToolError("Give priority and/or nice")
+    path = f"/priority/{quote(str(job_id))}"
+    if cluster:
+        path += f"?cluster={quote(cluster)}"
+    _post(path, "set_job_priority", reason, body={"priority": priority, "nice": nice})
+    return {"job_id": str(job_id), "priority": priority, "nice": nice}
 
 
 @tool

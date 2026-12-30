@@ -19,11 +19,12 @@ import {
     Wrap,
     WrapItem,
     SegmentGroup,
+    Input,
 } from '@chakra-ui/react';
 import { toaster } from '../toast';
-import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil, LuTimer, LuPlay, LuRepeat, LuTrash2 } from 'react-icons/lu';
+import { LuArrowLeft, LuRefreshCw, LuX, LuInfo, LuClock, LuPencil, LuTimer, LuPlay, LuRepeat, LuTrash2, LuArrowUpDown } from 'react-icons/lu';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, releaseSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, refreshJob, deleteJobFolder, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles, getSlurmClusters } from '../api';
+import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, releaseSlurmJob, setSlurmJobPriority, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, earlySyncJob, refreshJob, deleteJobFolder, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles, getSlurmClusters } from '../api';
 import { JobSubmissionForm } from './JobSubmit';
 import type { JobSubmissionInitialData } from './JobSubmit';
 import { LogDisplay } from './LogDisplay';
@@ -580,6 +581,43 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         }
     };
 
+    // Priority of a pending job (scontrol update Priority=): pending jobs start highest first
+    const isPending = jobStatus?.toUpperCase() === 'PENDING';
+    const [priorityDraft, setPriorityDraft] = useState<string | null>(null);
+    const [isSettingPriority, setIsSettingPriority] = useState(false);
+
+    const handleSetPriority = async () => {
+        if (!slurmJobId || slurmJobId === '-' || priorityDraft === null) return;
+        const priority = Number(priorityDraft);
+        if (!Number.isInteger(priority) || priority < 0) {
+            toaster.create({ title: 'Invalid priority', description: 'A whole number, 0 or more', type: 'error', duration: 4000 });
+            return;
+        }
+        setIsSettingPriority(true);
+        try {
+            const result = await setSlurmJobPriority(slurmJobId, { priority });
+            toaster.create({
+                title: result.success ? 'Priority Changed' : 'Priority Change Failed',
+                description: result.success ? (result.message || `Job ${slurmJobId}: Priority=${priority}`) : (result.error || 'Failed to change the priority'),
+                type: result.success ? 'success' : 'error',
+                duration: 5000,
+            });
+            if (result.success) {
+                setPriorityDraft(null);
+                refetchStatus();
+            }
+        } catch (error) {
+            toaster.create({
+                title: 'Priority Change Failed',
+                description: (error as ApiError).message || 'An unexpected error occurred',
+                type: 'error',
+                duration: 5000,
+            });
+        } finally {
+            setIsSettingPriority(false);
+        }
+    };
+
     const handleEarlySync = async () => {
         if (!jrJobId || !slurmJobId || slurmJobId === '-') {
             toaster.create({
@@ -876,6 +914,36 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
                                 <LuPlay />
                                 Release Job
                             </Button>
+                        )}
+                        {isPending && priorityDraft === null && (
+                            <Button
+                                variant="outline"
+                                onClick={() => setPriorityDraft(String(jobStatusData?.priority ?? ''))}
+                                title="scontrol update Priority=: pending jobs start highest priority first (on a real cluster, raising it needs a Slurm operator)"
+                            >
+                                <LuArrowUpDown />
+                                Priority{jobStatusData?.priority !== undefined ? ` ${jobStatusData.priority}` : ''}
+                            </Button>
+                        )}
+                        {isPending && priorityDraft !== null && (
+                            <HStack gap={1}>
+                                <Input
+                                    size="sm"
+                                    width="7em"
+                                    type="number"
+                                    min={0}
+                                    autoFocus
+                                    value={priorityDraft}
+                                    onChange={(e) => setPriorityDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') handleSetPriority();
+                                        if (e.key === 'Escape') setPriorityDraft(null);
+                                    }}
+                                    aria-label="Priority"
+                                />
+                                <Button size="sm" onClick={handleSetPriority} loading={isSettingPriority}>Set</Button>
+                                <Button size="sm" variant="ghost" onClick={() => setPriorityDraft(null)}>Cancel</Button>
+                            </HStack>
                         )}
                         {canCancelJob(jobStatus) && (
                             <Button

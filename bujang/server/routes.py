@@ -63,6 +63,7 @@ ROUTES: list[Route] = [
     Route("POST", "/submit", "submit", body=True),
     Route("POST", "/cancel/{job_id}", "cancel", query=("cluster",)),
     Route("POST", "/release/{job_id}", "release", query=("cluster",)),
+    Route("POST", "/priority/{job_id}", "set_priority", query=("cluster",), body=True),
     Route("GET", "/jobs/{jr_job_id}/acc/{job_id}", "job_acc"),
     Route("GET", "/jobs/{jr_job_id}/info/{job_id}", "job_info"),
     Route("GET", "/jobs/{jr_job_id}/status/{job_id:int}", "job_status"),

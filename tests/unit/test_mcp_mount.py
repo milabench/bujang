@@ -286,8 +286,7 @@ def test_env_sets_a_script_argument_rather_than_shadowing_it(monkeypatch):
     monkeypatch.setattr(
         mcp_server,
         "_post",
-        lambda path, tool, reason, body=None, **kw: sent.update(body or {})
-        or {"jr_job_id": "j", "job_id": "1"},
+        lambda path, tool, reason, body=None, **kw: sent.update(body or {}) or {"jr_job_id": "j", "job_id": "1"},
     )
     script = (
         "#!/bin/bash\n"

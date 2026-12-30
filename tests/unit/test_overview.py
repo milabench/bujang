@@ -674,9 +674,10 @@ def test_a_note_key_that_is_not_a_file_name(tmp_path):
     from bujang.server import notes
 
     assert notes.file_name("rot2d_toys") == "rot2d_toys.md"
-    assert notes.file_name("lr 1e-4/warmup") == "lr-1e-4-warmup-" + __import__("hashlib").sha1(
-        b"lr 1e-4/warmup"
-    ).hexdigest()[:8] + ".md"
+    assert (
+        notes.file_name("lr 1e-4/warmup")
+        == "lr-1e-4-warmup-" + __import__("hashlib").sha1(b"lr 1e-4/warmup").hexdigest()[:8] + ".md"
+    )
     # two keys that slug the same keep separate files
     assert notes.file_name("a/b") != notes.file_name("a b")
 
@@ -695,9 +696,7 @@ def test_a_text_panel_carries_markdown():
     with pytest.raises(ValueError, match="unknown keys"):
         overview.validate({"panels": [{"kind": "text", "text": "hi", "event": "train"}]})
     # inside a column too, where a report puts a caption next to its chart
-    assert overview.validate(
-        {"panels": [{"kind": "columns", "columns": [[{"kind": "text", "text": "hi"}], [CHART]]}]}
-    )
+    assert overview.validate({"panels": [{"kind": "columns", "columns": [[{"kind": "text", "text": "hi"}], [CHART]]}]})
 
 
 def test_a_collection_layout_refuses_job_only_panels():
@@ -721,13 +720,15 @@ def test_a_collection_layout_refuses_job_only_panels_inside_a_column():
 
 def test_a_collection_layout_keeps_the_kinds_it_can_serve():
     """chart, compare, stats, section and text all read /data/rows or nothing at all."""
-    layout = {"panels": [
-        {"kind": "text", "text": "prose"},
-        {"kind": "section", "title": "a section"},
-        {"kind": "chart", "event": "result", "x": "step", "y": "loss"},
-        {"kind": "compare", "metrics": [{"event": "result", "field": "mean", "stat": "min"}]},
-        {"kind": "columns", "columns": [[{"kind": "text", "text": "in a column"}]]},
-    ]}
+    layout = {
+        "panels": [
+            {"kind": "text", "text": "prose"},
+            {"kind": "section", "title": "a section"},
+            {"kind": "chart", "event": "result", "x": "step", "y": "loss"},
+            {"kind": "compare", "metrics": [{"event": "result", "field": "mean", "stat": "min"}]},
+            {"kind": "columns", "columns": [[{"kind": "text", "text": "in a column"}]]},
+        ]
+    }
     assert overview.validate(layout, collection=True) == layout
 
 

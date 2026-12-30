@@ -322,7 +322,8 @@ def _validate_panels(panels: list, prefix: str, kinds: tuple[str, ...]) -> int:
             for c, column in enumerate(columns):
                 # the columns of a collection's layout are as restricted as its top level
                 count += _validate_panels(
-                    column, f"{where}: column {c}: panel", tuple(k for k in kinds if k != "columns"))
+                    column, f"{where}: column {c}: panel", tuple(k for k in kinds if k != "columns")
+                )
     return count
 
 
